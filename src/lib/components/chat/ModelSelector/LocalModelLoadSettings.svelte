@@ -4,6 +4,9 @@
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import { slowTooltipDelay } from '$lib/utils/tooltipTiming';
+	const helpTooltip = { trigger: 'mouseenter', delay: [slowTooltipDelay, 0] as [number, number], duration: [100, 0] as [number, number] };
 	import {
 		getLocalModelLoadPreferences,
 		getContextCompactionPreference,
@@ -36,6 +39,11 @@
 	let speculativeMethod = getSpeculativeMethod();
 	const speculativeMethods: SpeculativeMethod[] = ['auto', 'ngram', 'mtp'];
 	type Preferences = typeof preferences;
+	const fieldHelp = {
+		cache: 'Compresses the attention cache to save memory, with a possible loss of precision.',
+		vision: 'Loads the visual encoder on compatible models so they can interpret images.',
+		contextShift: 'Discards older tokens when the context fills up so generation can continue.'
+	};
 	const fields = [
 		{
 			key: 'cache',
@@ -99,13 +107,15 @@
 <div class="load-settings px-4 py-2 text-[0.8125rem] text-gray-700 dark:text-gray-300">
 	<div class="space-y-1">
 		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			{#if preferences.context === 'auto'}
-				<span class={labelClass}>{$i18n.t('Tamanho do contexto')}</span>
-			{:else}
-				<button type="button" class={resetClass} on:click={() => update('context', 'auto')}
-					>{$i18n.t('Tamanho do contexto')}</button
-				>
-			{/if}
+			<Tooltip content={$i18n.t('Maximum tokens shared by the conversation and the response. Larger contexts require more memory.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+				{#if preferences.context === 'auto'}
+					<span class={labelClass}>{$i18n.t('Tamanho do contexto')}</span>
+				{:else}
+					<button type="button" class={resetClass} on:click={() => update('context', 'auto')}
+						>{$i18n.t('Tamanho do contexto')}</button
+					>
+				{/if}
+			</Tooltip>
 			{#if preferences.context === 'auto'}
 				<button
 					id="load-setting-context"
@@ -146,15 +156,17 @@
 			<div
 				class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0"
 			>
-				{#if field.key === 'vision' || field.key === 'contextShift' || preferences[field.key] === field.options[0]}
-					<span id={`load-setting-${field.key}-label`} class={labelClass}>{$i18n.t(field.label)}</span>
-				{:else}
-					<button
-						type="button"
-						class={resetClass}
-						on:click={() => update(field.key, field.options[0])}>{$i18n.t(field.label)}</button
-					>
-				{/if}
+				<Tooltip content={$i18n.t(fieldHelp[field.key])} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+					{#if field.key === 'vision' || field.key === 'contextShift' || preferences[field.key] === field.options[0]}
+						<span id={`load-setting-${field.key}-label`} class={labelClass}>{$i18n.t(field.label)}</span>
+					{:else}
+						<button
+							type="button"
+							class={resetClass}
+							on:click={() => update(field.key, field.options[0])}>{$i18n.t(field.label)}</button
+						>
+					{/if}
+				</Tooltip>
 				{#if field.key === 'vision'}
 					<div class="shrink-0"><Switch id="load-setting-vision" ariaLabelledbyId="load-setting-vision-label" bind:state={visionEnabled} on:change={(e) => update('vision', e.detail ? 'yes' : 'no')} /></div>
 				{:else if field.key === 'contextShift'}
@@ -173,11 +185,13 @@
 			</div>
 			{#if field.key === 'cache'}
 				<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-					{#if speculativeMethod === 'auto'}
-						<span class={labelClass}>{$i18n.t('Speculative decoding')}</span>
-					{:else}
-						<button type="button" class={resetClass} on:click={() => setSpeculativeMethod('auto')}>{$i18n.t('Speculative decoding')}</button>
-					{/if}
+					<Tooltip content={$i18n.t('Predicts candidate tokens that the model checks to speed up generation when supported.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+						{#if speculativeMethod === 'auto'}
+							<span class={labelClass}>{$i18n.t('Speculative decoding')}</span>
+						{:else}
+							<button type="button" class={resetClass} on:click={() => setSpeculativeMethod('auto')}>{$i18n.t('Speculative decoding')}</button>
+						{/if}
+					</Tooltip>
 					<button id="load-setting-speculative-method" type="button" class={`${controlClass} rounded-full`}
 						aria-label={$i18n.t('Speculative decoding')}
 						on:click={() => setSpeculativeMethod(speculativeMethods[(speculativeMethods.indexOf(speculativeMethod) + 1) % speculativeMethods.length])}
@@ -186,11 +200,15 @@
 			{/if}
 		{/each}
 		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			<span id="load-setting-compaction-label" class={labelClass}>{$i18n.t('Context compaction')}</span>
+			<Tooltip content={$i18n.t('Summarizes earlier messages to free up space in the conversation.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+				<span id="load-setting-compaction-label" class={labelClass}>{$i18n.t('Context compaction')}</span>
+			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
 		</div>
 		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
+			<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+				<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
+			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => setLocalModelGpuPriorityPreference(e.detail)} /></div>
 		</div>
 	</div>

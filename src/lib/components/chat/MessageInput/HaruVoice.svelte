@@ -452,8 +452,8 @@
 {/snippet}
 
 {#if microphoneReady}
-<Modal bind:show size="w-[28.5rem]" animated={false}>
-	<div class="flex flex-col items-center gap-5 px-3 pb-10 pt-2">
+<Modal bind:show size="w-[27.5rem]" animated={false}>
+	<div class="flex flex-col items-center gap-6 px-3 pb-12 pt-2">
 		<h2 class="sr-only">{$i18n.t('Voice mode')}</h2>
 		<div class="flex min-h-10 w-full items-center justify-between gap-2">
 			<div class="size-8 shrink-0">
@@ -483,7 +483,7 @@
 						const file = event.currentTarget.files?.[0];
 						if (file) void changeVoice('POST', file);
 					}} />
-				{#if customVoice}
+				{#if customVoice && phase !== 'connecting'}
 					<Tooltip content={$i18n.t('Remove voice')}>
 						<button type="button" aria-label={$i18n.t('Remove voice')} disabled={!!profileOperation || phase === 'connecting'}
 							class="grid size-8 place-items-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800"
@@ -503,7 +503,7 @@
 				{/if}
 			</div>
 		</div>
-		<div data-haru-waveform class="grid size-26 place-items-center rounded-full bg-gray-100 dark:bg-gray-800">
+		<div data-haru-waveform class="-mt-1.5 mb-4 grid size-26 place-items-center rounded-full bg-gray-100 dark:bg-gray-800">
 			{#if phase === 'connecting'}<OrbitingSpheres />{:else}<VoiceMode className="size-[3.5rem]" levels={waveform} />{/if}
 		</div>
 		{#if profileNotice}
@@ -511,16 +511,25 @@
 		{/if}
 		<div class="grid w-full max-w-[18.5rem] grid-cols-[3.5rem_minmax(0,1fr)_3.5rem] grid-rows-[minmax(1.75rem,auto)_2.75rem] items-center gap-x-1"
 			class:gap-y-4={phase === 'error' && status === 'Voice mode gives priority to chat and media generation.'}>
-			<div class="row-start-2 {phase !== 'active' ? 'col-start-2 justify-self-center' : 'col-start-1 justify-self-start'}">
+			<div class="row-start-2 {phase !== 'active' ? 'col-start-2 justify-self-center' : 'col-start-1 justify-self-start'}" class:translate-y-1={phase === 'connecting' || profileOperation === 'POST'}>
 				{@render endControl()}
 			</div>
-			<div class="relative flex min-w-0 items-center justify-center text-center {phase !== 'active' ? 'col-span-3 col-start-1 row-start-1' : 'col-start-2 row-start-2'}"
-				class:translate-y-2={phase === 'active'}>
+			<div class="flex min-w-0 flex-col items-center justify-center text-center {phase !== 'active' ? 'col-span-3 col-start-1 row-start-1' : 'col-start-2 row-start-2 gap-2 max-[375px]:gap-0.5'}">
 				{#if phase === 'active'}
-					<span class="absolute bottom-full mb-2 w-max text-xs text-gray-500 dark:text-gray-400 max-[375px]:mb-0.5">{$i18n.t(customVoice ? 'Imported voice' : 'Default voice')}</span>
+					<span class="inline-flex w-max items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+						{#if customVoice}
+							<!-- People by Giovana, CC BY: https://www.svgrepo.com/svg/521200/people -->
+							<svg class="block size-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 18C3 15.3945 4.66081 13.1768 6.98156 12.348C7.61232 12.1227 8.29183 12 9 12C9.70817 12 10.3877 12.1227 11.0184 12.348C11.3611 12.4703 11.6893 12.623 12 12.8027C12.3107 12.623 12.6389 12.4703 12.9816 12.348C13.6123 12.1227 14.2918 12 15 12C15.7082 12 16.3877 12.1227 17.0184 12.348C19.3392 13.1768 21 15.3945 21 18V21H15.75V19.5H19.5V18C19.5 15.5147 17.4853 13.5 15 13.5C14.4029 13.5 13.833 13.6163 13.3116 13.8275C14.3568 14.9073 15 16.3785 15 18V21H3V18ZM9 11.25C8.31104 11.25 7.66548 11.0642 7.11068 10.74C5.9977 10.0896 5.25 8.88211 5.25 7.5C5.25 5.42893 6.92893 3.75 9 3.75C10.2267 3.75 11.3158 4.33901 12 5.24963C12.6842 4.33901 13.7733 3.75 15 3.75C17.0711 3.75 18.75 5.42893 18.75 7.5C18.75 8.88211 18.0023 10.0896 16.8893 10.74C16.3345 11.0642 15.689 11.25 15 11.25C14.311 11.25 13.6655 11.0642 13.1107 10.74C12.6776 10.4869 12.2999 10.1495 12 9.75036C11.7001 10.1496 11.3224 10.4869 10.8893 10.74C10.3345 11.0642 9.68896 11.25 9 11.25ZM13.5 18V19.5H4.5V18C4.5 15.5147 6.51472 13.5 9 13.5C11.4853 13.5 13.5 15.5147 13.5 18ZM11.25 7.5C11.25 8.74264 10.2426 9.75 9 9.75C7.75736 9.75 6.75 8.74264 6.75 7.5C6.75 6.25736 7.75736 5.25 9 5.25C10.2426 5.25 11.25 6.25736 11.25 7.5ZM15 5.25C13.7574 5.25 12.75 6.25736 12.75 7.5C12.75 8.74264 13.7574 9.75 15 9.75C16.2426 9.75 17.25 8.74264 17.25 7.5C17.25 6.25736 16.2426 5.25 15 5.25Z"/></svg>
+							{$i18n.t('voice-profile-cloned')}
+						{:else}
+							<!-- Speaker 2, CC0: https://www.svgrepo.com/svg/506329/speaker-2 -->
+							<svg class="block size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 6C20.5 7.5 21 10 21 12C21 14 20.5 16.5 19 18M16 8.99998C16.5 9.49998 17 10.5 17 12C17 13.5 16.5 14.5 16 15M3 10.5V13.5C3 14.6046 3.5 15.5 5.5 16C7.5 16.5 9 21 12 21C14 21 14 3 12 3C9 3 7.5 7.5 5.5 8C3.5 8.5 3 9.39543 3 10.5Z"/></svg>
+							{$i18n.t('voice-profile-default')}
+						{/if}
+					</span>
 				{/if}
 					<p role="status" class="max-w-60 break-words {phase === 'active' && profileOperation !== 'POST' ? 'text-[0.9375rem]' : 'text-sm'} text-gray-600 dark:text-gray-300"
-					class:-translate-y-2={phase === 'connecting'}>{$i18n.t(profileOperation === 'POST' ? 'Cloning voice...' : phase === 'active' && muted ? 'Muted.' : status)}</p>
+					class:-translate-y-2={phase === 'connecting' || phase === 'ended'}>{$i18n.t(profileOperation === 'POST' ? 'Cloning voice...' : phase === 'active' && muted ? 'Muted.' : status)}</p>
 			</div>
 			{#if phase === 'active'}
 				<div class="col-start-3 row-start-2 justify-self-end">

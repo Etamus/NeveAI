@@ -115,9 +115,9 @@
 	let unloading = false;
 	let unloadingSelectionId = '';
 	let runtimeBusy = false;
-	$: localSelectionId = items.find(item => item.value === value)?.model?.info?.base_model_id ?? value;
-	$: loadedSelection = $modelAvailability.loaded_models.find(model => model.id === localSelectionId);
-	$: unloadDisabled = unloading || runtimeBusy || !$modelAvailability.known || $modelAvailability.busy || !loadedSelection;
+	const runtimeId = (item: (typeof items)[number]) => item.model?.info?.base_model_id ?? item.value;
+	$: loadedIds = new Set($modelAvailability.loaded_models.map(model => model.id));
+	$: unloadDisabled = unloading || runtimeBusy || !$modelAvailability.known || $modelAvailability.busy;
 	onMount(() => {
 		runtimeBusy = getLatestLocalModelRuntimeEvent()?.phase === 'start';
 		const dismiss = onChatDropdownDismiss(() => { show = false; });
@@ -128,11 +128,11 @@
 		window.addEventListener(LOCAL_MODEL_RUNTIME_EVENT, runtimeChanged);
 		return () => { dismiss(); window.removeEventListener(LOCAL_MODEL_RUNTIME_EVENT, runtimeChanged); };
 	});
-	const unloadSelection = async () => {
+	const unloadSelection = async (item: (typeof items)[number]) => {
 		if (unloading || unloadDisabled) return;
-		const modelId = loadedSelection!.id;
-		const displayName = selectedModel ? selectedModel.label : loadedSelection?.filename;
-		unloadingSelectionId = value;
+		const modelId = runtimeId(item);
+		const displayName = item.label;
+		unloadingSelectionId = item.value;
 		unloading = true;
 		try {
 			await refreshModelAvailability();
@@ -579,10 +579,10 @@
 								{value}
 								reorderEnabled={canReorderModels}
 								{favoriteModelHandler}
-								canUnload={Boolean(loadedSelection) && value === item.value}
+								canUnload={loadedIds.has(runtimeId(item))}
 								unloading={unloading && unloadingSelectionId === item.value}
 								{unloadDisabled}
-								onUnload={unloadSelection}
+								onUnload={() => unloadSelection(item)}
 								onClick={() => {
 									if (suppressNextModelClick) return;
 									value = item.value;

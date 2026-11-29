@@ -14,6 +14,13 @@ def validate_document_output(data: bytes, file_format: str, content: str = "") -
     if not data or len(data) > MAX_OUTPUT_BYTES:
         raise GeneratedFileError("Arquivo vazio ou maior que 32 MB.")
     report = {"validation": "passed", "checks": ["size"], "warnings": []}
+    if fmt in {"xlsm", "xlsb"}:
+        from neveai.utils.macro_workbooks import inspect_vba
+
+        _, inventory = inspect_vba(data, fmt)
+        report.update(modules=inventory["modules"], warnings=inventory["warnings"])
+        report["checks"].extend(["macro_workbook_package", "vba_project_structure"])
+        return report
     if fmt in {"docx", "xlsx", "pptx"}:
         from neveai.utils.document_edits import _office_parts, _xml
 

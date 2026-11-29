@@ -26,7 +26,6 @@
  <button id="finish" on:click={()=>done=true}>Finish</button>
  <span id="learning">{learningEnabled}</span>
  <span id="file-generation">{fileGenerationEnabled}</span>
- <button id="restore-conflict" on:click={()=>{learningEnabled=true;fileGenerationEnabled=true;}}>Restore conflict</button>
  <section id="defaults"><DefaultFeatures bind:featureIds tooltipsEnabled={false}/></section>
  <span id="default-feature-ids">{featureIds.join(',')}</span>
  <section style="max-width:650px">

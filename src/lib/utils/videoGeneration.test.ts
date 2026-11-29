@@ -3,7 +3,9 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getVideoGenerationFeatures, normalizeVideoGenerationModel, snapshotVideoRequestFeatures, videoGenerationModels, pendingVideoGenerationStatus } from './videoGeneration';
-import { normalizeLearningRequestFeatures } from './guidedLearning';
+import { legacyLearningId, normalizeLearningRequestFeatures } from './guidedLearning';
+import { normalizeVideoDuration, normalizeVideoResolution } from './videoGeneration';
+import { standaloneMedia } from './standaloneMedia';
 
 const chat = readFileSync('src/lib/components/chat/Chat.svelte', 'utf8');
 const input = readFileSync('src/lib/components/chat/MessageInput.svelte', 'utf8');
@@ -29,11 +31,10 @@ const videoFeatures = (model = 'vdn_h3') => ({
 
 describe('single supported video model and legacy migration', () => {
 	it('reserves the server canvas before the first status without changing history', () => {
-		for (const resolution of ['480p','672p']) for (const aspect of ['16:9','9:16']) {
+		for (const [resolution,w,h] of [['352p',640,352],['480p',864,480],['576p',1024,576],['672p',1184,672]] as const) for (const aspect of ['16:9','9:16']) {
 			const message={done:false,video_generation_features:{...videoFeatures(),video_generation_resolution:resolution,video_generation_aspect_ratio:aspect}};
 			const before=structuredClone(message);
 			const status=pendingVideoGenerationStatus(message)!;
-			const [w,h]=resolution==='672p'?[1184,672]:[864,480];
 			expect([status.width,status.height]).toEqual(aspect==='9:16'?[h,w]:[w,h]);
 			expect(message).toEqual(before);
 			expect(pendingVideoGenerationStatus({...message,done:true})).toBeNull();
@@ -52,7 +53,7 @@ describe('single supported video model and legacy migration', () => {
 	});
 	it('exposes only Video 1.5 and redirects old/unknown values to it', () => {
 		expect(videoGenerationModels).toEqual([
-			{id: 'vdn_h3', label: 'Neve Video 1.5'}
+			{id: 'vdn_h3', label: 'Neve Video'}
 		]);
 		for (const value of [undefined, null, '', 'old', 'minimax_h3']) expect(normalizeVideoGenerationModel(value)).toBe('vdn_h3');
 		expect(normalizeVideoGenerationModel('vdn_h3')).toBe('vdn_h3');
@@ -84,7 +85,7 @@ describe('single supported video model and legacy migration', () => {
 	it.each(['minimax_h3', 'vdn_h3'])('uses mobile defaults without mutating saved desktop choices: %s', async (model) => {
 		const features = videoFeatures(model);
 		const mobileFeatures = snapshotVideoRequestFeatures(features, true);
-		expect(mobileFeatures).toEqual({...features, video_generation_model: 'vdn_h3', video_generation_resolution: '480p', video_generation_duration: '5s'});
+		expect(mobileFeatures).toEqual({...features, video_generation_model: 'vdn_h3', video_generation_resolution: '352p', video_generation_duration: '5s'});
 		expect(snapshotVideoRequestFeatures(features, false)).toEqual({...features, video_generation_model: 'vdn_h3'});
 		expect(features.video_generation_resolution).toBe('672p');
 		expect(features.video_generation_duration).toBe('8s');
@@ -111,14 +112,16 @@ describe('single supported video model and legacy migration', () => {
 	});
 	it.each(['vdn_h3', 'obsolete', null])('restores local preferences with safe fallback: %s', (saved) => {
 		const context = {localStorage: {getItem: (key: string) => key === 'neveai.videoModel' ? saved : null},
-			normalizeVideoGenerationModel, videoResolutionOptions: ['480p', '672p'],
+			normalizeVideoGenerationModel, normalizeVideoDuration, normalizeVideoResolution,
 			videoGenerationModel: 'vdn_h3', videoGenerationResolution: '', videoGenerationDuration: '', videoGenerationAspectRatio: ''};
 		runInNewContext(sourceFunction(input, 'restoreVideoPreferences'), context)();
 		expect(context.videoGenerationModel).toBe(normalizeVideoGenerationModel(saved));
+		expect(context.videoGenerationResolution).toBe('352p');
+		expect(context.videoGenerationDuration).toBe('5s');
 	});
 	it('keeps the video chip and exposes the editor without changing the generation settings', () => {
 		expect(input).not.toContain('data-video-model-label');
-		expect(input).toContain("'Neve Video 1.5'");
+		expect(input).toContain("'Neve Video'");
 		expect(input).toContain("'Neve Studio'");
 		expect(input).toContain('onEdit={openVideoEditor}');
 		expect(input.indexOf('id="video-resolution-dropdown-container"')).toBeGreaterThan(input.indexOf('data-video-integration'));
@@ -140,21 +143,21 @@ describe('single supported video model and legacy migration', () => {
 	it.each(['vdn_h3', undefined])('freezes regenerated video options before async work and restores composer state: %s', async (historicalModel) => {
 		const message: any = {id: 'reply', parentId: 'user', model: 'local/model', statusHistory: [{action: 'video_generation', model: historicalModel}]};
 		const history = {currentId: 'reply', messages: {user: {id: 'user'}, reply: message}};
-		let ready!: (value: boolean) => void;
+		let ready!: () => void;
 		const sendMessageSocket = vi.fn();
-		const context: any = {history, getVideoGenerationFeatures, normalizeVideoGenerationModel, structuredClone,
+		const context: any = {history, legacyLearningId, standaloneMedia, getVideoGenerationFeatures, normalizeVideoGenerationModel, structuredClone,
 			videoGenerationEnabled: false, videoGenerationModel: 'vdn_h3', videoGenerationResolution: '672p', videoGenerationDuration: '8s', videoGenerationAspectRatio: '9:16',
 			stableDiffusionEnabled: false, musicGenerationEnabled: false, model3dEnabled: false, stableDiffusionQuality: 'neve_image_2', stableDiffusionStyle: 'none', stableDiffusionResolution: '1:1', stableDiffusionModeOptions: {mode: 'normal'},
 			$models: [{id: 'local/model'}], $chatId: 'chat', localStorage: {}, $currentChatPage: 1,
-			ensureLocalModelsReady: vi.fn(() => new Promise(resolve => {ready = resolve;})),
-			stopContentFlush() {}, tick: async () => {}, anchorVisualMediaGeneration: async () => {}, saveChatHandler: async () => {},
+			ensureLocalModelsReady: vi.fn(),
+			stopContentFlush() {}, tick: () => new Promise<void>(resolve => { ready = resolve; }), anchorVisualMediaGeneration: async () => {}, saveChatHandler: async () => {},
 			getChatEventEmitter: async () => null, createMessagesList: () => [], sendMessageSocket,
 			currentChatPage: {set() {}}, chats: {set() {}}, getChatList: async () => []};
 		const getFeatures = 'function getFeatures() { return { video_generation: videoGenerationEnabled, video_generation_model: videoGenerationModel, video_generation_resolution: videoGenerationResolution, video_generation_duration: videoGenerationDuration, video_generation_aspect_ratio: videoGenerationAspectRatio }; }\n';
 		const pending = runInNewContext(getFeatures + sourceFunction(chat, 'regenerateResponse'), context)(message);
-		expect(context.ensureLocalModelsReady).toHaveBeenCalledOnce();
+		expect(context.ensureLocalModelsReady).not.toHaveBeenCalled();
 		context.videoGenerationModel = 'minimax_h3';
-		ready(true);
+		ready();
 		await pending;
 		expect(sendMessageSocket.mock.calls[0][5].video_generation_model).toBe('vdn_h3');
 		expect(context.videoGenerationModel).toBe('vdn_h3');

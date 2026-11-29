@@ -18,5 +18,6 @@ export type PreviewPacket = {
 	preserveJS?: boolean;
 	files: string[];
 	accent: string;
+	lang?: string;
 	imports?: Record<string, string>;
 };

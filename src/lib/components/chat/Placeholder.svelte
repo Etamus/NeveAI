@@ -21,6 +21,7 @@
 	import Video from '../icons/Video.svelte';
 	import MusicNote from '../icons/MusicNote.svelte';
 	import Cube from '../icons/Cube.svelte';
+	import EditFile from '$lib/components/icons/EditFile.svelte';
 	import XMark from '../icons/XMark.svelte';
 	import { dismissedSuggestions, dismissSuggestion, integrationSuggestionUsage, loadIntegrationSuggestionUsage, getIntegrationSuggestions, type SuggestionIntegration } from '$lib/utils/integrationSuggestions';
 	const suggestionOptions = {
@@ -29,7 +30,8 @@
 		web_search: { label: 'Search the web', icon: GlobeAlt },
 		video_generation: { label: 'Create a video', icon: Video },
 		music_generation: { label: 'Create music', icon: MusicNote },
-		model3d_generation: { label: 'Create a 3D model', icon: Cube }
+		model3d_generation: { label: 'Create a 3D model', icon: Cube },
+		file_generation: { label: 'Edit a file', icon: EditFile }
 	};
 
 	import type { I18nStore } from '$lib/i18n';
@@ -68,8 +70,8 @@
 	import type { Model3dQuality } from '$lib/utils/model3dQuality';
 	export let model3dQuality: Model3dQuality = 'standard';
 	export let videoGenerationModel: import('$lib/utils/videoGeneration').VideoGenerationModel = 'vdn_h3';
-	export let videoGenerationResolution: '480p' | '672p' = '480p';
-	export let videoGenerationDuration: '5s' | '8s' = '5s';
+	export let videoGenerationResolution: import('$lib/utils/videoGeneration').VideoResolution = '352p';
+	export let videoGenerationDuration: import('$lib/utils/videoGeneration').VideoDuration = '5s';
 	export let videoGenerationAspectRatio: '16:9' | '9:16' = '16:9';
 	export let onNativeIntegrationChange: Function = () => {};
 	export let thinkingEnabled = true;
@@ -96,14 +98,15 @@
 	$: loadIntegrationSuggestionUsage($user?.id);
 	$: allowedSuggestions = [
 		...($config?.features?.enable_stable_diffusion && ($user?.role === 'admin' || $user?.permissions?.features?.stable_diffusion) ? ['stable_diffusion'] : []),
-		'guided_learning',
+		...($user?.role === 'admin' || ($user?.permissions?.features?.guided_learning ?? true) ? ['guided_learning'] : []),
 		...($user?.role === 'admin' || $user?.permissions?.features?.web_search ? ['web_search'] : []),
 		...($config?.features?.enable_video_generation && ($user?.role === 'admin' || $user?.permissions?.features?.video_generation) ? ['video_generation'] : []),
 		...($config?.features?.enable_music_generation && ($user?.role === 'admin' || $user?.permissions?.features?.music_generation) ? ['music_generation'] : []),
-		...($config?.features?.enable_model3d_generation && $user?.role === 'admin' ? ['model3d_generation'] : [])
+		...($config?.features?.enable_model3d_generation && $user?.role === 'admin' ? ['model3d_generation'] : []),
+		'file_generation'
 	] as SuggestionIntegration[];
 	$: suggestedIntegrations = getIntegrationSuggestions($integrationSuggestionUsage[$user?.id ?? ''], allowedSuggestions, $dismissedSuggestions[$user?.id ?? '']);
-	$: showIntegrationSuggestions = ($settings?.enableSuggestions ?? true) && !$temporaryChatEnabled && !$selectedFolder && !webSearchEnabled && !deepSearchEnabled &&
+	$: showIntegrationSuggestions = ($settings?.enableSuggestions ?? true) && !prompt && !fileGenerationEnabled && !$temporaryChatEnabled && !$selectedFolder && !webSearchEnabled && !deepSearchEnabled &&
 		!learningEnabled && !stableDiffusionEnabled && !musicGenerationEnabled &&
 		!videoGenerationEnabled && !model3dEnabled && selectedToolIds.length === 0;
 	$: greeting = userName
@@ -199,7 +202,13 @@
 						{#each suggestedIntegrations as integration}
 							<div class="group/suggestion flex items-center rounded-[12px] pr-2 hover:bg-gray-100/29 hover:text-gray-900 has-[:focus-visible]:bg-gray-100/45 dark:hover:bg-gray-850/59 dark:hover:text-gray-100 dark:has-[:focus-visible]:bg-gray-850/80">
 							<button type="button" data-suggest-integration={integration} class="suggestion-row grid min-h-11 min-w-0 flex-1 items-center gap-2 rounded-[inherit] py-3 text-left" on:click={() => onNativeIntegrationChange(integration)}>
-								<svelte:component this={suggestionOptions[integration].icon} className="size-4 shrink-0 justify-self-center" strokeWidth={integration === 'guided_learning' ? '1.5' : '1.75'} /><span>{$i18n.t(suggestionOptions[integration].label)}</span>
+								<span class="grid size-4 place-items-center justify-self-center">
+									{#if integration === 'video_generation'}
+										<Video showPlay={false} />
+									{:else}
+										<svelte:component this={suggestionOptions[integration].icon} className="size-4" strokeWidth="1.5" />
+									{/if}
+								</span><span>{$i18n.t(suggestionOptions[integration].label)}</span>
 							</button>
 							<button type="button" aria-label={`${$i18n.t('Remove')}: ${$i18n.t(suggestionOptions[integration].label)}`} class="pointer-events-none grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-gray-500 opacity-0 hover:text-[color-mix(in_srgb,var(--color-gray-400)_80%,var(--color-gray-500))] group-hover/suggestion:pointer-events-auto group-hover/suggestion:opacity-100 group-has-[:focus-visible]/suggestion:pointer-events-auto group-has-[:focus-visible]/suggestion:opacity-100 dark:text-gray-400 dark:hover:text-gray-200" on:click={() => dismissSuggestion($user?.id, integration)}>
 								<XMark className="size-4" />

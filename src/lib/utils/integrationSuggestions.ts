@@ -1,6 +1,6 @@
 import { get, writable } from 'svelte/store';
 
-export const suggestionIntegrationIds = ['stable_diffusion', 'guided_learning', 'web_search', 'video_generation', 'music_generation', 'model3d_generation'] as const;
+export const suggestionIntegrationIds = ['stable_diffusion', 'guided_learning', 'web_search', 'video_generation', 'music_generation', 'model3d_generation', 'file_generation'] as const;
 export type SuggestionIntegration = typeof suggestionIntegrationIds[number];
 const defaults: SuggestionIntegration[] = ['stable_diffusion', 'guided_learning', 'web_search'];
 const storageKey = (userId: string) => `neveai.integration-suggestions.v1:${encodeURIComponent(userId)}`;

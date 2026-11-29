@@ -10,6 +10,7 @@ _epoch = uuid4().hex
 _revision = 0
 _pending = 0
 _notifications = set()
+media_gpu_lock = asyncio.Lock()
 
 
 def media_is_busy():

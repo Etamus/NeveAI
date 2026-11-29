@@ -264,9 +264,9 @@
 		</div>
 	{/if}
 	{#if selectedRepo || expanded}
-	<div id="hf-catalog-items" data-hf-model-list use:downloadGridScroll={{ detail: true }} class={selectedRepo ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain pr-2 pb-[calc(0.5rem+3px+var(--download-grid-row-padding,0px))] [scrollbar-gutter:stable]' : 'min-w-0'}>
+	<div id="hf-catalog-items" data-hf-model-list use:downloadGridScroll={{ detail: true }} class={selectedRepo ? 'relative min-h-0 flex-1 overflow-y-auto overscroll-contain pr-2 pb-[calc(0.5rem+3px+var(--download-grid-row-padding,0px))] [scrollbar-gutter:stable]' : 'min-w-0'}>
 		{#if selectedRepo}
-			{#if filesLoading && !files.length}<div class="flex h-24 items-center justify-center"><OrbitingSpheres className="size-5" /></div>
+			{#if filesLoading && !files.length}<div role="status" class="absolute inset-0 grid place-items-center"><OrbitingSpheres className="size-5" /></div>
 			{:else}
 				<div data-quantization-grid class="quantization-grid grid grid-cols-1 gap-x-2 gap-y-[8px] md:grid-cols-2" aria-label={$i18n.t('Quantization')}>
 					{#each files as file (file.path)}

@@ -7,7 +7,7 @@ export type LocalModelTokenPredictionPreference = 'default' | 'on' | 'off' | 'au
 export type SpeculativeMethod = 'auto' | 'ngram' | 'mtp';
 export type LocalModelContextShiftPreference = 'default' | 'on' | 'off';
 
-export const LOCAL_MODEL_CONTEXT_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
+export const LOCAL_MODEL_CONTEXT_OPTIONS = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288];
 
 const CONTEXT_KEY = 'llamacpp_load_context';
 const COMPACTION_KEY = 'llamacpp_context_compaction';

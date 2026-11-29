@@ -124,7 +124,7 @@
 				{#if modelDescription}
 					<Tooltip as="span" content={modelDescription} allowHTML={false} interactive={false}
 						className="mt-0.5 block w-fit max-w-[32ch] truncate text-xs font-normal text-gray-500 dark:text-gray-400"
-						tippyOptions={{ trigger: 'mouseenter', delay: [180, 0], interactive: false, zIndex: $mobile ? 1000000002 : 9999 }}>
+						tippyOptions={{ trigger: 'mouseenter', delay: [650, 0], interactive: false, zIndex: $mobile ? 1000000002 : 9999 }}>
 						<span data-model-selector-description>{modelDescriptionPreview}</span>
 					</Tooltip>
 				{/if}
@@ -199,13 +199,13 @@
 	</div>
 
 	<div class="ml-auto w-7 pl-2 pr-1 flex justify-end items-center gap-1.5 shrink-0">
-		{#if value === item.value}
+		{#if value === item.value || canUnload || unloading}
 			<div class="relative grid size-6 shrink-0 place-items-center">
 				{#if unloading}
 					<span role="status" aria-label={$i18n.t('Unloading model')} data-model-selector-unloading><Spinner className="size-4" /></span>
 				{:else}
 				<div class={canUnload ? 'group-hover/item:invisible group-focus-within/item:invisible' : ''}>
-				<CheckCircle className="size-4" strokeWidth="1.7" />
+				{#if value === item.value}<CheckCircle className="size-4" strokeWidth="1.7" />{/if}
 				</div>
 				{#if canUnload}
 					<span role="button" tabindex={unloadDisabled ? -1 : 0} aria-disabled={unloadDisabled} data-model-selector-unload

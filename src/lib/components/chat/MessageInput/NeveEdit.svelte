@@ -10,11 +10,14 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import MakerSubjectPicker from './MakerSubjectPicker.svelte';
 	import StudioCaptionInput from './StudioCaptionInput.svelte';
+	import { studioToolPoster } from '$lib/utils/studioToolPoster';
 	import FxFileExplorer from '$lib/components/icons/FxFileExplorer.svelte';
 	import JanNumberControl from '$lib/components/chat/Settings/Advanced/JanNumberControl.svelte';
 	import { modelGridWheel } from '$lib/utils/modelGridWheel';
 	import { retryStudioPreview, studioPreview } from '$lib/utils/studioPreview';
-	import { applySpeakerCues, coverTranscript, coverageAfterCueDeletion, translatedCue, visibleCaptionEntries } from '$lib/utils/videoEdit';
+	import { coverageAfterCueDeletion, visibleCaptionEntries, extensionAnchor } from '$lib/utils/videoEdit';
+	import { applyExtensions, applyStudioAssist, processStudioClips, studioTargetMap, studioToolScope, translateStudioCues } from '$lib/utils/studioToolBatch';
+	import { Clapperboard } from '@lucide/svelte';
 	import MobileModalTitle from '$lib/components/common/MobileModalTitle.svelte';
 	import OrbitingSpheres from '$lib/components/common/OrbitingSpheres.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -23,6 +26,7 @@
 	import { slowTooltipDelay } from '$lib/utils/tooltipTiming';
 	import { downloadChatFile } from '$lib/utils/chatFileSave';
 	import { timelineSrt } from '$lib/utils/videoEdit';
+	import { prepareTimelineMove, selectTimelineItem, type Hit } from '$lib/utils/studioTimelineMove';
 	import { mobile, user } from '$lib/stores';
 	import type { I18nStore } from '$lib/i18n';
 	import { adjustCaption, atPlayhead, captionRuns, clipLength, defaultCaptionStyle, editDuration, editOffsets, editTime, emptyTimeline, insertEdit, isLayered, motionLook, placeLayer, splitSelected, videoEditMediaUrl, waveformPath,
@@ -50,7 +54,7 @@
 	const i18n = getContext<I18nStore>('i18n');
 	const api = '/api/v1/video-edit';
 	const iconClass = 'inline-grid size-8 shrink-0 place-items-center rounded-md text-gray-600 hover:bg-gray-100 focus-visible:bg-gray-100 disabled:opacity-35 disabled:hover:bg-transparent dark:text-gray-300 dark:hover:bg-gray-800 dark:focus-visible:bg-gray-800 dark:disabled:hover:bg-transparent';
-	const tabs = [{ id: 'tools',label:'Tools',icon:FxFileExplorer }, { id: 'media', label: 'Media', icon: Folder }, { id: 'captions', label: 'Captions', icon: Captions }] as const;
+	const tabs = [{ id: 'tools',label:'Resources',icon:FxFileExplorer }, { id: 'media', label: 'Media', icon: Folder }, { id: 'captions', label: 'Captions', icon: Captions }] as const;
 	const transportTooltip = { delay: [slowTooltipDelay, 0] as [number, number] };
 	let assets: EditAsset[] = [];
 	let timeline = emptyTimeline();
@@ -66,8 +70,8 @@
 	let fileInput: HTMLInputElement;
 	let monitor: HTMLVideoElement;
 	let editingPanel: (typeof tabs)[number]['id'] = 'tools';
-	const clipTools = { remaster: 'Enhance video', fps60: 'Interpolate to 60 FPS', vocals: 'Isolate voice', instrumental: 'Remove vocals',
-		erase: 'Erase object' } as const;
+	const clipTools = { remaster: 'Enhance video', fps60: 'Interpolate frames', vocals: 'Isolate voice', instrumental: 'Remove vocals',
+		erase: 'Erase objects', extend: 'Extend scenes' } as const;
 	type ClipTool = keyof typeof clipTools;
 	let installedTools: ClipTool[] = [];
 	let toolCatalog: Promise<void> | undefined;
@@ -78,6 +82,15 @@
 	}
 	let picking: 'erase' | null = null;
 	let selection = '', pickClip: EditClip | undefined;
+	type InteractiveBatch = {
+		before: EditTimeline; indices: number[]; step: number; cursor: number;
+		masks: Map<number,{anchor:number;selection:string}>; prompts: Map<number,{anchor:number;prompt:string}>;
+	};
+	let interaction: InteractiveBatch | null = null;
+	$: if (interaction && (!show || timeline !== interaction.before || (!picking && !extensionOpen))) {
+		interaction=null; picking=null; extensionOpen=false; selection=''; pickClip=undefined;
+		if(show) seek(playhead);
+	}
 	let pickPending=false;
 	let runningTool: Assist | ClipTool | null = null;
 	$: activeTool = picking ?? runningTool;
@@ -87,21 +100,34 @@
 		? Math.max(pickClip.start, Math.floor((Math.min(pickClip.end - .00001, pickClip.start + playhead - offsets[current])) * pickFps + .000001) / pickFps)
 		: 0;
 	function chooseTool(op: ClipTool) {
-		if (op === 'erase') {
-			if (picking) { picking=null; return; }
-			pickClip = timeline.clips[current];
-			if (!pickClip || pickClip.audioOnly || !withinToolLimits(op,pickClip)) return;
-			pause();
-			mobilePanel = 'monitor';
-			selection = ''; picking = op;
-		} else void processClip(op);
+		if (loading) return;
+		if (picking) { picking=null; return; }
+		if (op !== 'extend' && op !== 'erase') { void processClip(op); return; }
+		const indices = targetsByTool[op];
+		if (!indices.length) return;
+		interaction={before:timeline,indices,step:0,cursor:playhead,masks:new Map(),prompts:new Map()};
+		picking=op==='erase' ? 'erase' : null;
+		extensionOpen=op==='extend';
+		focusInteractiveTarget();
+	}
+	function focusInteractiveTarget() {
+		if (!interaction) return;
+		const {indices,step,cursor}=interaction, index=indices[step], clip=timeline.clips[index], at=offsets[index];
+		const inside=cursor>=at && cursor<=at+clipLength(clip);
+		pickClip=clip; selection=''; extensionPrompt='';
+		mobilePanel='monitor';
+		seek(inside ? cursor : picking ? at : at+clipLength(clip)-.00001);
 	}
 	let mobilePanel: 'monitor' | 'inspector' = 'monitor';
 	let selected = -1, current = 0, playhead = 0, zoom = 1;
 	let marked: number[] = [], part: 'video'|'audio'|'caption'='video', cueIndex=-1;
 	let group: string[] = [];
 	let marquee: { x: number; y: number; endX: number; endY: number; base: string[] } | null = null;
-	let skipTrackClick = false, fromMovable=false;
+	let skipTrackClick = false, selectionAnchor: HTMLElement | undefined;
+	let moving: { pointer: number; x: number; y: number; at: number; key: string; keys: string[];
+		edit: EditTimeline; plan?: ReturnType<typeof prepareTimelineMove> } | null = null;
+	let movePreview: {time:number; lane:number} | null = null;
+	$: multiSelection = group.length > 1 || marked.length > 1;
 	let captionDrag: { index: number; x: number; min: number; max: number; edge: 'move' | 'start' | 'end'; cue: EditCaption } | null = null;
 	let skipCaptionClick = false;
 	let rulerEnd = 12;
@@ -139,7 +165,7 @@
 	let cleanSnapshot = projectSnapshot(timeline), exportingSnapshot: EditTimeline | null = null;
 	let poll: ReturnType<typeof setTimeout>;
 	let lastShow = false;
-	let drag: { asset: string } | { index: number; audio?: boolean } | null = null;
+	let drag: { asset: string } | {index:number; audio?:boolean} | null = null;
 	let markedAssets: string[] = [];
 	let draggedAsset = '';
 	let dropLane: string | null = null;
@@ -225,6 +251,7 @@
 
 	function storageKey() { return `neveai.video-edit.${$user?.id ?? 'local'}`; }
 	function openPanel(tab: typeof editingPanel) {
+		if (tab === 'tools' && editingPanel !== tab) category = defaultCategory;
 		if(tab!=='captions') stopSample();
 		if (tab!=='media') markedAssets=[];
 		editingPanel = tab;
@@ -351,7 +378,7 @@
 		seek(editOffsets(edit.clips)[selected]);
 		if ($mobile) mobilePanel = 'monitor';
 	}
-	export async function importFiles(files: FileList | File[], appendToTimeline = false): Promise<EditAsset[]> {
+	export async function importFiles(files: FileList | File[], appendToTimeline = false, replaceStagedId?: string): Promise<EditAsset[]> {
 		if (loading || !files.length) return [];
 		notice = ''; loading = 'Importing video...';
 		activeRequest = new AbortController();
@@ -362,6 +389,11 @@
 				const asset = await call<EditAsset>('/media', { method:'POST', body:file, signal:activeRequest.signal,
 					headers:{'Content-Type':'application/octet-stream','X-Studio-Filename':encodeURIComponent(file.name)} });
 				if (disposed) { await call('/discard', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({media:[asset.id],exports:[]})}); break; }
+				if (replaceStagedId) {
+					if (replaceStagedId === asset.id) { imported.push(asset); break; }
+					detachStagedAsset(replaceStagedId);
+					replaceStagedId = undefined;
+				}
 				assets = [...assets, asset];
 				imported.push(asset);
 				if (appendToTimeline) addClip(asset,editDuration(timeline.clips),assets.length === 1 && !timeline.clips.length);
@@ -397,13 +429,13 @@
 		const length = editDuration(timeline.clips);
 		if (!keepPlaying) pause();
 		playhead = Math.max(0, Math.min(Math.max(length, rulerEnd), seconds));
-		const position = atPlayhead(timeline.clips, playhead);
+		const pinned = interaction && interaction.before===timeline && (picking || extensionOpen) ? interaction.indices[interaction.step] : -1;
+		const pinnedClip = timeline.clips[pinned];
+		if (pinnedClip) playhead=Math.max(offsets[pinned],Math.min(playhead,offsets[pinned]+clipLength(pinnedClip)-.00001));
+		const position = pinnedClip ? {index:pinned,sourceTime:pinnedClip.start+playhead-offsets[pinned]} : atPlayhead(timeline.clips, playhead);
 		if (!position) { previewSrc=''; current=-1; picking=null; audioCaption(seconds); return; }
 		current = position.index;
 		const target = timeline.clips[current];
-		if (picking && pickClip!==target) {
-			pickClip=target; selection='';
-		}
 		pendingSeek = position.sourceTime;
 		const url = playbackUrl(target.asset);
 		if (isLayered(timeline.clips)) updateLayerCaption(seconds, target, pendingSeek);
@@ -549,36 +581,57 @@
 		}
 		animation=requestAnimationFrame(stepPlayback);
 	}
-	function select(index: number, at = offsets[index] ?? 0) {
-		selected = index;
-		marked = [index];
-		seek(at);
-	}
-	function selectClip(event: MouseEvent, index: number, kind:'audio'|'video'='video') {
-		if (skipTrackClick) return;
-		if(event.shiftKey){addSelection(kind,index);return;}
-		group=[];
-		if (part!==kind) { marked=[]; selected=-1; }
-		part=kind; cueIndex=-1;
-		if (event.ctrlKey || event.metaKey) {
-			marked = marked.includes(index) ? marked.filter(item => item !== index) : [...marked, index];
-			selected = marked.at(-1) ?? -1;
-		} else select(index, event.detail ? timelineTime(event.clientX) : undefined);
-	}
 	function selectionKeys(){
 		return group.length ? group : part==='caption' ? (cueIndex<0?[]:['caption:'+cueIndex]) : marked.map(i=>part+':'+i);
 	}
-	function addSelection(kind:typeof part,index:number){
-		group=[...new Set([...selectionKeys(),kind+':'+index])];
-		part=kind; cueIndex=kind==='caption'?index:-1;
-		marked=[...new Set(group.filter(k=>!k.startsWith('caption:')).map(k=>Number(k.split(':')[1])))];
-		selected=kind==='caption' ? marked.at(-1)??-1 : index;
+	function applySelection(keys: string[], focus = keys.at(-1)) {
+		group = keys;
+		const [kind, id] = (focus && keys.includes(focus) ? focus : keys.at(-1) ?? 'video:-1').split(':');
+		part = kind as typeof part;
+		marked = [...new Set(keys.filter(k=>!k.startsWith('caption:')).map(k=>Number(k.split(':')[1])))];
+		cueIndex = part==='caption' ? Number(id) : -1;
+		selected = part==='caption' ? marked.at(-1) ?? -1 : Number(id);
+	}
+	function hit(node: HTMLElement): Hit {
+		const {left,right,top,bottom} = node.getBoundingClientRect();
+		return {key:node.dataset.key!,left,right,top,bottom};
+	}
+	function selectClip(event: MouseEvent, index: number, kind: typeof part = 'video') {
+		if (skipTrackClick || (kind==='caption' && event.detail && skipCaptionClick)) return;
+		const node = event.currentTarget as HTMLElement, current = selectionKeys();
+		const nodes = event.shiftKey ? [...trackGrid.querySelectorAll<HTMLElement>('[data-key]')] : [];
+		const anchor = nodes.includes(selectionAnchor!) && current.includes(selectionAnchor!.dataset.key!)
+			? selectionAnchor : nodes.find(n=>n.dataset.key===current.at(-1));
+		const toggle = event.ctrlKey || event.metaKey;
+		const keys = selectTimelineItem(nodes.map(hit),current,anchor && hit(anchor),hit(node),event.shiftKey,toggle);
+		const clip=timeline.clips[index];
+		if(kind==='video' && !event.shiftKey && !toggle && clip && !clip.noAudio && assets.some(a=>a.id===clip.asset && a.audio)) keys.push('audio:'+index);
+		applySelection(keys,node.dataset.key);
+		selectionAnchor = event.shiftKey && anchor ? anchor : keys.includes(node.dataset.key!) ? node : undefined;
+		if (!event.shiftKey && !toggle) {
+			if (event.detail) seek(timelineTime(event.clientX));
+			else if (kind !== 'caption') seek(offsets[index]);
+			else if (timeline.captions[index].asset==='timeline') seek(timeline.captions[index].start);
+			else jumpToCaption(index);
+		}
 	}
 	function startMarquee(event: PointerEvent) {
 		stopEdgeScroll();
 		const target = event.target as HTMLElement;
-		if (loading || event.button !== 0 || event.pointerType !== 'mouse' || target.closest('.edit-trim,.edit-level,.edit-ruler')) return;
-		fromMovable=!!target.closest('[draggable=true],[data-key^="caption:"][aria-pressed=true]') && !event.shiftKey;
+		if (loading || !event.isPrimary || event.button !== 0 || target.closest('.edit-trim,.edit-level,.edit-ruler')) return;
+		const button = target.closest<HTMLElement>('[data-key]'), keys = selectionKeys();
+		skipCaptionClick=false;
+		skipTrackClick=false;
+		if (button && keys.includes(button.dataset.key!) && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+			marquee=null;
+			// A single selected clip uses native drag (including detach/reorder); a marquee would cancel it.
+			if (keys.length===1) return;
+			moving = {pointer:event.pointerId,x:event.clientX,y:event.clientY,at:timelineTime(event.clientX),
+				key:button.dataset.key!,keys,edit:timeline};
+			button.setPointerCapture(event.pointerId);
+			return;
+		}
+		if (event.pointerType !== 'mouse') return;
 		trackGrid.focus({ preventScroll: true });
 		skipTrackClick = false;
 		const bounds = trackGrid.getBoundingClientRect();
@@ -586,11 +639,27 @@
 		marquee = { x, y, endX: x, endY: y, base: event.ctrlKey || event.metaKey || event.shiftKey ? selectionKeys() : [] };
 	}
 	function moveMarquee(event: PointerEvent) {
+		if (moving?.pointer === event.pointerId) {
+			if (loading || timeline!==moving.edit) {cancelTimelinePointer();return;}
+			if (!skipTrackClick && Math.hypot(event.clientX-moving.x,event.clientY-moving.y)<4) return;
+			if (!moving.plan) {
+				trackGrid.setPointerCapture(event.pointerId);
+				pause();
+				moving.plan=prepareTimelineMove(timeline,moving.keys,visibleCaptions);
+			}
+			skipTrackClick=true;
+			const [kind,id] = moving.key.split(':');
+			const target = document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('[data-move-lane]');
+			const [row,lane] = target?.dataset.moveLane?.split(':') ?? [];
+			const laneDelta = row===kind ? Number(lane)-(timeline.clips[Number(id)]?.lane ?? 0) : 0;
+			movePreview=moving.plan.constrain(timelineTime(event.clientX)-moving.at,laneDelta);
+			dropLane=row===kind ? (row==='audio'?'a':'v')+lane : null;
+			return;
+		}
 		if (!marquee) return;
 		const bounds = trackGrid.getBoundingClientRect();
 		const endX = event.clientX - bounds.left, endY = event.clientY - bounds.top;
 		if (!skipTrackClick && Math.hypot(endX - marquee.x, endY - marquee.y) < 4) return;
-		if (fromMovable && !skipTrackClick && Math.abs(endX-marquee.x)>Math.abs(endY-marquee.y)*2) return;
 		skipTrackClick = true;
 		captionDrag=null;
 		if (!trackGrid.hasPointerCapture(event.pointerId)) trackGrid.setPointerCapture(event.pointerId);
@@ -614,13 +683,28 @@
 		marquee={...marquee,endX:Math.min(trackGrid.clientWidth,Math.max(0,pointerX-grid.left)),endY:Math.min(trackGrid.clientHeight,Math.max(0,pointerY-grid.top))};
 		marqueeFrame=requestAnimationFrame(scrollMarquee);
 	}
-	function clearSelection() { group=[]; marked=[]; cueIndex=-1; }
+	function clearSelection() { group=[]; marked=[]; cueIndex=-1; selectionAnchor=undefined; }
 	function clearOnTimelineBackground(event: PointerEvent) {
 		const el=event.target;
 		if (event.button === 0 && el instanceof Element && !el.closest('.edit-track-grid,button,input,[role="scrollbar"]')) clearSelection();
 	}
-	function finishMarquee() {
+	function cancelTimelinePointer() {
+		stopEdgeScroll(); moving=null; movePreview=null; dropLane=null; marquee=null; skipTrackClick=false;
+	}
+	function finishMarquee(event: PointerEvent) {
 		stopEdgeScroll();
+		if (moving?.pointer===event.pointerId) {
+			if (skipTrackClick) moveMarquee(event);
+			const result = moving && movePreview && timeline===moving.edit && !loading
+				? moving.plan?.apply(movePreview.time,movePreview.lane) : null;
+			if (moving && result) {
+				push(result.timeline);
+				applySelection(result.keys,moving.key);
+				trackGrid.focus({preventScroll:true});
+			}
+			moving=null; movePreview=null; dropLane=null;
+			return;
+		}
 		if (marquee && skipTrackClick) {
 			const box = trackGrid.getBoundingClientRect();
 			const { x, y, endX, endY, base } = marquee;
@@ -629,11 +713,9 @@
 				return rect.left < box.left + Math.max(x, endX) && rect.right > box.left + Math.min(x, endX)
 					&& rect.top < box.top + Math.max(y, endY) && rect.bottom > box.top + Math.min(y, endY);
 			}).map(node => node.dataset.key!);
-			group=[...new Set([...base,...hits])];
-			part='video'; cueIndex=-1;
-			marked=[...new Set(group.filter(k=>!k.startsWith('caption:')).map(k=>Number(k.split(':')[1])))];
+			applySelection([...new Set([...base,...hits])]);
+			selectionAnchor=undefined;
 			trackGrid.focus({preventScroll:true});
-			selected = marked.at(-1) ?? -1;
 		}
 		marquee = null;
 	}
@@ -662,13 +744,6 @@
 			})}); marked=[]; group=[]; cueIndex=-1;
 		void tick().then(()=>trackGrid?.focus({preventScroll:true}));
 	}
-		function reorder(from: number, to: number) {
-		if (from === to || from < 0 || to < 0 || from >= timeline.clips.length || to >= timeline.clips.length) return;
-		const clips = [...timeline.clips];
-		clips.splice(to, 0, ...clips.splice(from, 1));
-		push({ ...timeline, clips });
-		select(to);
-	}
 	function setDrag(event: DragEvent, item: NonNullable<typeof drag>) {
 		if (skipTrackClick && marquee) {event.preventDefault();return;}
 		marquee=null;
@@ -693,7 +768,10 @@
 		markedAssets=[];
 	}
 	export function removeStagedAsset(id: string) {
-		if (show || loading || !assets.some(item => item.id === id)) return;
+		if (!show && !loading) detachStagedAsset(id);
+	}
+	function detachStagedAsset(id: string) {
+		if (!assets.some(item => item.id === id)) return;
 		change({...timeline, clips:timeline.clips.filter(c => c.asset !== id), captions:timeline.captions.filter(c => c.asset !== id)},true);
 		assets = assets.filter(item => item.id !== id);
 		past = []; future = []; cleanSnapshot = projectSnapshot(timeline);
@@ -706,9 +784,8 @@
 		return Math.max(0, Math.min(rulerEnd, (x - bounds.left) / Math.max(1, bounds.width) * rulerEnd));
 	}
 	function pointerTime(x: number) { return Math.min(duration, timelineTime(x)); }
-	function moveSlot(at: number) {
-		return [...offsets, duration].reduce((best, cut, i, cuts) =>
-			Math.abs(at - cut) < Math.abs(at - cuts[best]) ? i : best, 0);
+	function moveSlot(at:number) {
+		return [...offsets,duration].reduce((best,cut,i,cuts)=>Math.abs(at-cut)<Math.abs(at-cuts[best]) ? i : best,0);
 	}
 	function dragOver(event: DragEvent, lane = 0, audio = false) {
 		if (!drag || !event.dataTransfer || loading) return;
@@ -723,8 +800,7 @@
 		dropLane = `${audio ? 'a' : 'v'}${lane}`;
 		const at = pointerTime(event.clientX);
 		event.dataTransfer.dropEffect = 'asset' in drag ? 'copy' : 'move';
-		dropMarker = layeredTimeline || audio || lane ? timelineTime(event.clientX)
-			: 'asset' in drag ? at : ([...offsets, duration][moveSlot(at)] ?? 0);
+		dropMarker = layeredTimeline || audio || lane ? timelineTime(event.clientX) : 'asset' in drag ? at : ([...offsets,duration][moveSlot(at)] ?? 0);
 	}
 	function placeOnLane(item: EditClip, at: number, lane: number, audioOnly: boolean, from = -1) {
 		const clips = placeLayer(timeline.clips, item, at, lane, audioOnly, from);
@@ -737,23 +813,30 @@
 		if (!drag || loading) return;
 		event.preventDefault();
 		const at = pointerTime(event.clientX);
-		if (layeredTimeline || lane || audio) {
-			const from = 'index' in drag ? drag.index : -1;
-			const asset = 'asset' in drag ? assets.find(item => item.id === (drag as { asset: string }).asset) : undefined;
-			const item = from >= 0 ? timeline.clips[from] : asset && { asset: asset.id, start: 0, end: asset.duration, zoom: 1, gain: 1 };
-			if (item && (!audio || assets.find(asset => asset.id === item.asset)?.audio) && (audio || !item.audioOnly))
-				placeOnLane(item, timelineTime(event.clientX), lane, audio, from);
+		if ('index' in drag) {
+			const from=drag.index, clip=timeline.clips[from];
+			if (clip && (!drag.audio || audio)) {
+				if (layeredTimeline || lane || audio) {
+					if ((!audio || assets.find(a=>a.id===clip.asset)?.audio) && (audio || !clip.audioOnly)) {
+						placeOnLane(clip,timelineTime(event.clientX),lane,audio,from);
+						applySelection([(audio?'audio:':'video:')+selected]);
+					}
+				} else {
+					const slot=moveSlot(at), to=slot>from ? slot-1 : slot;
+					if(to!==from) {
+						const clips=[...timeline.clips];
+						clips.splice(to,0,...clips.splice(from,1));
+						push({...timeline,clips}); applySelection(['video:'+to]); seek(editOffsets(clips)[to]);
+					}
+				}
+			}
 			clearDrag();
 			return;
 		}
-		if ('asset' in drag) {
-			const { asset: id } = drag;
-			const asset = assets.find(item => item.id === id);
-			if (asset) addClip(asset, at);
-		} else {
-			const from = drag.index, slot = moveSlot(at);
-			reorder(from, slot > from ? slot - 1 : slot);
-		}
+		const id=drag.asset, asset=assets.find(item=>item.id===id);
+		if (asset && (layeredTimeline || lane || audio)) {
+			if (!audio || asset.audio) placeOnLane({asset:id,start:0,end:asset.duration,zoom:1,gain:1},timelineTime(event.clientX),lane,audio);
+		} else if (asset) addClip(asset, at);
 		clearDrag();
 	}
 	let level: {index:number; audio:boolean; y:number; height:number; start:number; edited:boolean} | null=null;
@@ -881,106 +964,151 @@
 			event.preventDefault(); removeSelected();
 		}
 	}
-	async function processClip(operation: ClipTool) {
-		const index = picking ? timeline.clips.indexOf(pickClip!) : selected, clip = timeline.clips[index], before = timeline;
-		const start = clip?.start, stop = clip?.end, anchor = picking ? pickTime : null;
-		if (!clip || start == null || stop == null || loading || !withinToolLimits(operation,clip)) return;
-		picking = null;
-		runningTool = operation;
-		pause(); mobilePanel = 'monitor'; notice = ''; loading = 'Processing clip...';
-		activeRequest = new AbortController();
-		operationId=uuidv4();
-		try {
-			const asset = await call<EditAsset>(`/media/${clip.asset}/process`, { method: 'POST',
-				headers: { 'Content-Type': 'application/json' }, signal: activeRequest.signal,
-				body: JSON.stringify({ requestId:operationId, start, end: stop, anchor, operation, selection: operation === 'erase' ? selection.split(',')[1] : null }) });
-			if (disposed || activeRequest.signal.aborted) return;
-			assets = [...assets, asset];
-			derivedIds = [...derivedIds, asset.id];
-			if (timeline !== before) return;
-			const end = Math.min(asset.duration, stop-start);
-			const cues = timeline.captions.filter(c => c.asset === clip.asset && c.end > start && c.start < stop)
-				.map(c => ({ ...c, asset: asset.id, start: Math.max(0, c.start - start),
-					voiceSample:c.voiceSample && c.voiceSample[0]>=start && c.voiceSample[1]<=start+end
-						? [c.voiceSample[0]-start,c.voiceSample[1]-start] as [number,number] : undefined,
-					end: Math.min(end, c.end - start) })).filter(c => c.end > c.start);
-			push({ ...timeline, clips: timeline.clips.map((c,i) => i === index ? {...clip,asset:asset.id,start:0,end} : c),
-				captions: [...timeline.captions, ...cues] });
-		} catch (cause) { if (!disposed && !activeRequest?.signal.aborted) setError(cause); }
-		finally { await cancelling; cancelling=undefined; operationId=undefined; loading = ''; activeRequest = undefined; runningTool = null; }
+	let extensionOpen = false, extensionPrompt = '';
+	function scrollPromptLine(event: WheelEvent & {currentTarget: HTMLTextAreaElement}) {
+		if(event.ctrlKey || event.shiftKey || !event.deltaY || Math.abs(event.deltaX)>Math.abs(event.deltaY)
+			|| (event.deltaMode===0 && Math.abs(event.deltaY)<50)) return;
+		const field=event.currentTarget, max=field.scrollHeight-field.clientHeight;
+		if(max<=0) return;
+		const line=parseFloat(getComputedStyle(field).lineHeight);
+		const step=event.deltaMode===2 ? field.clientHeight : line;
+		event.preventDefault();
+		field.scrollTop=Math.max(0,Math.min(max,Math.round(field.scrollTop/line)*line+Math.sign(event.deltaY)*step));
 	}
-	const assistNames = { captions: 'Transcribe speech', speakers:'Identify speakers', translate:'Translate captions', speech: 'Keep speech', color: 'Balance color' } as const;
+	function alignPromptScroll(event: Event & {currentTarget: HTMLTextAreaElement}) {
+		const field=event.currentTarget, line=parseFloat(getComputedStyle(field).lineHeight);
+		const target=Math.min(field.scrollHeight-field.clientHeight,Math.round(field.scrollTop/line)*line);
+		if(Math.abs(field.scrollTop-target)>1) field.scrollTop=target;
+	}
+	type BatchRequest = <T>(route:string, payload:object) => Promise<T>;
+	async function runToolBatch(op: Assist | ClipTool, message:string,
+		work:(before:EditTimeline, post:BatchRequest, derive:(route:string,payload:object)=>Promise<EditAsset>)=>Promise<EditTimeline>) {
+		if (loading) return false;
+		const before=timeline, controller=new AbortController(), generated:EditAsset[]=[];
+		activeRequest=controller; runningTool=op; loading=message; notice=''; pause();
+		let committed=false;
+		const check=()=>{
+			controller.signal.throwIfAborted();
+			if (disposed || timeline!==before) throw new DOMException('Timeline changed','AbortError');
+		};
+		async function post<T>(route:string,payload:object) {
+			check();
+			operationId=uuidv4();
+			return call<T>(route,{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+				body:JSON.stringify({...payload,requestId:operationId})});
+		}
+		try {
+			const next=await work(before,post,async(route,payload)=>{
+				const asset=await post<EditAsset>(route,payload);
+				generated.push(asset); return asset;
+			});
+			check();
+			if(next.captions.length>32768) throw Error('Too many captions. Select a shorter clip.');
+			if(next.clips.length>8192) throw Error('Too many clips.');
+			if(generated.length) {
+				assets=[...assets,...generated]; derivedIds=[...derivedIds,...generated.map(a=>a.id)];
+			}
+			if(next!==before) push(next);
+			committed=true;
+			return true;
+		} catch(error) {
+			if(!disposed && !controller.signal.aborted && timeline===before) setError(error);
+			return false;
+		} finally {
+			await cancelling;
+			if (!committed && generated.length) await call('/discard',{method:'POST',headers:{'Content-Type':'application/json'},
+				body:JSON.stringify({media:generated.map(a=>a.id),exports:[]})}).catch(e=>console.warn('Studio cleanup:',e));
+			cancelling=undefined; operationId=undefined; loading=''; activeRequest=undefined; runningTool=null;
+		}
+	}
+	async function extendScene() {
+		const batch=interaction, prompt=extensionPrompt.trim();
+		if (!batch || !prompt || batch.before!==timeline || loading) return;
+		const index=batch.indices[batch.step], clip=batch.before.clips[index], at=offsets[index];
+		const anchor=batch.cursor>=at && batch.cursor<=at+clipLength(clip) ? extensionAnchor(clip,at,batch.cursor) : clip.end;
+		batch.prompts.set(index,{prompt,anchor});
+		if (batch.step+1<batch.indices.length) { interaction={...batch,step:batch.step+1}; focusInteractiveTarget(); return; }
+		extensionOpen=false; interaction=null;
+		let firstId='';
+		const done=await runToolBatch('extend','Extending scene...',async(before,_post,derive)=>{
+			const additions=[];
+			for (const [index,input] of batch.prompts) {
+				const clip=before.clips[index];
+				const asset=await derive('/media/'+clip.asset+'/extend',{...input,end:clip.end});
+				additions.push({index,anchor:input.anchor,asset}); firstId ||= asset.id;
+			}
+			return {...before,clips:applyExtensions(before.clips,additions)};
+		});
+		if (done) {
+			selected=timeline.clips.findIndex(c=>c.asset===firstId);
+			if(selected>=0) seek(editOffsets(timeline.clips)[selected]);
+		}
+	}
+	async function processClip(operation: ClipTool) {
+		if (loading || operation==='extend') return;
+		const batch=interaction;
+		let targets=targetsByTool[operation];
+		if (operation==='erase') {
+			if (!batch || !picking || !selection || pickPending || batch.before!==timeline) return;
+			batch.masks.set(batch.indices[batch.step],{anchor:pickTime,selection:selection.split(',')[1]});
+			if (batch.step+1<batch.indices.length) { interaction={...batch,step:batch.step+1}; focusInteractiveTarget(); return; }
+			targets=batch.indices; picking=null; interaction=null; selection='';
+		}
+		if (!targets.length) return;
+		mobilePanel='monitor';
+		await runToolBatch(operation,'Processing clip...',(before,_post,derive)=>
+			processStudioClips(before,targets,operation,derive,operation==='erase' ? batch!.masks : undefined));
+	}
+	const assistNames = { captions: 'Transcribe speech', speakers:'Identify speakers', translate:'Translate captions', speech: 'Cut silence', color: 'Balance color' } as const;
 	let translateOpen = false, sourceLanguage = 'en', targetLanguage = 'pt';
-	const languageNames = { en:'English', pt:'Portuguese', es:'Spanish', fr:'French', it:'Italian', de:'German', ja:'Japanese' };
+	let speakerOpen = false, speakerChoice = 'auto';
+	$: speakerChoices = ['auto','1','2','3','4','5'].map(value => ({value, label:value==='auto' ? $i18n.t('Automatic') : value}));
+	let translationMenu = '';
+	let instantTranslationMenu = '';
+	let nextTranslationMenu = '';
+	$: if (!translateOpen && !speakerOpen) translationMenu = '';
+	$: if (!show) speakerOpen = false;
+	const languageNames = { en:'English', pt:'Portuguese', es:'Spanish', fr:'French', de:'German', ja:'Japanese' };
 	$: translationChoices = Object.entries(languageNames).map(([value,name])=>({value,label:$i18n.t(name)}));
 	async function translateCaptions() {
-		const before=timeline;
-		const indices=[...new Set(visibleCaptions.filter(entry=>entry.cue.text.trim()).map(entry=>entry.index))];
+		const indices=targetsByTool.translate;
 		if (!indices.length || loading || sourceLanguage===targetLanguage) return;
-		pause(); runningTool='translate'; loading='Translating captions...';
-		activeRequest=new AbortController(); operationId=uuidv4();
-		try {
-			const result=await call<{texts:string[]}>('/translate',{method:'POST',headers:{'Content-Type':'application/json'},signal:activeRequest.signal,
-				body:JSON.stringify({requestId:operationId, source:sourceLanguage,target:targetLanguage,texts:indices.map(i=>before.captions[i].text)})});
-			if (disposed || activeRequest.signal.aborted || timeline!==before) return;
-			if(result.texts.length!==indices.length || result.texts.some(t=>typeof t!=='string' || !t.trim())) throw Error('Could not translate captions.');
-			const byIndex=new Map(indices.map((i,n)=>[i,result.texts[n]]));
-			const captions=before.captions.flatMap((cue,i)=>byIndex.has(i)?translatedCue(cue,byIndex.get(i)!):[cue]);
-			if(captions.length>32768) throw Error('Too many captions. Select a shorter clip.');
-			push({...before,captions});
-		} catch(error) { if(!disposed && !activeRequest?.signal.aborted) setError(error); }
-		finally {await cancelling; cancelling=undefined; operationId=undefined; loading=''; activeRequest=undefined; runningTool=null;}
+		await runToolBatch('translate','Translating captions...',(before,post)=>
+			translateStudioCues(before,indices,async texts=>(await post<{texts:string[]}>('/translate',{source:sourceLanguage,target:targetLanguage,texts})).texts));
 	}
 	type Assist = keyof typeof assistNames;
-	function withinToolLimits(operation: Assist | ClipTool, clip: EditClip) {
-		const duration=clip.end-clip.start;
-		const asset=assets.find(a=>a.id===clip.asset);
-		let reason='';
-		const [limit,message]=operation in assistNames ? [18000,'Select a clip of up to 5 hours.'] as const
-			: operation==='erase' ? [1800,'Select a clip of up to 30 minutes.'] as const
-			: operation==='fps60' || operation==='remaster' ? [300,'Select a clip of up to 5 minutes.'] as const : [3600,'Select a clip of up to 1 hour.'] as const;
-		if (duration<.08 || duration>limit) reason=message;
-		else if (operation==='fps60' && asset) {
-			if (asset.width*asset.height>1920*1080) reason='Frame interpolation supports clips up to 1080p.';
-			else if (asset.fps>=59.5) reason='This clip is already at 60 FPS or higher.';
-		}
-		if (reason) setError(new Error(reason));
-		return !reason;
+	const toolIcons = { extend:Clapperboard, translate:Languages, speakers:Users, remaster:ScanLine, fps60: Gauge, vocals: Mic, instrumental: AudioLines, erase: Eraser, captions: Captions, words: Type, speech: Scissors, color: Palette };
+	const categories = [
+		{label:'Video', icon:'/icons/studio/506774-video-1.svg', tools:['extend','erase','color','remaster','fps60']},
+		{label:'Audio', icon:'/icons/studio/496819-audio-square.svg', tools:['vocals','instrumental']},
+		{label:'Dialogue', icon:'/icons/studio/497294-message-text-1.svg', tools:['captions','speakers','translate','speech']}
+	] as const;
+	const defaultCategory = categories.findIndex(tab => tab.label === 'Video');
+	let category = defaultCategory;
+	$: if (!show) category = defaultCategory;
+	$: toolOrder = (categories[category].tools as readonly (Assist|ClipTool)[]).filter(op => op in assistNames || installedTools.includes(op as ClipTool));
+	$: posterSource = show ? studioToolPoster(timeline.clips, group.length ?
+		group.filter(k=>!k.startsWith('caption:')).map(k=>Number(k.split(':')[1])) : marked) : null;
+	let toolPosterUrl = '', posterTimer: ReturnType<typeof setTimeout>;
+	$: schedulePoster(posterSource ? mediaUrl(posterSource.asset)+'/thumbnail?at='+posterSource.time.toFixed(3) : '');
+	function schedulePoster(url:string) {
+		clearTimeout(posterTimer);
+		if (!url || url===toolPosterUrl) {toolPosterUrl=url;return;}
+		else posterTimer=setTimeout(()=>toolPosterUrl=url,120);
 	}
-	const toolIcons = { translate:Languages, speakers:Users, remaster:ScanLine, fps60: Gauge, vocals: Mic, instrumental: AudioLines, erase: Eraser, captions: Captions, words: Type, speech: Scissors, color: Palette };
-	const assistKeys = Object.keys(assistNames) as Assist[];
-	$: toolClip = marked.length <= 1 && !(part==='caption' && cueIndex>=0) && !group.some(k=>k.startsWith('caption:'))
-		? timeline.clips[selected] : undefined;
-	$: videoToolsAllowed = !!toolClip && !toolClip.audioOnly && (group.length
-		? group.includes('video:'+selected) : !(part==='audio' && marked.length));
-	$: audioToolsAllowed = !!toolClip && !toolClip.noAudio && !!assets.find(asset=>asset.id===toolClip.asset)?.audio;
-	async function assist(operation: Assist) {
-		const index = selected, clip = timeline.clips[index], before = timeline;
-		if (!clip || loading || picking || !withinToolLimits(operation,clip)) return;
-		runningTool = operation;
-		pause(); mobilePanel = 'monitor'; loading = 'Analyzing video...';
-		activeRequest = new AbortController();
-		operationId=uuidv4();
-		try {
-			const data = await call<{ clips?: EditClip[]; cues?: (EditCaption & {speaker?:number;existingIndex?:number})[]; samples?:Record<number,[number,number]>; grade?: EditClip['grade'] }>('/assist', {
-				method:'POST', headers:{ 'Content-Type':'application/json' }, signal:activeRequest.signal,
-				body:JSON.stringify({ ...timeline, requestId:operationId, index, operation })
-			});
-			if (disposed || activeRequest.signal.aborted || timeline !== before) return;
-			if (data.clips) push({ ...timeline, clips: data.clips.map(c => ({ ...c, at: c.at ?? undefined })) }, true);
-			else if (data.grade) push({ ...timeline, clips: timeline.clips.map((c,i) => i === index ? {...c, grade:data.grade} : c) });
-			else if (data.cues) {
-				const captions=operation==='speakers'
-					? applySpeakerCues(timeline.captions,data.cues,data.samples??{},clip.asset,uuidv4(),id=>$i18n.t('Speaker')+' '+id)
-					: [...timeline.captions,...data.cues.filter(c=>c.existingIndex===undefined).map(c=>({...c,asset:clip.asset,speechOnly:true}))];
-				const previous=timeline.transcriptCoverage??[];
-				if(!previous.some(s=>s.asset===clip.asset && s.start<=clip.start && s.end>=clip.end) ||
-					captions.length!==timeline.captions.length || captions.some((c,i)=>c!==timeline.captions[i]))
-					push({...timeline,captions,transcriptCoverage:coverTranscript(previous,clip)});
-				openPanel('captions');
-			}
-		} catch (err) { if (!disposed && !activeRequest?.signal.aborted) setError(err); }
-		finally { await cancelling; cancelling=undefined; operationId=undefined; loading = ''; activeRequest = undefined; runningTool = null; }
+	onDestroy(()=>clearTimeout(posterTimer));
+	$: toolKeys = group.length ? group : part==='caption' ? (cueIndex<0 ? [] : ['caption:'+cueIndex]) : marked.map(i=>part+':'+i);
+	$: toolScope = studioToolScope(timeline.clips,assets,toolKeys,visibleCaptions);
+	$: targetsByTool = studioTargetMap(toolScope,timeline.clips,assets);
+	async function assist(operation: Assist, speakerCount?: number) {
+		if (operation==='translate' || loading || picking) return;
+		const targets=targetsByTool[operation];
+		if(!targets.length) return;
+		mobilePanel='monitor';
+		const selectedVideo=new Set(toolScope.video);
+		const done=await runToolBatch(operation,'Analyzing video...',(before,post)=>
+			applyStudioAssist(before,targets,operation,payload=>post('/assist',payload),uuidv4,id=>$i18n.t('Speaker')+' '+id,speakerCount,selectedVideo));
+		if(done && (operation==='captions' || operation==='speakers')) openPanel('captions');
 	}
 	let snapX: CaptionStyle['horizontal'];
 	let snap: CaptionStyle['position'], dragBounds: DOMRect | null = null;
@@ -1158,7 +1286,8 @@
 		if (loading || event.button !== 0) return;
 		skipCaptionClick=false;
 		const mouseMove=edge==='move' && event.pointerType==='mouse';
-		if(mouseMove && (event.shiftKey || !(cueIndex===index || group.includes('caption:'+index)))) return;
+		if(edge==='move' && (event.shiftKey || event.ctrlKey || event.metaKey || multiSelection)) return;
+		if(mouseMove && !(cueIndex===index || group.includes('caption:'+index))) return;
 		if(!mouseMove) event.stopPropagation();
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		const cue = timeline.captions[index];
@@ -1201,10 +1330,14 @@
 	</Tooltip>
 {/snippet}
 
-{#snippet panelTab(Icon: Component<{ size?: number; strokeWidth?: number }>, label: string, selected: boolean, action: () => void)}
+{#snippet panelTab(Icon: string | Component<{ size?: number; strokeWidth?: number }>, label: string, selected: boolean, action: () => void)}
 	<Tooltip content={$i18n.t(label)} tippyOptions={label==='Preview' ? {} : transportTooltip}>
 		<button type="button" class="edit-panel-tab" aria-label={$i18n.t(label)} aria-pressed={selected} on:click={action}>
-			<Icon size={17} strokeWidth={1.7} />
+			{#if typeof Icon === 'string'}
+				<span class="category-icon" aria-hidden="true" style:--category-icon={'url("' + Icon + '")'}></span>
+			{:else}
+				<Icon size={17} strokeWidth={1.7} />
+			{/if}
 		</button>
 	</Tooltip>
 {/snippet}
@@ -1268,19 +1401,35 @@
 	</div>
 {/snippet}
 
-{#snippet captionMenu(label: string, value: string, options: { value: string; label: string }[], changeValue: (value: string) => void)}
+{#snippet captionMenu(label: string, value: string, options: { value: string; label: string }[], changeValue: (value: string) => void, translation = false)}
 	<div class="edit-caption-setting">
 		<span>{$i18n.t(label)}</span>
-		<DropdownMenu.Root portal={null} preventScroll={false} onOpenChange={open => { if (open) menuLabel=label; else if (menuLabel===label) menuLabel=""; }}>
-			<DropdownMenu.Trigger type="button" aria-label={$i18n.t(label)} disabled={!!loading}
+		<DropdownMenu.Root portal={null} preventScroll={false} open={translation ? translationMenu === label : undefined}
+			onOutsideClick={translation ? event => {
+				const next = event.target instanceof Element && event.target.closest('[data-translation-trigger]');
+				nextTranslationMenu = next ? next.getAttribute('data-translation-trigger') ?? '' : '';
+			} : undefined}
+			closeFocus={translation ? trigger => translationMenu && translationMenu !== label ? null : trigger ?? null : undefined}
+			onOpenChange={open => {
+				if (translation) {
+					if (open) {
+						instantTranslationMenu = nextTranslationMenu === label || (translationMenu && translationMenu !== label) ? label : '';
+						nextTranslationMenu = '';
+						translationMenu = label;
+					}
+					else if (translationMenu === label) translationMenu = '';
+				}
+				else if (open) menuLabel=label; else if (menuLabel===label) menuLabel='';
+			}}>
+			<DropdownMenu.Trigger type="button" aria-label={$i18n.t(label)} disabled={!!loading} data-translation-trigger={translation ? label : undefined}
 				class="studio-caption-trigger group flex min-w-0 items-center justify-between gap-1 rounded-full px-2 py-1.5 text-[0.8125rem] text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">
 				<span class="truncate">{options.find(option => option.value === value)?.label ?? '–'}</span>
 				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
-					class="size-3.5 shrink-0 transition-transform duration-150 {menuLabel === label ? '' : 'rotate-180'}">
+					class="size-3.5 shrink-0 transition-transform duration-150 {(translation ? translationMenu : menuLabel) === label ? '' : 'rotate-180'}">
 					<path fill-rule="evenodd" clip-rule="evenodd" d="M14.78 12.78a.75.75 0 0 1-1.06 0L10 9.06l-3.72 3.72a.75.75 0 0 1-1.06-1.06l4.25-4.25a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06Z" />
 				</svg>
 			</DropdownMenu.Trigger>
-			<DropdownMenu.Content side="bottom" align="end" sideOffset={5} strategy="fixed" inTransition={fly} inTransitionConfig={{y:-5,duration:150}}
+			<DropdownMenu.Content side="bottom" align="end" sideOffset={5} strategy="fixed" inTransition={translation && instantTranslationMenu === label ? undefined : fly} inTransitionConfig={{y:-5,duration:150}}
 				class="studio-caption-menu z-20 min-w-32 rounded-lg border border-gray-200 bg-white p-1 text-sm shadow-md dark:border-gray-800 dark:bg-gray-850">
 				<DropdownMenu.RadioGroup {value} onValueChange={changeValue}>
 					{#each options as option}
@@ -1325,12 +1474,12 @@
 				{/each}
 				{#if mobilePanel === 'inspector'}{@render panelAction()}{/if}
 			</nav>
-		<div class="edit-workbench">
+		<div class="edit-workbench" class:inspecting-tools={visibleTabs.length>0}>
 			<div class="edit-program" class:mobile-visible={mobilePanel === 'monitor'}>
 				<div class="edit-monitor" class:has-video={!!previewSrc || duration > 0} role="region" aria-label={$i18n.t('Preview')} aria-busy={!!loading}>
 					{#if previewSrc || duration}
 						<div class="edit-preview-viewport" class:audio-canvas={!previewSrc} style:--ratio={(activeAsset?.width || 16)/(activeAsset?.height || 9)} class:portrait={timeline.aspect === 'portrait'} class:landscape={timeline.aspect === 'landscape'}>
-						{#if (active?.opacity??1)<1}
+						{#if !picking && (active?.opacity??1)<1}
 						{#each timeline.clips.map((clip,index)=>({clip,index})).filter(({clip,index})=>!clip.audioOnly && (!clip.layout || clip.layout==='full') && (clip.lane??0)<(active?.lane??0) && playhead>=offsets[index] && playhead<offsets[index]+clipLength(clip)).sort((a,b)=>(a.clip.lane??0)-(b.clip.lane??0)) as under (under.index)}
 							<div class="edit-preview-layer" style:opacity={under.clip.opacity??1}><video muted playsinline use:studioPreview={playbackUrl(under.clip.asset)} use:overlayVideo={{playing,time:under.clip.start+playhead-offsets[under.index]}}></video></div>
 						{/each}{/if}
@@ -1338,7 +1487,8 @@
 						<video use:studioPreview={previewSrc} bind:this={monitor} on:loadedmetadata={loadedMonitor} on:error={() => {pause(); setError(new Error('Could not open this video.'));}}
 							playsinline preload="metadata" style:position="relative" style:transform={look.transform}
 							style:filter={look.filter}
-							style:opacity={(active?.opacity??1)*(active?.effect === 'fade' ? Math.max(0, Math.min(1, (playhead - offsets[current]) / Math.min(.45, clipLength(active) / 3), (offsets[current] + clipLength(active) - playhead) / Math.min(.45, clipLength(active) / 3))) : 1)}></video>{/if}
+							style:opacity={picking ? 1 : (active?.opacity??1)*(active?.effect === 'fade' ? Math.max(0, Math.min(1, (playhead - offsets[current]) / Math.min(.45, clipLength(active) / 3), (offsets[current] + clipLength(active) - playhead) / Math.min(.45, clipLength(active) / 3))) : 1)}></video>{/if}
+						{#if !picking}
 						{#if look.light}<span class="edit-preview-flash" style:background={look.light > 0 ? 'white' : 'black'} style:opacity={Math.abs(look.light)}></span>{/if}
 						{#each overlays as {clip, index, t} (index)}
 							{@const overlay = motionLook(clip, t)}
@@ -1359,13 +1509,15 @@
 							on:keydown={e => { if (['ArrowLeft','ArrowRight'].includes(e.key)) { e.preventDefault(); const positions=['left','center','right'] as const; positionCaptions(shownPosition,positions[Math.max(0,Math.min(2,positions.indexOf(shownHorizontal)+(e.key==='ArrowLeft'?-1:1)))]); } else if (['ArrowUp','ArrowDown'].includes(e.key)) { e.preventDefault(); const pos = ['top','center','bottom'] as const; positionCaptions(pos[Math.max(0,Math.min(2,pos.indexOf(shownPosition)+(e.key === 'ArrowUp' ? -1 : 1)))],shownHorizontal); } }}
 							data-horizontal={snapX ?? shownHorizontal} data-position={snap ?? shownPosition} class:boxed={previewStyle.theme === 'box'} class:highlight={previewStyle.theme === 'highlight'}
 							style:font-family={previewStyle.font} style:font-size={`${previewStyle.size * .78}px`}>{currentCaption}</button>{/if}
+						{/if}
 					{#if picking && pickClip}
 						<div class="absolute inset-0 z-10 text-gray-100">
-							<MakerSubjectPicker frameKey={pickClip.asset+':'+pickTime} width={activeAsset?.width || 1} height={activeAsset?.height || 1}
+							<MakerSubjectPicker frameKey={interaction?.step+':'+pickClip.asset+':'+pickTime} width={activeAsset?.width || 1} height={activeAsset?.height || 1}
 								transform={look.transform} crop={timeline.aspect==='portrait' || timeline.aspect==='landscape'} bind:pending={pickPending} bind:selection request={(points, signal) =>
 									call(`/media/${pickClip!.asset}/selection`, {method:'POST', signal, headers:{'Content-Type':'application/json'},
 										body:JSON.stringify({operation:picking, start:pickTime, points})})}/>
 							<div class="absolute bottom-2 right-2 flex items-center gap-1.5 text-xs">
+								{#if interaction && interaction.indices.length>1}<span class="rounded bg-black/75 px-2 py-1 text-white">{interaction.step+1} / {interaction.indices.length}</span>{/if}
 								<button type="button" class="rounded-lg bg-gray-100 px-4 py-1.5 font-medium text-gray-900 transition hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700" on:click={() => picking = null}>{$i18n.t('Cancel')}</button>
 								{#if selection}<button type="button" class="rounded-lg bg-black px-4 py-1.5 font-medium text-white hover:opacity-90 dark:bg-white dark:text-black" disabled={pickPending} on:click={() => picking && processClip(picking)}>{$i18n.t('Apply')}</button>{/if}
 							</div>
@@ -1423,17 +1575,20 @@
 							{/each}
 						</div>
 					{:else if editingPanel==='tools'}
-						<div class="studio-tool-grid" data-model-grid use:modelGridWheel>{#each [...assistKeys,...installedTools] as op}
+						<nav class="tool-categories" aria-label={$i18n.t('Tools')}>{#each categories as tab, i}
+							{@render panelTab(tab.icon, tab.label, category===i, ()=> category=i)}
+						{/each}</nav>
+						{#key category}<div class="studio-tool-grid" data-model-grid use:modelGridWheel>{#each toolOrder as op}
 						{@const Icon=toolIcons[op]}
-						{@const applicable = op==='translate' ? hasExportCaptions : op==='remaster' || op==='fps60' || op==='color' || op==='erase' ? videoToolsAllowed : audioToolsAllowed}
+						{@const applicable = targetsByTool[op].length > 0}
 						{@const inactive = !applicable || (!!activeTool && activeTool!==op) || (!!loading && activeTool!==op)}
-						<button type="button" disabled={inactive || !!loading} class:inactive on:click={() => op==='translate' ? translateOpen=true : op in assistNames ? assist(op as Assist) : chooseTool(op as ClipTool)}
+						<button type="button" disabled={inactive || !!loading} class:inactive on:click={() => op==='translate' ? translateOpen=true : op==='speakers' ? (speakerChoice='auto', speakerOpen=true) : op in assistNames ? assist(op as Assist) : chooseTool(op as ClipTool)}
 							class="edit-tool-card rounded-md outline-none">
-							{#if timeline.clips[selected]}<img class="edit-tool-poster" src={mediaUrl(timeline.clips[selected].asset)+"/thumbnail"} alt="" draggable="false"/>{/if}
+							{#if toolPosterUrl}<img class="edit-tool-poster" src={toolPosterUrl} alt="" draggable="false"/>{/if}
 							<span class="edit-tool-image"><Icon size={17} strokeWidth={1.7}/></span>
 							<span class="edit-tool-label">{$i18n.t(({...assistNames,...clipTools})[op])}</span>
 						</button>
-					{/each}</div>
+						{/each}</div>{/key}
 					{:else}
 						{#if styleTargets.size}<div class="edit-caption-style">
 							{@render captionMenu('Font', chosenFont ?? '', ['Arial','Georgia','Consolas','Impact','Tahoma','Verdana'].map(value => ({ value, label: value })),
@@ -1519,24 +1674,25 @@
 				<div class="edit-timeline-scroll" id="maker-timeline-scroll" bind:this={trackScroll} bind:clientWidth={viewportWidth} use:observeTimelineScroll on:scroll={measureTimelineScroll}>
 					<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 					<div class="edit-track-grid" tabindex="-1" bind:clientWidth={gridWidth} bind:this={trackGrid} style:width={`${zoom * 100}%`}
+						class:moving-selection={!!movePreview} style:--selection-offset={((movePreview?.time ?? 0)*gridWidth/rulerEnd)+'px'}
 						on:pointerdown={startMarquee} on:pointermove={moveMarquee} on:pointerup={finishMarquee}
 						on:pointerleave={() => { if (!skipTrackClick) marquee = null; }}
-						on:pointercancel={() => { stopEdgeScroll(); marquee = null; skipTrackClick = false; }}
+						on:pointercancel={cancelTimelinePointer}
 						on:click={event => { if (!skipTrackClick && !(event.target as Element).closest('button,.edit-ruler,.edit-trim,.edit-level')) {clearSelection(); seek(timelineTime(event.clientX));} skipTrackClick = false; }}>
 						
 						{#if videoLaneCount < 6}
-							<div class="edit-add-lane" class:drop-target={dropLane === `v${videoLaneCount}`} role="region" aria-label={$i18n.t('New video track')}
+							<div class="edit-add-lane" class:drop-target={dropLane === `v${videoLaneCount}`} role="region" aria-label={$i18n.t('New video track')} data-move-lane={'video:'+videoLaneCount}
 								on:dragleave={() => { if (dropLane === `v${videoLaneCount}`) { dropLane = null; dropMarker = null; } }}
 								on:dragover={event => dragOver(event, videoLaneCount)} on:drop={event => dropClip(event, videoLaneCount)}></div>
 						{/if}
 						{#each videoLanes as lane}
-						<div class="edit-track edit-video-track" role="group" data-video-lane={lane}
+						<div class="edit-track edit-video-track" role="group" data-video-lane={lane} data-move-lane={'video:'+lane}
 							aria-label={lane ? `${$i18n.t('Video track')} ${lane + 1}` : $i18n.t('Video track')}
 							on:dragover={event => dragOver(event, lane)} on:drop={event => dropClip(event, lane)}>
 							{#each timeline.clips as item, index}
 								{#if !item.audioOnly && (item.lane ?? 0) === lane}
 								<div class="edit-clip-item" style:width={`${clipLength(item) / rulerEnd * 100}%`} style:left={`${(offsets[index] ?? 0) / rulerEnd * 100}%`}>
-									<button type="button" class:chosen={group.length ? group.includes('video:'+index) : part==='video' && marked.includes(index)} draggable={!loading && (group.length ? group.includes('video:'+index) : part==='video' && marked.includes(index))} data-key={'video:'+index} data-video-edit-clip={index} data-clip-selection={index}
+									<button type="button" class:chosen={group.length ? group.includes('video:'+index) : part==='video' && marked.includes(index)} draggable={!loading && !multiSelection && (group.length ? group.includes('video:'+index) : part==='video' && marked.includes(index))} data-key={'video:'+index} data-video-edit-clip={index} data-clip-selection={index}
 										on:dragstart={event => setDrag(event, { index })} on:dragend={clearDrag}
 										aria-pressed={group.length ? group.includes('video:'+index) : part==='video' && marked.includes(index)} on:click={event => selectClip(event, index)}>
 										<img src={mediaUrl(item.asset) + '/thumbnail'} alt="" loading="lazy" draggable="false" /><span>{assets.find(a => a.id === item.asset)?.name}</span>
@@ -1548,7 +1704,7 @@
 						</div>
 						{/each}
 						{#each audioLanes as lane}
-						<div class="edit-track edit-audio-track" class:muted={trackMuted(timeline, lane)} role="group" data-audio-lane={lane}
+						<div class="edit-track edit-audio-track" class:muted={trackMuted(timeline, lane)} role="group" data-audio-lane={lane} data-move-lane={'audio:'+lane}
 							aria-label={lane ? `${$i18n.t('Audio track')} ${lane + 1}` : $i18n.t('Audio track')}
 							on:dragover={event => dragOver(event, lane, true)} on:drop={event => dropClip(event, lane, true)}>
 							{#each timeline.clips as item, index}
@@ -1556,7 +1712,7 @@
 								<div class="edit-clip-item" style:width={clipLength(item)/rulerEnd*100+'%'} style:left={(offsets[index]??0)/rulerEnd*100+'%'}>
 								<button type="button" data-key={'audio:'+index} aria-label={`${$i18n.t('Audio track')} ${index + 1}`} class:chosen={group.length ? group.includes('audio:'+index) : part==='audio' && marked.includes(index)}
 									aria-pressed={group.length ? group.includes('audio:'+index) : part==='audio' && marked.includes(index)} data-clip-selection={index}
-									class:muted={item.gain === 0} draggable={!loading && (group.length ? group.includes("audio:"+index) : part==="audio" && marked.includes(index))}
+									class:muted={item.gain === 0} draggable={!loading && !multiSelection && (group.length ? group.includes("audio:"+index) : part==="audio" && marked.includes(index))}
 									on:dragstart={event => setDrag(event, { index, audio: true })} on:dragend={clearDrag}
 									on:click={event => selectClip(event, index,"audio")}>
 									{#if wavePaths[index]}
@@ -1570,7 +1726,7 @@
 						</div>
 						{/each}
 						{#if audioLaneCount < 6}
-							<div class="edit-add-lane" class:drop-target={dropLane === `a${audioLaneCount}`} role="region" aria-label={$i18n.t('New audio track')}
+							<div class="edit-add-lane" class:drop-target={dropLane === `a${audioLaneCount}`} role="region" aria-label={$i18n.t('New audio track')} data-move-lane={'audio:'+audioLaneCount}
 								on:dragleave={() => { if (dropLane === `a${audioLaneCount}`) { dropLane = null; dropMarker = null; } }}
 								on:dragover={event => dragOver(event, audioLaneCount, true)} on:drop={event => dropClip(event, audioLaneCount, true)}></div>
 						{/if}
@@ -1583,7 +1739,7 @@
 											<button type="button" data-key={'caption:'+index} class:chosen={group.includes('caption:'+index) || cueIndex===index} aria-label={captionLabel(cue)} aria-pressed={group.length ? group.includes('caption:'+index) : part==='caption' && cueIndex===index}
 												on:pointerdown={event => startCaption(event, index, run, 'move')}
 												on:pointermove={moveCaption} on:pointerup={finishCaption} on:pointercancel={() => captionDrag = null}
-												on:click={event => { if (skipTrackClick || (event.detail && skipCaptionClick)) return; if(event.shiftKey){addSelection('caption',index);return;} group=[]; part='caption'; cueIndex=index; marked=[]; if (event.detail) seek(timelineTime(event.clientX)); else jumpToCaption(index); }}>{captionLabel(cue)}</button>
+												on:click={event => selectClip(event,index,'caption')}>{captionLabel(cue)}</button>
 											{#each ['start', 'end'] as edge}
 												<span role="presentation" class="edit-trim" class:edge-end={edge === 'end'} data-caption-edge={edge}
 													on:pointerdown={event => startCaption(event, index, run, edge === 'end' ? 'end' : 'start')}
@@ -1615,11 +1771,39 @@
 		<div class="sr-only" aria-live="polite">{#if notice}{$i18n.t(notice)}{/if}</div>
 	</section>
 </Modal>
+{#if extensionOpen}<Modal bind:show={extensionOpen} size="w-[25rem]" initialFocus="#studio-extension-prompt">
+	<form class="px-7 py-6" on:submit|preventDefault={extendScene}>
+		<h2 class="mb-3 text-lg font-medium dark:text-gray-200">{$i18n.t('Extend scene')}</h2>
+		{#if interaction && interaction.indices.length>1}
+			<p class="mb-2 break-all text-sm">{interaction.step+1} / {interaction.indices.length}: {activeAsset?.name} ({editTime(pickClip?.start ?? 0)} - {editTime(pickClip?.end ?? 0)})</p>
+		{/if}
+		<label class="block rounded-lg border border-gray-200/50 py-1.5 focus-within:border-gray-200/70 dark:border-gray-700/35 dark:focus-within:border-gray-700/50">
+			<textarea id="studio-extension-prompt" bind:value={extensionPrompt} maxlength={1600} rows={4} aria-label={$i18n.t('Describe the next five seconds')}
+				on:wheel|nonpassive={scrollPromptLine} on:scrollend={alignPromptScroll}
+				placeholder={$i18n.t('Describe the next five seconds')} class="block h-[4lh] w-full resize-none overflow-y-auto overscroll-contain border-0 bg-transparent px-3 py-0 text-sm leading-5 outline-none placeholder:text-gray-300 focus:ring-0 dark:placeholder:text-gray-700"></textarea>
+		</label>
+		<div class="mt-4 flex justify-end gap-1.5"><button type="button" class="rounded-lg bg-gray-100 px-4 py-1.5 text-xs font-medium hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700" on:click={()=>extensionOpen=false}>{$i18n.t('Cancel')}</button>
+			<button type="submit" class="rounded-lg bg-black px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40 dark:bg-white dark:text-black" disabled={!extensionPrompt.trim()}>{$i18n.t('Generate')}</button></div>
+	</form>
+</Modal>{/if}
+{#if speakerOpen}<Modal bind:show={speakerOpen} size="w-[25rem]">
+	<div class="translation-dialog px-7 py-6">
+		<h2 class="mb-3 text-lg font-medium dark:text-gray-200">{$i18n.t('Identify speakers')}</h2>
+		{@render captionMenu('Number of speakers',speakerChoice,speakerChoices,v=>speakerChoice=v,true)}
+		<div class="mt-6 flex justify-end gap-1.5">
+			<button type="button" class="rounded-lg bg-gray-100 px-4 py-1.5 text-xs font-medium transition hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700" on:click={()=>speakerOpen=false}>{$i18n.t('Cancel')}</button>
+			<button type="button" class="rounded-lg bg-black px-4 py-1.5 text-xs font-medium text-white transition hover:opacity-90 dark:bg-white dark:text-black"
+				on:click={()=>{speakerOpen=false;void assist('speakers',speakerChoice==='auto' ? undefined : Number(speakerChoice))}}>{$i18n.t('Identify')}</button>
+		</div>
+	</div>
+</Modal>{/if}
 {#if translateOpen}<Modal bind:show={translateOpen} size="w-[25rem]">
 	<div class="translation-dialog px-7 py-6">
 		<h2 class="mb-3 text-lg font-medium dark:text-gray-200">{$i18n.t('Translate captions')}</h2>
-		{@render captionMenu('Original language',sourceLanguage,translationChoices,v=>sourceLanguage=v)}
-		{@render captionMenu('Translate to',targetLanguage,translationChoices,v=>targetLanguage=v)}
+		<div class="grid gap-1.5">
+			{@render captionMenu('Original language',sourceLanguage,translationChoices,v=>sourceLanguage=v,true)}
+			{@render captionMenu('Translate to',targetLanguage,translationChoices,v=>targetLanguage=v,true)}
+		</div>
 		<div class="mt-6 flex justify-end gap-1.5"><button type="button" class="rounded-lg bg-gray-100 px-4 py-1.5 text-xs font-medium transition hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700" on:click={()=>translateOpen=false}>{$i18n.t('Cancel')}</button>
 			<button type="button" class="rounded-lg bg-black px-4 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-40 dark:bg-white dark:text-black" disabled={sourceLanguage===targetLanguage}
 				on:click={()=>{translateOpen=false;void translateCaptions()}}>{$i18n.t('Translate')}</button></div>
@@ -1637,8 +1821,11 @@
 	.edit-audio-label {background:color-mix(in srgb,#23987d 15%,transparent)}
 	.edit-caption-label, .edit-add-lane-label:has(+.edit-caption-label) {background:color-mix(in srgb,#a67bcc 15%,transparent)}
 	.edit-caption-item button[aria-pressed=true] {outline:none}
-	.edit-properties.tool-properties {container:tools / size;overflow:hidden;}
-	.studio-tool-grid {--rows:3;display:grid;align-content:start;height:100%;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:calc((100% + 8px) / var(--rows) - 8px);gap:8px;padding-inline-end:6px;overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y mandatory;scrollbar-gutter:stable;}
+	.edit-properties.tool-properties {container:tools / size;overflow:hidden;display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:8px;padding-inline-start:8px;}
+	.tool-categories {display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;}
+	.category-icon {width:17px;height:17px;background:currentColor;mask:var(--category-icon) center / contain no-repeat;}
+	@media (min-width:769px) {.edit-workbench.inspecting-tools {grid-template-columns:minmax(269px,calc(26% + 44px)) minmax(0,1fr);}}
+	.studio-tool-grid {--rows:3;display:grid;align-content:start;height:100%;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:calc((100% + 8px) / var(--rows) - 8px);gap:8px;overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y mandatory;}
 	@container tools (max-height:225px) {.studio-tool-grid {--rows:2;}}
 	@container tools (max-height:145px) {.studio-tool-grid {--rows:1;}}
 	@container tools (min-height:516px) {.studio-tool-grid {--rows:4;}}
@@ -1780,7 +1967,7 @@
 	.fixed-ruler {-webkit-user-select:none;user-select:none;padding-left:var(--track-label-width);height:24px}
 	.ruler-clip {overflow:hidden;height:24px}
 	.edit-ruler-head {position:absolute;bottom:0;width:9px;height:7px;transform:translateX(-50%);background:var(--blue);clip-path:polygon(0 0,100% 0,100% 45%,50% 100%,0 45%)}
-	.edit-ruler span { position:absolute; padding:3px 0 0 4px; border-left:1px solid var(--line); height:100%; font-size:10px; color:var(--quiet); font-variant-numeric:tabular-nums; }
+	.edit-ruler span { white-space:nowrap; position:absolute; padding:3px 0 0 4px; border-left:1px solid var(--line); height:100%; font-size:10px; color:var(--quiet); font-variant-numeric:tabular-nums; }
 	.edit-track { display:flex; border-bottom:1px solid var(--line); position:relative; overflow:hidden; }
 	.edit-track button { display:flex; align-items:center; min-width:0; overflow:hidden; font-size:11px; text-align:left; border-radius:4px; flex-shrink:0; border:1px solid var(--surface); margin-block:1px; }
 	.edit-clip-item { position:absolute; inset-block:0; min-width:0; }
@@ -1796,6 +1983,7 @@
 	.edit-level::before {content:'';position:absolute;left:-8px;right:-8px;top:2px;pointer-events:none}
 	.edit-level.lowered::before,.edit-level:hover::before,.edit-level:active::before {border-top:2px solid var(--blue)}
 	.edit-clip-item {overflow:hidden}
+	.moving-selection :is(.edit-clip-item,.edit-caption-item):has(> button.chosen) { transform:translateX(var(--selection-offset));z-index:3; }
 	.edit-audio-track button { width:100%;position:absolute; inset-block:0; background:color-mix(in srgb,var(--canvas) 87%,#329477); }
 	.edit-audio-track.muted button, .edit-audio-track button.muted { opacity:.4; }
 	.edit-track button.chosen { border-color:var(--blue); }

@@ -142,8 +142,8 @@ try {
 				return [content.parentElement.getBoundingClientRect().width / rem,
 					parseFloat(getComputedStyle(content).paddingBottom) / rem];
 			});
-			assert(Math.abs(panelWidth - 28.5) < 0.05);
-			assert.equal(bottomPadding, 2.5);
+			assert(Math.abs(panelWidth - 25.5) < 0.05);
+			assert(Math.abs(bottomPadding - 3) < 0.01);
 		}
 		await page.screenshot({path:`logs/haru-controls-preparing-${width}.png`});
 		const ws = await stream.catch(async error => {
@@ -153,9 +153,11 @@ try {
 		const captured = ws.waitForEvent('framesent', {predicate: e => Buffer.isBuffer(e.payload) && e.payload.length > 0});
 		const playback = ws.waitForEvent('framereceived', {predicate: e => Buffer.isBuffer(e.payload) && e.payload.length === 6400});
 		await page.getByText(readyToTalk).waitFor({timeout:90000});
-		const defaultVoice = page.getByText(/^(Default voice|Voz padrão)$/);
-		const importedVoice = page.getByText(/^(Imported voice|Voz importada)$/);
+		const dialog = page.getByRole('dialog');
+		const defaultVoice = dialog.getByText(/^\s*(Default|Padrão)\s*$/);
+		const importedVoice = dialog.getByText(/^\s*(Cloned|Clonada)\s*$/);
 		await defaultVoice.waitFor();
+		assert.equal(await defaultVoice.locator('svg[aria-hidden="true"]').count(), 1);
 		await Promise.all([captured,playback]);
 		ws.on('framereceived', ({payload}) => {
 			if (typeof payload !== 'string') return;
@@ -187,6 +189,13 @@ try {
 		await remove.waitFor();
 		await page.getByText(readyToTalk).waitFor();
 		await importedVoice.waitFor();
+		const assertCenteredPair=async (profile,status)=>{
+			const [top,bottom,stop,mic]=await Promise.all([profile,status,end,mute].map(el=>el.boundingBox()));
+			const center=(top.y+bottom.y+bottom.height)/2;
+			for(const box of [stop,mic]) assert(Math.abs(center-box.y-box.height/2)<1);
+		};
+		await assertCenteredPair(importedVoice,page.getByText(readyToTalk));
+		assert.equal(await importedVoice.locator('svg[aria-hidden="true"]').count(), 1);
 		assert.equal(await defaultVoice.count(), 0);
 		assert.deepEqual(changes, ['stopped', 'import', 'started']);
 		await ws.waitForEvent('framesent', {predicate: ({payload}) => Buffer.isBuffer(payload) && payload.some(byte => byte !== 0)});
@@ -223,6 +232,7 @@ try {
 		assert(Math.abs(statusBox.x + statusBox.width/2 - waveBox.x - waveBox.width/2) < 1);
 		assert(Math.abs((statusBox.x - endBox.x - endBox.width) - (muteBox.x - statusBox.x - statusBox.width)) < 1);
 		assert(Math.abs(endBox.y - muteBox.y) < 1);
+		await assertCenteredPair(defaultVoice,active);
 		const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
 		for (const button of [endBox, muteBox]) {
 			assert(Math.abs(button.width - 2.75 * rem) < 0.5);
@@ -251,6 +261,9 @@ try {
 		await page.screenshot({path:`logs/haru-controls-${width}.png`});
 		if (width === 1440) {
 			await language.click();
+			const voiceMenu=page.getByRole('menu').filter({has:page.getByRole('menuitemradio',{name:/English|Inglês/i})});
+			await voiceMenu.waitFor();
+			assert(await voiceMenu.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.offsetWidth<=8*parseFloat(getComputedStyle(document.documentElement).fontSize)+1));
 			const nextLanguage = ws.waitForEvent('framesent', {predicate: ({payload}) =>
 				typeof payload === 'string' && payload.startsWith('{') && JSON.parse(payload).language === 'en'});
 			await page.getByRole('menuitemradio',{name:/^English$|^Ingl.s$/i}).click();
@@ -263,7 +276,12 @@ try {
 		await mute.click();
 		const unmute = page.getByRole('button',{name:/^(Unmute microphone|Dessilenciar)$/i});
 		await unmute.waitFor();
-		await page.getByRole('status').filter({hasText:/^(Muted|Silenciado)\.$/}).waitFor();
+		const mutedStatus=page.getByRole('status').filter({hasText:/^(Muted|Silenciado)\.$/});
+		await mutedStatus.waitFor();
+		const mutedBox=await mutedStatus.boundingBox();
+		assert(Math.abs(mutedBox.x+mutedBox.width/2-waveBox.x-waveBox.width/2)<1);
+		const mutedProfile=await defaultVoice.boundingBox();
+		assert(Math.abs((mutedProfile.y+mutedBox.y+mutedBox.height)/2-muteBox.y-muteBox.height/2)<1);
 		await defaultVoice.waitFor();
 		await unmute.click();
 		await active.waitFor();
@@ -279,13 +297,17 @@ try {
 		await page.waitForFunction(() => window.voiceAudioTest.timeline.filter(event => event === 'chime-ended').length === 2);
 		if (width === 1440) {
 			await new Promise(resolve => setTimeout(resolve, 600));
+			custom = true;
 			const next = page.waitForEvent('websocket', {predicate: ws => ws.url().endsWith('/api/v1/audio/voice')});
 			await voice.click();
 			const session = await next;
 			const options = await session.waitForEvent('framesent', {predicate: e => typeof e.payload === 'string'});
+			await preparing.waitFor();
+			assert.equal(await remove.count(), 0);
 			assert(!Object.hasOwn(JSON.parse(options.payload), 'spontaneous'));
 			assert.equal(JSON.parse(options.payload).language, 'en');
 			await page.getByText(readyToTalk).waitFor();
+			await remove.waitFor();
 			await end.click();
 		}
 		assert.deepEqual(errors, []);

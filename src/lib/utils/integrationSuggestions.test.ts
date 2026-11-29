@@ -42,10 +42,12 @@ describe('recently used integration suggestions', () => {
 		recordIntegrationUse('one', { video_generation: true });
 		expect(getIntegrationSuggestions(get(integrationSuggestionUsage).one)).toEqual(['video_generation', 'music_generation', 'stable_diffusion']);
 	});
-	it('never includes deep research or tools, including research with web enabled', () => {
-		for (const features of [{ deep_search: true, web_search: true }, { file_generation: true }, {}]) recordIntegrationUse('one', features);
+	it('includes file edits but not deep research, even with web enabled', () => {
+		for (const features of [{ deep_search: true, web_search: true }, {}]) recordIntegrationUse('one', features);
 		expect(get(integrationSuggestionUsage)).toEqual({});
-		expect(getIntegrationSuggestions(['deep_search', 'file_generation', 'unknown', 'web_search'])).toEqual(['web_search', 'stable_diffusion', 'guided_learning']);
+		recordIntegrationUse('one', { file_generation: true });
+		expect(getIntegrationSuggestions(get(integrationSuggestionUsage).one)).toEqual(['file_generation', 'stable_diffusion', 'guided_learning']);
+		expect(getIntegrationSuggestions(['deep_search', 'file_generation', 'unknown', 'web_search'])).toEqual(['file_generation', 'web_search', 'stable_diffusion']);
 	});
 	it('persists order across reloads without mixing users', () => {
 		recordIntegrationUse('one', { music_generation: true });

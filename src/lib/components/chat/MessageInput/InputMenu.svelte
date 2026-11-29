@@ -9,7 +9,8 @@
 	import { getTools } from '$lib/apis/tools';
 
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import Switch from '$lib/components/common/Switch.svelte';
+	import ResearchIcon from '$lib/components/icons/ResearchIcon.svelte';
+	import EditFile from '$lib/components/icons/EditFile.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Clip from '$lib/components/icons/Clip.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
@@ -17,7 +18,6 @@
 	import Knobs from '$lib/components/icons/Knobs.svelte';
 	import Wrench from '$lib/components/icons/Wrench.svelte';
 	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
-	import Atom02 from '$lib/components/icons/Atom02.svelte';
 	import ImageIcon from '$lib/components/icons/Image.svelte';
 	import MusicNote from '$lib/components/icons/MusicNote.svelte';
 	import Video from '$lib/components/icons/Video.svelte';
@@ -27,7 +27,6 @@
 	import IntegrationOptionLabel from './IntegrationOptionLabel.svelte';
 	import AcademicCap from '$lib/components/icons/AcademicCap.svelte';
 
-	import { setFileGenerationPreference } from '$lib/utils/fileGenerationPreference';
 	import type { MediaAttachmentPolicy } from '$lib/utils/mediaAttachmentPolicy';
 
 	const i18n = getContext('i18n');
@@ -85,13 +84,6 @@
 	});
 	let tab = '';
 	let tools = null;
-	$: fileGenerationBlocked =
-		learningEnabled ||
-		deepSearchEnabled ||
-		stableDiffusionEnabled ||
-		musicGenerationEnabled ||
-		videoGenerationEnabled || model3dEnabled;
-	$: effectiveFileGenerationEnabled = fileGenerationEnabled && !fileGenerationBlocked;
 
 	$: if (show) {
 		measureMenu();
@@ -132,6 +124,7 @@
 		| 'web_search'
 		| 'deep_search'
 		| 'guided_learning'
+		| 'file_generation'
 		| 'stable_diffusion'
 		| 'music_generation'
 		| 'video_generation'
@@ -141,6 +134,7 @@
 		webSearchEnabled = false;
 		deepSearchEnabled = false;
 		learningEnabled = false;
+		fileGenerationEnabled = false;
 		stableDiffusionEnabled = false;
 		musicGenerationEnabled = false;
 		videoGenerationEnabled = false;
@@ -165,6 +159,8 @@
 				return deepSearchEnabled;
 			case 'guided_learning':
 				return learningEnabled;
+			case 'file_generation':
+				return fileGenerationEnabled;
 			case 'stable_diffusion':
 				return stableDiffusionEnabled;
 			case 'music_generation':
@@ -196,6 +192,9 @@
 				break;
 			case 'guided_learning':
 				learningEnabled = true;
+				break;
+			case 'file_generation':
+				fileGenerationEnabled = true;
 				break;
 			case 'stable_diffusion':
 				stableDiffusionEnabled = true;
@@ -344,7 +343,7 @@
 							<button class="my-px flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm cursor-pointer rounded-sm {integrationOptionClass(deepSearchEnabled)}" aria-pressed={deepSearchEnabled} on:click={() => toggleNativeIntegration('deep_search')}>
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-1 gap-2 items-center">
-										<div class="shrink-0"><Atom02 /></div>
+										<div class="shrink-0"><ResearchIcon /></div>
 										<IntegrationOptionLabel label="Deep Search" description="Get detailed research results" />
 									</div>
 								</div>
@@ -371,7 +370,7 @@
 
 					{#if showModel3dButton}
 						<button class="my-px flex w-full items-center justify-between gap-2 rounded-sm px-3 py-1.5 text-sm {integrationOptionClass(model3dEnabled)}" aria-pressed={model3dEnabled} on:click={() => toggleNativeIntegration('model3d_generation')}>
-							<div class="flex min-w-0 flex-1 items-center gap-2"><Cube className="size-4 shrink-0" /><IntegrationOptionLabel label="Create 3D model" description="Create a 3D model from an image" /></div>
+							<div class="flex min-w-0 flex-1 items-center gap-2"><Cube className="size-4 shrink-0" strokeWidth="1.5" /><IntegrationOptionLabel label="Create 3D model" description="Create a 3D model from an image" /></div>
 							<div class="size-4 shrink-0">{#if model3dEnabled}<CheckCircle strokeWidth="1.7" />{/if}</div>
 						</button>
 					{/if}
@@ -397,7 +396,7 @@
 							<button class="my-px flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm cursor-pointer rounded-sm {integrationOptionClass(videoGenerationEnabled)}" aria-pressed={videoGenerationEnabled} on:click={() => toggleNativeIntegration('video_generation')}>
 								<div class="flex-1 truncate">
 									<div class="flex flex-1 gap-2 items-center">
-										<div class="shrink-0"><Video className="size-4" strokeWidth="1.5" /></div>
+										<div class="shrink-0"><Video className="size-4" strokeWidth="1.5" showPlay={false} /></div>
 										<IntegrationOptionLabel label="Criar vídeo" description="Create videos with text and images" />
 									</div>
 								</div>
@@ -422,50 +421,14 @@
 						</Tooltip>
 					{/if}
 
-					{#if showFileGenerationButton && !$mobile}
-						<hr class="my-1 border-gray-200 dark:border-gray-800 mx-auto w-[96%]" />
-						<Tooltip content="" placement="top-start">
-							<button
-								type="button"
-								class="my-px flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm rounded-sm transition {fileGenerationBlocked
-									? 'cursor-not-allowed text-gray-400 dark:text-gray-600'
-									: 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50'}"
-								aria-pressed={effectiveFileGenerationEnabled}
-								aria-disabled={fileGenerationBlocked}
-								disabled={fileGenerationBlocked}
-								on:click|stopPropagation={() => {
-									fileGenerationEnabled = !fileGenerationEnabled;
-									setFileGenerationPreference(fileGenerationEnabled);
-								}}
-							>
-								<div class="flex min-w-0 flex-1 items-center gap-2">
-									<div class="shrink-0">
-										<svg
-											aria-hidden="true"
-											xmlns="http://www.w3.org/2000/svg"
-											viewBox="0 0 24 24"
-											fill="none"
-											stroke="currentColor"
-											stroke-width="2"
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											class="size-4"
-										>
-											<rect width="18" height="18" x="3" y="3" rx="2" />
-											<path d="M3 9h18" />
-											<path d="M9 21V9" />
-										</svg>
-									</div>
-									<IntegrationOptionLabel label="Tools" description="Create and edit documents, spreadsheets and presentations" />
-								</div>
-								<div class="pointer-events-none shrink-0">
-									<Switch
-										state={effectiveFileGenerationEnabled}
-										disabled={fileGenerationBlocked}
-									/>
-								</div>
-							</button>
-						</Tooltip>
+					{#if showFileGenerationButton}
+						<button type="button" data-file-generation-option class="my-px flex w-full items-center justify-between gap-2 rounded-sm px-3 py-1.5 text-sm {integrationOptionClass(fileGenerationEnabled)}" aria-pressed={fileGenerationEnabled} on:click={() => toggleNativeIntegration('file_generation')}>
+							<div class="flex min-w-0 flex-1 items-center gap-2">
+								<EditFile className="size-4 shrink-0" />
+								<IntegrationOptionLabel label="Files" description="Create and edit documents, spreadsheets and presentations" />
+							</div>
+							<div class="size-4 shrink-0">{#if fileGenerationEnabled}<CheckCircle strokeWidth="1.7" />{/if}</div>
+						</button>
 					{/if}
 				</div>
 			{:else if tab === 'tools' && tools}
@@ -531,6 +494,10 @@
 </Dropdown>
 
 <style>
+	:global(.composer-integrations-menu [aria-pressed] .shrink-0:has(+ .integration-option-copy)) {
+		align-self: flex-start;
+		margin-block-start: calc((1lh - 1rem) / 2);
+	}
 	:global(.composer-integrations-menu .rounded-sm) {
 		border-radius: 0.5rem;
 	}

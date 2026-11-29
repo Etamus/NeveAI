@@ -864,7 +864,9 @@
 	const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 	const rowName = (item) => item.admin?.name ?? item.gguf?.filename?.replace(/\.gguf$/i, '') ?? item.admin?.id ?? '';
 	$: gridModels = localAccessError ? [] : mergedModels.filter(item => matchesModelSearch(item, searchValue))
-		.sort((a, b) => (modelSort === 'size' ? (b.gguf?.file_size ?? -1) - (a.gguf?.file_size ?? -1) : 0)
+		.sort((a, b) => Number(Boolean(b.gguf?.is_loaded || pinnedUnloadModels.has(b.gguf?.filename))) -
+			Number(Boolean(a.gguf?.is_loaded || pinnedUnloadModels.has(a.gguf?.filename)))
+			|| (modelSort === 'size' ? (b.gguf?.file_size ?? -1) - (a.gguf?.file_size ?? -1) : 0)
 			|| nameOrder.compare(rowName(a), rowName(b)) || nameOrder.compare(a.key, b.key));
 	async function setLayout(next: typeof modelLayout) {
 		if (next === modelLayout) return;
@@ -1624,7 +1626,7 @@
 		id={am ? `model-item-${am.id}` : undefined}
 	>
 		<div
-			class="unified-model-card relative isolate flex h-full min-w-0 gap-3 w-full overflow-hidden border bg-gray-100/80 hover:bg-gray-200/80 dark:bg-gray-850/80 dark:hover:bg-gray-800/80 px-3 py-2 rounded-lg {isHighlighted ? 'border-gray-300 dark:border-gray-700' : 'border-transparent'}"
+			class="unified-model-card relative isolate flex h-full min-w-0 gap-3 w-full overflow-hidden border bg-gray-100/70 hover:bg-gray-200/70 dark:bg-gray-850/65 dark:hover:bg-gray-800/65 px-3 py-2 rounded-lg {isHighlighted ? 'border-gray-300/85 dark:border-gray-700/85' : 'border-transparent'}"
 		>
 			{#if am}
 				<button type="button" data-edit-model={am.id} aria-label={`${$i18n.t('Edit')}: ${modelName}`} disabled={deletingModel || modelsBlocked}
@@ -1684,7 +1686,7 @@
 				{#if !gm?.is_loaded && !isHighlighted && !isLoadProcessing}
 				<Tooltip content={$i18n.t('Delete')}>
 					<button type="button" aria-label={$i18n.t('Delete')} disabled={localModelActionInProgress || !(gm || workspaceModels.some(model => model.id === am?.id))}
-						class="grid size-8 place-items-center rounded-lg text-gray-500 dark:text-gray-400 enabled:hover:bg-black/10 dark:enabled:hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed"
+						class="grid size-8 place-items-center rounded-lg text-gray-500 dark:text-gray-400 enabled:hover:bg-black/[0.075] dark:enabled:hover:bg-white/[0.075] disabled:opacity-40 disabled:cursor-not-allowed"
 						on:click|stopPropagation={() => { modelToDelete = { gguf: gm, admin: am }; showDeleteModel = true; }}><Trash className="size-4" /></button>
 				</Tooltip>
 				{/if}
@@ -1700,7 +1702,7 @@
 						<Tooltip content="Descarregar">
 							<button
 								aria-label="Descarregar"
-								class="flex items-center justify-center p-1.5 rounded-lg enabled:hover:bg-black/10 dark:enabled:hover:bg-white/10 transition text-gray-500 dark:text-gray-400 disabled:cursor-not-allowed disabled:opacity-40"
+								class="flex items-center justify-center p-1.5 rounded-lg enabled:hover:bg-black/[0.075] dark:enabled:hover:bg-white/[0.075] transition text-gray-500 dark:text-gray-400 disabled:cursor-not-allowed disabled:opacity-40"
 								disabled={localModelActionInProgress}
 								on:click={() => {
 									if (localModelActionInProgress) return;
@@ -1714,7 +1716,7 @@
 						<Tooltip content="Carregar">
 							<button
 								aria-label="Carregar"
-								class="flex items-center justify-center p-1.5 rounded-lg enabled:hover:bg-black/10 dark:enabled:hover:bg-white/10 transition text-gray-500 dark:text-gray-400 disabled:cursor-not-allowed disabled:opacity-40"
+								class="flex items-center justify-center p-1.5 rounded-lg enabled:hover:bg-black/[0.075] dark:enabled:hover:bg-white/[0.075] transition text-gray-500 dark:text-gray-400 disabled:cursor-not-allowed disabled:opacity-40"
 								disabled={localModelActionInProgress}
 								on:mouseenter={() => showVramPreview(gm)}
 								on:mouseleave={() => clearVramPreview(gm)}
@@ -1773,7 +1775,7 @@
 				</div>
 				<div inert={modelsBlocked} aria-disabled={modelsBlocked} data-models-blocked={modelsBlocked}
 					class="unified-model-catalog flex min-h-0 flex-1 flex-col overflow-hidden {modelsBlocked ? 'opacity-50 grayscale' : ''}">
-					<div class="flex shrink-0 items-center justify-end gap-1 pr-2 pt-1.5 pb-0.5">
+					<div class="flex shrink-0 items-center justify-end gap-1 pr-2 pt-2 pb-1">
 						<DropdownMenu.Root bind:open={sortMenuOpen}>
 							<Tooltip content={$i18n.t('Sort models')}>
 								<DropdownMenu.Trigger aria-label={$i18n.t('Sort models')} class={catalogControl}><ArrowUpDown className="size-3.5" /></DropdownMenu.Trigger>

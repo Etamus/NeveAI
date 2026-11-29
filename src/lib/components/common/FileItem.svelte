@@ -157,6 +157,8 @@
 					: 'rounded-lg p-1.5'
 				: 'rounded-xl p-1.5'} text-left"
 			type="button"
+			disabled={inputChip && loading}
+			aria-busy={inputChip && loading}
 			on:click={openAttachment}
 		>
 			{#if !small}

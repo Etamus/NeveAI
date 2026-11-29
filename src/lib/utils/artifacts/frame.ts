@@ -9,6 +9,7 @@ let port: MessagePort;
 let live = false;
 let requestedLive: boolean | undefined;
 let lastJS = '';
+let failedEntry: { packet: PreviewPacket; message: string } | undefined;
 let files: string[] = [];
 let rootPage = 'index.html';
 let moduleURL: string | null = null;
@@ -28,6 +29,24 @@ let styleRules = new Map<string, string>();
 let previousBody = '';
 let sourceNodes = new Map<string, Element>();
 let lastImportMap = '';
+let startupDelivered = false;
+let sourceRootAttributes = new Map<string, string>();
+
+function moduleError(error: unknown, url: string, source: string, since: number, lang = '') {
+	const message = error instanceof Error ? error.message : String(error);
+	if (!message.includes(url)) return error;
+	// Resource Timing only exposes HTTP status for cooperating origins. Never retry a module
+	// in the app's privileged origin just to diagnose a failure in the sandbox.
+	const failed = (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+		.filter(item => item.startTime >= since && item.responseStatus >= 400 && /^https?:.*\.(?:m?js)(?:[?#]|$)/i.test(item.name)).at(-1);
+	if (failed) return new Error(`HTTP ${failed.responseStatus}: ${failed.name.split(/[?#]/)[0]}`);
+	const urls = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](https?:\/\/[^"']+)["']/g)]
+		.map(match => match[1].split(/[?#]/)[0].split('/').pop()).filter(Boolean);
+	const detail = lang.startsWith('pt')
+		? 'Falha ao importar o módulo. Confira os caminhos, as versões das dependências e a conexão.'
+		: 'Module import failed. Check the dependency paths, versions and network access.';
+	return new Error(detail + (urls.length ? ' (' + [...new Set(urls)].slice(0, 12).join(', ') + ')' : ''));
+}
 
 for (const name of ['localStorage', 'sessionStorage']) {
 	try {
@@ -229,6 +248,15 @@ async function apply(packet: PreviewPacket) {
 	files = packet.files;
 	if (!live) cursor.style.opacity = '0';
 	const parsed = new DOMParser().parseFromString(packet.html, 'text/html');
+	const rootAttributes = new Map<string, string>();
+	for (const { name, value } of parsed.documentElement.attributes) {
+		if (!['class', 'lang', 'dir', 'style'].includes(name) && !name.startsWith('data-')) continue;
+		rootAttributes.set(name, value);
+		if (sourceRootAttributes.get(name) !== value) document.documentElement.setAttribute(name, value);
+	}
+	for (const name of sourceRootAttributes.keys())
+		if (!rootAttributes.has(name)) document.documentElement.removeAttribute(name);
+	sourceRootAttributes = rootAttributes;
 	const external = [...parsed.querySelectorAll('script[src]')]
 		.filter((node) => isExecutableArtifactScript(node.getAttribute('type')))
 		.map((node) => node.cloneNode(true) as HTMLScriptElement);
@@ -321,20 +349,7 @@ async function apply(packet: PreviewPacket) {
 		}
 	}
 	styleRules = nextRules;
-	for (const original of external) {
-		const src = original.getAttribute('src')!;
-		if (scripts.has(src)) continue;
-		await new Promise<void>((resolve, reject) => {
-			const script = document.createElement('script');
-			for (const attr of original.attributes) script.setAttribute(attr.name, attr.value);
-			script.onload = () => {
-				scripts.add(src);
-				resolve();
-			};
-			script.onerror = () => reject(new Error('Could not load ' + src));
-			document.head.append(script);
-		});
-	}
+	// Modules can import bare names while loading, before the compiled entry runs.
 	if (packet.react) await loadReact();
 	const imports = Object.fromEntries(
 		Object.entries(packet.imports ?? {}).filter(
@@ -349,18 +364,42 @@ async function apply(packet: PreviewPacket) {
 		document.head.append(map);
 		lastImportMap = importMap;
 	}
+	for (const original of external) {
+		const src = original.getAttribute('src')!;
+		if (scripts.has(src)) continue;
+		await new Promise<void>((resolve, reject) => {
+			const script = document.createElement('script');
+			for (const attr of original.attributes) script.setAttribute(attr.name, attr.value);
+			script.onload = () => {
+				scripts.add(src);
+				resolve();
+			};
+			script.onerror = () => reject(new Error('Could not load ' + src));
+			document.head.append(script);
+		});
+	}
 	if (packet.tailwind && !frame.__NEVE_TAILWIND__) {
 		tailwindReady ??= loadVendor('tailwind').then(() => {
 			frame.__NEVE_TAILWIND__ = true;
 		});
 		await tailwindReady;
 	}
+	if (failedEntry) {
+		const previous = failedEntry.packet;
+		if (previous.js === packet.js && previous.html === packet.html && previous.css === packet.css)
+			throw new Error(failedEntry.message);
+		failedEntry = undefined;
+	}
 	if (packet.js !== lastJS && packet.js) {
 		const previous = moduleURL;
 		moduleURL = URL.createObjectURL(new Blob([packet.js], { type: 'text/javascript' }));
 		try {
 			const renders = frame.__NEVE_RENDER_COUNT__ ?? 0;
-			const module = await import(/* @vite-ignore */ moduleURL);
+			const url = moduleURL;
+			const since = performance.now();
+			const module = await import(/* @vite-ignore */ url).catch(error => {
+				throw moduleError(error, url, packet.js, since, packet.lang);
+			});
 			if (packet.react && module.app) {
 				const app = module.app;
 				for (const [name, value] of Object.entries(app)) {
@@ -384,12 +423,23 @@ async function apply(packet: PreviewPacket) {
 				}
 			}
 			lastJS = packet.js;
-			if (typeof window.onload === 'function') window.onload.call(window, new Event('load'));
+			if (startupDelivered && typeof window.onload === 'function') window.onload.call(window, new Event('load'));
+		} catch (error) {
+			// A failed entry may already have mounted a renderer or started timers.
+			// Repeated delivery of the identical preview must not execute those side effects twice.
+			lastJS = '';
+			failedEntry = { packet, message: error instanceof Error ? error.message : String(error) };
+			throw error;
 		} finally {
 			if (previous) URL.revokeObjectURL(previous);
 		}
 	}
 	if (!packet.js && !packet.preserveJS) lastJS = '';
+	if (!startupDelivered && (lastJS || external.length)) {
+		startupDelivered = true;
+		document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
+		window.dispatchEvent(new Event('load'));
+	}
 	port.postMessage({ type: 'applied' });
 }
 
@@ -477,7 +527,7 @@ document.addEventListener(
 
 const addDocumentListener = document.addEventListener.bind(document);
 document.addEventListener = ((type, listener, options) => {
-	if (type === 'DOMContentLoaded' && document.readyState !== 'loading' && listener) {
+	if (startupDelivered && type === 'DOMContentLoaded' && document.readyState !== 'loading' && listener) {
 		queueMicrotask(() =>
 			typeof listener === 'function'
 				? listener.call(document, new Event(type))

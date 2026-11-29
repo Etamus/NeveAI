@@ -1437,6 +1437,12 @@ export const extractContentFromFile = async (file: File) => {
 	const type = file.type || '';
 	const ext = getExtension(file.name);
 
+	if (ext === '.xlsb' || type.toLowerCase() === 'application/vnd.ms-excel.sheet.binary.macroenabled.12') {
+		const { readBinarySpreadsheet } = await import('./binarySpreadsheet');
+		const sheets = await readBinarySpreadsheet(await file.arrayBuffer());
+		return sheets.map(sheet => [sheet.name, ...sheet.rows.map(([, values]) => values.join(' | '))].join('\n')).join('\n\n');
+	}
+
 	// PDF check
 	if (type === 'application/pdf' || ext === '.pdf') {
 		return await extractPdfText(file);

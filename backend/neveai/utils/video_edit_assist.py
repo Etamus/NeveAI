@@ -141,6 +141,16 @@ def speaker_evidence(path, blocks, cache, work, workers=None):
     return observations, turns
 
 
+def expand_aligned_cue(cue):
+    timing = cue.get("wordTiming") or []
+    if (not timing or "".join(w[2] for w in timing) != cue["text"]
+            or any(not (cue["start"]-.001 <= a <= b <= cue["end"]+.001) or not token.strip()
+                   for a,b,token in timing)):
+        return [cue]
+    return [dict(start=a,end=b,text=token.strip(),_space=token.startswith(" "),_parent=cue["existingIndex"],_limit=cue["end"])
+            for a,b,token in timing]
+
+
 def assist(path, start, end, operation, root, work, speaker_cache=None, plan=None):
     if operation == "color":
         return {"grade": measure_grade(path, start, end)}
@@ -189,7 +199,8 @@ def assist(path, start, end, operation, root, work, speaker_cache=None, plan=Non
         previews={}
         from neveai.utils.video_edit_speakers import identify, resolve_turns, label_words
         cache=speaker_cache or Path(root).parent.parent / "video_edit_speakers"
-        ordered=sorted([*plan["existing"],*cues],key=lambda c:c["start"])
+        existing=[w for c in plan["existing"] for w in expand_aligned_cue(c)]
+        ordered=sorted([*existing,*cues],key=lambda c:c["start"])
         if end-start<=BLOCK_SECONDS:
             if not full_audio: extract_audio(path,start,end,audio)
             local=[{**c,"start":c["start"]-start,"end":c["end"]-start} for c in ordered]
@@ -206,7 +217,18 @@ def assist(path, start, end, operation, root, work, speaker_cache=None, plan=Non
             turns=resolve_turns(observations,turns,plan.get("speakerCount"))
             if not turns: raise ValueError("No speakers detected.")
             cues=label_words(ordered,turns,previews,group=False)
-        return {"cues":compose_subtitles(cues,end),"speech":[],"samples":previews}
+        from neveai.utils.studio_speaker_review import review
+        review(path,cues,cache,work,start,end,extract_audio,plan.get("speakerCount"),previews)
+        result=compose_subtitles(cues,end)
+        originals={c["existingIndex"]:c for c in plan["existing"]}
+        for c in result:
+            if "_parent" in c:
+                c["existingIndex"]=c.pop("_parent")
+                c["aligned"]=True
+                original=originals[c["existingIndex"]]
+                if c["text"]==original["text"]:
+                    c["start"],c["end"]=original["start"],original["end"]
+        return {"cues":result,"speech":[],"samples":previews}
     if operation=="captions":
         cues=compose_subtitles(cues,end)
     else:

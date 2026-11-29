@@ -32,14 +32,22 @@ def label_words(words, turns, previews=None, offset=0, *, group=True):
         a, b = word["start"], word["end"]
         while first < len(turns) and turns[first][1] < a - .25:
             first += 1
-        best, speaker = -.251, None
+        coverage, last_end, distances = {}, {}, {}
         for i in range(first, len(turns)):
             start, end, tag = turns[i]
             if start > b + .25:
                 break
-            overlap = min(b, end) - max(a, start)
-            if overlap > best:
-                best, speaker = overlap, tag
+            left, right = max(a, start), min(b, end)
+            if right > left:
+                # Multiple fragments from one voice can cover the same word.
+                # Count their union, not their longest fragment or their raw sum.
+                coverage[tag] = coverage.get(tag, 0.) + max(0., right - max(left, last_end.get(tag, left)))
+                last_end[tag] = max(right, last_end.get(tag, right))
+            else:
+                distances[tag] = min(distances.get(tag, float("inf")), left-right)
+        scores = coverage or {s: -gap for s,gap in distances.items() if gap <= .25}
+        ranked = sorted(scores, key=scores.get, reverse=True)
+        speaker = ranked[0] if ranked and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>1e-6) else None
         label = labels.setdefault(speaker, len(labels) + 1) if speaker is not None else None
         cue = dict(word)
         if label is not None:
@@ -61,7 +69,7 @@ def label_words(words, turns, previews=None, offset=0, *, group=True):
     return compose_subtitles(cues) if group else cues
 
 
-def speaker_models(cache, count=None):
+def speaker_models(cache):
     import sherpa_onnx as so
 
     seg, emb = model_paths(Path(cache))
@@ -69,7 +77,7 @@ def speaker_models(cache, count=None):
         segmentation=so.OfflineSpeakerSegmentationModelConfig(
             pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=seg), num_threads=2),
         embedding=so.SpeakerEmbeddingExtractorConfig(model=emb, num_threads=2),
-        clustering=so.FastClusteringConfig(num_clusters=count or -1, threshold=.5),
+        clustering=so.FastClusteringConfig(num_clusters=-1, threshold=.5),
         min_duration_on=.18, min_duration_off=.3)
     return so.OfflineSpeakerDiarization(config), emb
 
@@ -77,13 +85,50 @@ def speaker_models(cache, count=None):
 def identify(path, words, cache, previews=None, offset=0, count=None, *, group=True):
     if not words:
         return []
-    from faster_whisper.audio import decode_audio
-
-    diarizer,_ = speaker_models(cache,count)
-    turns = diarizer.process(decode_audio(str(path), sampling_rate=16000)).sort_by_start_time()
+    # Local segmentation IDs describe acoustic fragments, not final recording identities.
+    # Use the same speech evidence and count semantics as the multi-window pass.
+    session = SessionSpeakers(cache)
+    fragments = session.turns(path, 0, 0, float("inf"))
+    turns = session.resolve(fragments, count)
     if not turns:
         raise ValueError("No speakers detected.")
-    return label_words(words, [(t.start,t.end,t.speaker) for t in turns], previews, offset, group=group)
+    return label_words(words, turns, previews, offset, group=group)
+
+
+def acoustic_boundary(a, b, embedding):
+    """Locate one change in a clean fragment (already capped at 4.5 seconds)."""
+    import math
+
+    if b-a < 2.4:
+        return None
+    width = 1.0
+    left, right = embedding(a, a+width), embedding(b-width, b)
+    if left is None or right is None or left @ right >= .62:
+        return None
+
+    # Fit a single left-to-right transition to equal-duration window votes.
+    # Equal support avoids comparing a short phone with a multi-second utterance.
+    steps = math.ceil((b-a-width)/.3)
+    direction = left-right
+    votes = [float(left @ direction)]
+    centers = [a+width/2]
+    for i in range(1, steps):
+        lo = a+(b-a-width)*i/steps
+        v = embedding(lo, lo+width)
+        if v is None:
+            return None
+        centers.append(lo+width/2)
+        votes.append(float(v @ direction))
+    centers.append(b-width/2)
+    votes.append(float(right @ direction))
+    # Maximizing the cumulative vote minimizes wrong-side evidence. At the
+    # winning crossing interpolate between the two opposing window centers.
+    from itertools import accumulate
+    prefix = list(accumulate(votes))
+    k = max(range(steps), key=prefix.__getitem__)
+    delta = votes[k]-votes[k+1]
+    cut = centers[k]+(centers[k+1]-centers[k])*votes[k]/delta
+    return min(b-width, max(a+width, cut))
 
 
 class SessionSpeakers:
@@ -119,22 +164,40 @@ class SessionSpeakers:
         groups=[]
         assigned={}
         by_tag={}
+        brief=[]
         # One local ID can contain several voices. Embed individual utterances before
         # pooling; combine near-identical examples only, keeping the global pass small.
+        def embedding(lo, hi):
+            st=self.encoder.create_stream()
+            st.accept_waveform(16000,audio[int(16000*lo):int(16000*hi)])
+            st.input_finished()
+            if not self.encoder.is_ready(st): return None
+            v=np.asarray(self.encoder.compute(st))
+            norm=np.linalg.norm(v)
+            return v/norm if np.isfinite(norm) and norm>=1e-6 else None
+
+        # A diarizer turn can straddle a speaker change even without a silence.
+        # Search only clean audio; overlapping voices invalidate the anchors.
+        previous_end=0
+        refined=[]
+        for i,(a,b,tag) in enumerate(turns):
+            cut=None
+            if a>=previous_end and (i+1==len(turns) or b<=turns[i+1][0]):
+                cut=acoustic_boundary(a,b,embedding)
+            if cut is None: refined.append((a,b,tag))
+            else: refined.extend(((a,cut,tag),(cut,b,tag)))
+            previous_end=max(previous_end,b)
+        turns=refined
         previous_end=0
         for i,(a,b,tag) in enumerate(turns):
             lo,hi=max(a,previous_end),min(b,turns[i+1][0] if i+1<len(turns) else b)
             previous_end=max(previous_end,b)
-            if hi-lo<.8: continue
-            mid=(hi+lo)/2
-            st=self.encoder.create_stream()
-            st.accept_waveform(16000,audio[int(16000*max(lo,mid-3)):int(16000*min(hi,mid+3))])
-            st.input_finished()
-            if not self.encoder.is_ready(st): continue
-            v=np.asarray(self.encoder.compute(st))
-            norm=np.linalg.norm(v)
-            if not np.isfinite(norm) or norm<1e-6:continue
-            v=v/norm
+            if hi-lo<.35: continue
+            v=embedding(lo,hi)
+            if v is None: continue
+            if hi-lo<.8:
+                brief.append((i,v))
+                continue
             sims=[g[0]@v for g in groups]
             best=int(np.argmax(sims)) if sims else -1
             weight=min(hi-lo,6)
@@ -147,6 +210,13 @@ class SessionSpeakers:
             assigned[i]=best
             groups[best][2]+=b-a
             by_tag.setdefault(tag,[]).append((i,best))
+        # Short replies can identify a voice, but should not create new identities.
+        for i,v in brief:
+            if groups:
+                scores=np.asarray([g[0]@v for g in groups])
+                best=int(np.argmax(scores))
+                if scores[best]>=.55:
+                    assigned[i]=best
         base=len(self.observations)
         self.observations.extend((v,seconds,left) for v,_,seconds in groups)
         result=[]
@@ -155,7 +225,9 @@ class SessionSpeakers:
             if idx is None:
                 # A breath/noisy fragment is not evidence for a new person.
                 near=min(by_tag.get(tag,()),key=lambda p:abs(turns[p[0]][0]-a),default=None)
-                if near is None or abs(turns[near[0]][0]-a)>12:continue
+                if near is None:continue
+                na,nb,_=turns[near[0]]
+                if max(a-nb,na-b,0)>.45:continue
                 idx=near[1]
             result.append((max(left,offset+a),min(right,offset+b),base+idx))
         return result

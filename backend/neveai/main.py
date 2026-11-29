@@ -926,6 +926,9 @@ async def chat_completion(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
+    from neveai.utils.guided_learning import learning_request
+
+    learning_request(form_data, request.app.state.config, user)
     if not request.app.state.MODELS and not str(form_data.get("model", "")).startswith("neve-media/"):
         await get_all_models(request, user=user)
 

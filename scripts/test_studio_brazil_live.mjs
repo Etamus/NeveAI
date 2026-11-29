@@ -7,7 +7,7 @@ try {
     await page.goto(process.env.NEVE_TEST_ORIGIN || 'http://localhost:8080',{waitUntil:'networkidle'});
     await page.locator('#input-menu-button').click();
     await page.locator('.composer-integrations-menu button').filter({hasText:/Criar v.deo|Create video/i}).first().click();
-    await page.getByText('Neve Video 1.5',{exact:true}).first().click();
+    await page.getByText('Neve Video',{exact:true}).first().click();
     await page.getByRole('menuitemradio',{name:'Neve Studio'}).click();
     await page.locator('input[type=file][aria-label]').first().setInputFiles('logs/maker-tools-ui-fixture.mp4');
     await page.getByText('maker-tools-ui-fixture.mp4',{exact:true}).first().waitFor();

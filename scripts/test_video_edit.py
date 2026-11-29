@@ -342,6 +342,77 @@ def test_speaker_words_follow_turns_not_sentence_boundaries():
     assert [(c.get("speaker"),c["text"]) for c in cues] == [(1,"Olá pessoal."),(2,"Bom dia!"),(1,"Obrigado."),(None,"Fim.")]
 
 
+def test_word_speaker_uses_union_of_fragment_evidence():
+    from neveai.utils.video_edit_speakers import label_words
+    words = [dict(start=a,end=b,text="word") for a,b in [(0,.2),(1,2),(3,4),(5,6)]]
+    turns = [(0,.2,7),(1,1.30,7),(1.30,1.70,9),(1.70,2,7),
+             (3,3.4,7),(3,3.4,7),(3.4,4,9),(5,6,7),(5,6,9)]
+    assert [w.get("speaker") for w in label_words(words,turns,group=False)] == [1,1,2,None]
+
+
+@pytest.mark.parametrize("count", [None, 1, 4])
+def test_short_clip_resolves_acoustic_evidence_before_labeling(monkeypatch, count):
+    from neveai.utils import video_edit_speakers as speakers
+
+    raw = [(i*2, i*2+1, i) for i in range(8)]
+    labels = [0, 1, 0, 2, 3, 0, 1, 3]
+    class FakeSession:
+        def __init__(self, cache):
+            assert cache == "local-cache"
+
+        def turns(self, path, offset, left, right):
+            assert path == "clip" and offset == left == 0 and right >= 15
+            return raw
+
+        def resolve(self, evidence, requested):
+            assert evidence == raw and requested == count
+            return [(a,b,0 if count == 1 else labels[i]) for a,b,i in evidence]
+
+    monkeypatch.setattr(speakers, "SessionSpeakers", FakeSession)
+    words = [dict(start=a, end=b, text="hi") for a,b,_ in raw]
+    words.append(dict(start=20, end=21, text="unaligned"))
+    previews = {}
+    cues = speakers.identify("clip", words, "local-cache", previews, 30, count, group=False)
+    expected = [1]*8 if count == 1 else [v+1 for v in labels]
+    assert [c.get("speaker") for c in cues] == [*expected,None]
+    assert set(previews) == set(expected)
+    assert all(30 <= a < b <= 45 for a,b in previews.values())
+
+
+def test_speaker_count_on_reported_teste_recording(tmp_path):
+    """Opt in with the original local recording; counts do not measure identity accuracy."""
+    from neveai.utils.video_edit_assist import assist
+    source = os.environ.get("NEVE_TEST_SPEAKER_TESTE")
+    if not source:
+        pytest.skip("set NEVE_TEST_SPEAKER_TESTE to the reported Teste video")
+    cache = ROOT / "backend/data/cache"
+    with av.open(source) as media:
+        end = media.duration / av.time_base
+    result = assist(source, 0, end, "speakers", cache/"whisper/models", tmp_path, cache/"video_edit_speakers")
+    from audit_reported_dialogue import score
+    measured=score(result["cues"])
+    assert measured["aligned"] >= 215 and measured["correct"] >= 217, measured
+    labels = {c["speaker"] for c in result["cues"] if "speaker" in c}
+    assert 2 <= len(labels) <= 5 and set(result["samples"]) == labels
+    def check_reference_voices(cues):
+        def at(t):
+            return next(c["speaker"] for c in cues if c["start"] <= t < c["end"])
+        police,lucia,jason = at(54.6),at(72.4),at(76.4)
+        assert len({police,lucia,jason}) == 3
+        assert at(74.49)==police and at(73.9)==lucia and at(77.23)==jason
+    check_reference_voices(result["cues"])
+    # Reidentify the same transcript without another ASR pass.
+    existing = [dict(start=c["start"],end=c["end"],text=c["text"],existingIndex=i)
+                for i,c in enumerate(result["cues"])]
+    for count in (1,4):
+        fixed = assist(source, 0, end, "speakers", cache/"whisper/models", tmp_path, cache/"video_edit_speakers",
+                       {"existing":existing,"gaps":[],"speakerCount":count})
+        assert len({c["speaker"] for c in fixed["cues"] if "speaker" in c}) == count
+        if count == 4:
+            check_reference_voices(fixed["cues"])
+        assert [c["text"] for c in fixed["cues"]] == [c["text"] for c in existing]
+
+
 def test_incremental_transcription_preserves_existing_text(app,tmp_path,monkeypatch):
     client,_=app
     fixture=ROOT/"logs/studio-speakers-fixture.mp4"

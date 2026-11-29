@@ -79,8 +79,7 @@
 	import { dismissTooltipsOnMediaScroll } from '$lib/utils/mediaGenerationHover';
 	import { HISTORY_LAYOUT_EVENT } from '$lib/utils/historyScrollLock';
 	import { getLocalModelLoadPreferences, getContextCompactionPreference } from '$lib/utils/llamacppLoadPreferences';
-	import { getFileGenerationPreference } from '$lib/utils/fileGenerationPreference';
-	import { normalizeLearningRequestFeatures } from '$lib/utils/guidedLearning';
+	import { legacyLearningId, normalizeLearningRequestFeatures } from '$lib/utils/guidedLearning';
 	import { updateFolderById } from '$lib/apis/folders';
 
 	import Banner from '../common/Banner.svelte';
@@ -162,7 +161,7 @@
 	let webSearchEnabled = false;
 	let deepSearchEnabled = false;
 	let learningEnabled = false;
-	let fileGenerationEnabled = getFileGenerationPreference(false);
+	let fileGenerationEnabled = false;
 	let stableDiffusionEnabled = false;
 	let stableDiffusionQuality:
 
@@ -177,10 +176,10 @@
 	let model3dEnabled = false;
 	import { normalizeModel3dQuality, type Model3dQuality } from '$lib/utils/model3dQuality';
 	let model3dQuality: Model3dQuality = 'standard';
-	import { normalizeVideoGenerationModel, snapshotVideoRequestFeatures, getVideoGenerationFeatures, type VideoGenerationModel } from '$lib/utils/videoGeneration';
+	import { normalizeVideoGenerationModel, normalizeVideoResolution, normalizeVideoDuration, snapshotVideoRequestFeatures, getVideoGenerationFeatures, type VideoGenerationModel, type VideoResolution, type VideoDuration } from '$lib/utils/videoGeneration';
 	let videoGenerationModel: VideoGenerationModel = 'vdn_h3';
-	let videoGenerationResolution: '480p' | '672p' = '480p';
-	let videoGenerationDuration: '5s' | '8s' = '5s';
+	let videoGenerationResolution: VideoResolution = '352p';
+	let videoGenerationDuration: VideoDuration = '5s';
 	let videoGenerationAspectRatio: '16:9' | '9:16' = '16:9';
 	let videoPreferencesReady = false;
 	$: if (videoPreferencesReady) {
@@ -514,7 +513,7 @@
 		webSearchEnabled = false;
 		deepSearchEnabled = false;
 		learningEnabled = false;
-		fileGenerationEnabled = getFileGenerationPreference(false);
+		fileGenerationEnabled = false;
 		stableDiffusionEnabled = false;
 		musicGenerationEnabled = false;
 		videoGenerationEnabled = false;
@@ -534,7 +533,7 @@
 					webSearchEnabled = input.webSearchEnabled;
 					deepSearchEnabled = input.deepSearchEnabled ?? false;
 					learningEnabled = input.learningEnabled ?? false;
-					fileGenerationEnabled = getFileGenerationPreference(input.fileGenerationEnabled ?? false);
+					fileGenerationEnabled = input.fileGenerationEnabled === true;
 					stableDiffusionEnabled = input.stableDiffusionEnabled ?? false;
 					musicGenerationEnabled = input.musicGenerationEnabled ?? false;
 					videoGenerationEnabled = input.videoGenerationEnabled ?? false;
@@ -652,7 +651,7 @@
 		webSearchEnabled = false;
 		deepSearchEnabled = false;
 		learningEnabled = false;
-		fileGenerationEnabled = getFileGenerationPreference(false);
+		fileGenerationEnabled = false;
 		stableDiffusionEnabled = false;
 		musicGenerationEnabled = false;
 		videoGenerationEnabled = false;
@@ -668,6 +667,7 @@
 		| 'web_search'
 		| 'deep_search'
 		| 'guided_learning'
+		| 'file_generation'
 		| 'stable_diffusion'
 		| 'music_generation'
 		| 'video_generation'
@@ -675,6 +675,7 @@
 
 	const normalizeExclusiveFeatureToggles = (preferred?: ChatIntegrationId) => {
 		const enabledIntegrations: ChatIntegrationId[] = [
+			fileGenerationEnabled ? 'file_generation' : null,
 			webSearchEnabled ? 'web_search' : null,
 			deepSearchEnabled ? 'deep_search' : null,
 			learningEnabled ? 'guided_learning' : null,
@@ -693,6 +694,7 @@
 			webSearchEnabled = keep === 'web_search';
 			deepSearchEnabled = keep === 'deep_search';
 			learningEnabled = keep === 'guided_learning';
+			fileGenerationEnabled = keep === 'file_generation';
 			stableDiffusionEnabled = keep === 'stable_diffusion';
 			musicGenerationEnabled = keep === 'music_generation';
 			videoGenerationEnabled = keep === 'video_generation';
@@ -710,6 +712,7 @@
 		webSearchEnabled = integration === 'web_search';
 		deepSearchEnabled = integration === 'deep_search';
 		learningEnabled = integration === 'guided_learning';
+		fileGenerationEnabled = integration === 'file_generation';
 		stableDiffusionEnabled = integration === 'stable_diffusion';
 		musicGenerationEnabled = integration === 'music_generation';
 		videoGenerationEnabled = integration === 'video_generation';
@@ -757,6 +760,7 @@
 				}
 
 				learningEnabled = model.info.meta.defaultFeatureIds?.includes('guided_learning') ?? false;
+				fileGenerationEnabled = model.info.meta.defaultFeatureIds.includes('file_generation');
 				model3dEnabled = !!$config?.features?.enable_model3d_generation && $user?.role === 'admin' &&
 					model.info.meta.defaultFeatureIds.includes('model3d_generation');
 
@@ -1862,11 +1866,8 @@
 			? (savedImageResolution as typeof stableDiffusionResolution)
 			: '1:1';
 		videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel'));
-		const savedVideoResolution = localStorage.getItem('neveai.videoResolution');
-		videoGenerationResolution = ['480p', '672p'].includes(savedVideoResolution ?? '')
-			? (savedVideoResolution as typeof videoGenerationResolution)
-			: '480p';
-		videoGenerationDuration = localStorage.getItem('neveai.videoDuration') === '8s' ? '8s' : '5s';
+		videoGenerationResolution = normalizeVideoResolution(localStorage.getItem('neveai.videoResolution'));
+		videoGenerationDuration = normalizeVideoDuration(localStorage.getItem('neveai.videoDuration'));
 		videoGenerationAspectRatio =
 			localStorage.getItem('neveai.videoAspectRatio') === '9:16' ? '9:16' : '16:9';
 		videoPreferencesReady = true;
@@ -1945,7 +1946,7 @@
 				webSearchEnabled = false;
 				deepSearchEnabled = false;
 				learningEnabled = false;
-				fileGenerationEnabled = getFileGenerationPreference(false);
+				fileGenerationEnabled = false;
 				stableDiffusionEnabled = false;
 				musicGenerationEnabled = false;
 				videoGenerationEnabled = false;
@@ -1961,9 +1962,7 @@
 						webSearchEnabled = input.webSearchEnabled;
 						deepSearchEnabled = input.deepSearchEnabled ?? false;
 						learningEnabled = input.learningEnabled ?? false;
-						fileGenerationEnabled = getFileGenerationPreference(
-							input.fileGenerationEnabled ?? false
-						);
+						fileGenerationEnabled = input.fileGenerationEnabled === true;
 						stableDiffusionEnabled = input.stableDiffusionEnabled ?? false;
 						musicGenerationEnabled = input.musicGenerationEnabled ?? false;
 						videoGenerationEnabled = input.videoGenerationEnabled ?? false;
@@ -2284,16 +2283,18 @@
 		}
 
 		if ($page.url.searchParams.get('web-search') === 'true') {
-			webSearchEnabled = true;
+			setNativeIntegration('web_search');
 		}
 
 		if ($page.url.searchParams.get('tools')) {
+			setNativeIntegration(null);
 			selectedToolIds = $page.url.searchParams
 				.get('tools')
 				?.split(',')
 				.map((id) => id.trim())
 				.filter((id) => id);
 		} else if ($page.url.searchParams.get('tool-ids')) {
+			setNativeIntegration(null);
 			selectedToolIds = $page.url.searchParams
 				.get('tool-ids')
 				?.split(',')
@@ -3482,7 +3483,7 @@
 		);
 	};
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
-		const res = isStandaloneMediaId(modelId) ? null : await chatCompleted(localStorage.token, {
+		const res = modelId === legacyLearningId || isStandaloneMediaId(modelId) ? null : await chatCompleted(localStorage.token, {
 			model: modelId,
 			messages: messages.map((m) => ({
 				id: m.id,
@@ -4404,6 +4405,7 @@
 			childrenIds: [],
 			role: 'user',
 			content: userPrompt,
+			...(requestFeatures.guided_learning ? { guided_learning: true } : {}),
 			...(imageModeDisplay ? { image_mode_display: imageModeDisplay } : {}),
 			...(standaloneMedia(requestFeatures) && !selectedModels.some(Boolean) ? {standalone_media_features:structuredClone(requestFeatures)} : {}),
 			...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures) } : {}),
@@ -4450,7 +4452,8 @@
 		// Creating the first persisted chat can trigger a navigation/state restore
 		// before the request is sent. Freeze the selected integration beforehand.
 		normalizeExclusiveFeatureToggles();
-		const requestFeatures = normalizeLearningRequestFeatures(snapshotVideoRequestFeatures(features ?? _history.messages[parentId]?.standalone_media_features ?? _history.messages[parentId]?.video_generation_features ?? getFeatures(), $mobile));
+		const savedLearning = _history.messages[parentId]?.guided_learning ? { guided_learning: true } : null;
+		const requestFeatures = normalizeLearningRequestFeatures(snapshotVideoRequestFeatures(features ?? savedLearning ?? _history.messages[parentId]?.standalone_media_features ?? _history.messages[parentId]?.video_generation_features ?? getFeatures(), $mobile));
 		let _chatId = JSON.parse(JSON.stringify($chatId));
 		_history = structuredClone(_history);
 
@@ -4624,6 +4627,7 @@
 				guided_learning: learningEnabled,
 				file_generation:
 					fileGenerationEnabled &&
+					!webSearchEnabled &&
 					!model3dEnabled &&
 					!learningEnabled &&
 					!deepSearchEnabled &&
@@ -4658,7 +4662,7 @@
 						? videoGenerationEnabled
 						: false,
 				video_generation_model: normalizeVideoGenerationModel(videoGenerationModel),
-				video_generation_resolution: $mobile ? '480p' : videoGenerationResolution,
+				video_generation_resolution: $mobile ? '352p' : videoGenerationResolution,
 				video_generation_duration: $mobile ? '5s' : videoGenerationDuration,
 				video_generation_aspect_ratio: videoGenerationAspectRatio
 			};
@@ -4899,7 +4903,7 @@
 		await tick();
 
 		let userLocation;
-		if ($settings?.userLocation) {
+		if (!effectiveRequestFeatures.guided_learning && $settings?.userLocation) {
 			userLocation = await getAndUpdateUserLocation(localStorage.token).catch((err) => {
 				console.error(err);
 				return undefined;
@@ -5042,8 +5046,8 @@
 
 				tool_ids: toolIds.length > 0 ? toolIds : undefined,
 				skill_ids: skillIds.length > 0 ? skillIds : undefined,
-				terminal_id: activeTerminalId ?? undefined,
-				tool_servers: [
+				terminal_id: effectiveRequestFeatures.guided_learning ? undefined : activeTerminalId ?? undefined,
+				tool_servers: effectiveRequestFeatures.guided_learning ? [] : [
 					...($toolServers ?? []).filter(
 						(server, idx) => toolServerIds.includes(idx) || toolServerIds.includes(server?.id)
 					),
@@ -5331,7 +5335,7 @@
 			if (!suggestionPrompt) {
 				const modelId = message?.selectedModelId ?? message.model;
 				const media = standaloneMedia(userMessage.standalone_media_features);
-				const model = media?.id===modelId ? media : $models.find((model) => model.id === modelId);
+				const model = media?.id === modelId ? media : $models.find((m) => m.id === (modelId === legacyLearningId ? selectedModels[0] : modelId));
 
 				if (!model) {
 					toast.error($i18n.t(`Model {{modelId}} not found`, { modelId }));
@@ -5395,7 +5399,7 @@
 					}
 				}
 
-				const mediaRequestFeatures = media?.id===modelId ? structuredClone(userMessage.standalone_media_features) :
+				const mediaRequestFeatures = userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } : media?.id===modelId ? structuredClone(userMessage.standalone_media_features) :
 					generatedAction === 'model3d_generation' || generatedAction === 'video_generation' || (generatedAction === 'stable_diffusion' && stableDiffusionQuality === 'qwen_image_2s')
 						? structuredClone(getFeatures()) : null;
 				if (mediaRequestFeatures && generatedAction === 'model3d_generation') {
@@ -5411,6 +5415,7 @@
 
 					const responseMessage = {
 						...history.messages[message.id],
+						...(modelId === legacyLearningId ? { model: model.id, modelName: model.name, selectedModelId: model.id } : {}),
 						...(generatedAction === 'video_generation' ? { video_generation_features: structuredClone(mediaRequestFeatures) } : {}),
 						content: '',
 						done: false,
@@ -5479,7 +5484,7 @@
 			}
 
 			const retryModelIds =
-				(userMessage?.models ?? [...selectedModels]).length > 1
+				message.model !== legacyLearningId && (userMessage?.models ?? [...selectedModels]).length > 1
 					? [message?.selectedModelId ?? message.model]
 					: selectedModels;
 
@@ -5488,6 +5493,7 @@
 			}
 
 			await sendMessage(history, userMessage.id, {
+				...(message.model === legacyLearningId ? { features: { guided_learning: true } } : {}),
 				...(suggestionPrompt
 					? {
 							messages: [
@@ -5499,7 +5505,7 @@
 							]
 						}
 					: {}),
-				...((userMessage?.models ?? [...selectedModels]).length > 1
+				...(message.model !== legacyLearningId && (userMessage?.models ?? [...selectedModels]).length > 1
 					? {
 							// If multiple models are selected, use the model from the message
 							modelId: message.model,
@@ -5516,9 +5522,8 @@
 
 		if (history.currentId && history.messages[history.currentId].done == true) {
 			const responseMessage = history.messages[history.currentId];
-			const model = $models
-				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
-				.at(0);
+			const legacyLesson = responseMessage.model === legacyLearningId;
+			const model = $models.find((m) => m.id === (legacyLesson ? selectedModels[0] : responseMessage.selectedModelId ?? responseMessage.model));
 
 			if (model) {
 				if (!(await ensureLocalModelsReady([model.id]))) {
@@ -5526,6 +5531,7 @@
 				}
 
 				anchorContinuingMessage(responseMessage.id);
+				if (legacyLesson) Object.assign(responseMessage, { model: model.id, modelName: model.name, selectedModelId: model.id });
 				responseMessage.done = false;
 				await tick();
 
@@ -5535,7 +5541,7 @@
 					history,
 					responseMessage.id,
 					_chatId,
-					null,
+					legacyLesson || history.messages[responseMessage.parentId]?.guided_learning ? { guided_learning: true } : null,
 					true
 				);
 			} else {

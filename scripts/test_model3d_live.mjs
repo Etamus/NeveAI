@@ -16,7 +16,11 @@ try {
 	await page.locator('[data-model3d-integration]').waitFor();
 	if (profile !== 'standard') {
 		await page.locator('#mesh-quality-dropdown-container > button').click();
-		await page.getByRole('menuitemradio', {name: profile === 'draft' ? /Rascunho|Draft/ : /Alta qualidade|High quality/}).click();
+		const slider = page.getByRole('slider', {name: /Qualidade de geração|Generation quality/i});
+		await slider.press('Home');
+		await slider.press(profile === 'draft' ? 'ArrowRight' : 'End');
+		assert.equal(await slider.inputValue(), profile === 'draft' ? '1' : '2');
+		await slider.press('Escape');
 	}
 	assert.equal(await page.locator('#send-message-button').isEnabled(), false);
 	await page.locator('#input-menu-button').click();

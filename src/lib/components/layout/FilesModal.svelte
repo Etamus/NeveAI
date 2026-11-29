@@ -27,6 +27,7 @@
 	const i18n: Writable<any> = getContext('i18n');
 
 	export let show = false;
+	export let dimBackground = true;
 
 	let files: any[] = cachedFiles ? [...cachedFiles] : [];
 	let query = '';
@@ -266,7 +267,7 @@
 	</div>
 {/snippet}
 
-<Modal size="md" animated={false} bind:show>
+<Modal {dimBackground} size="md" animated={false} bind:show>
 	<div class="flex h-[33rem] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
 		<div class="grid grid-cols-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 shrink-0 dark:text-gray-300 px-5 pt-4 pb-3">
 			<div class="order-1 md:order-none text-lg font-medium self-center text-gray-700 dark:text-gray-100"><MobileModalTitle>{$i18n.t('Files')}</MobileModalTitle></div>

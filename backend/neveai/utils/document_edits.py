@@ -43,7 +43,7 @@ TEXT_FORMATS = {
     "sql",
     "srt",
 }
-EDIT_FORMATS = {"docx", "xlsx", "pptx", "pdf", *TEXT_FORMATS}
+EDIT_FORMATS = {"docx", "xlsx", "xlsm", "xlsb", "pptx", "pdf", *TEXT_FORMATS}
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -132,7 +132,11 @@ def inspect_document(data: bytes, file_format: str) -> DocumentSnapshot:
         elements.append({"id": identifier, "text": text, **extra})
         references[identifier] = reference
 
-    if fmt in {"docx", "pptx", "xlsx"}:
+    if fmt in {"xlsm", "xlsb"}:
+        from neveai.utils.macro_workbooks import inspect_vba
+
+        elements, inventory = inspect_vba(data, fmt)
+    elif fmt in {"docx", "pptx", "xlsx"}:
         parts = _office_parts(data)
         inventory["images"] = sum("/media/" in name for name in parts)
         if fmt in {"docx", "pptx"}:
@@ -246,11 +250,21 @@ def inspect_document(data: bytes, file_format: str) -> DocumentSnapshot:
     return DocumentSnapshot(data, fmt, elements, inventory, references, parts)
 
 
-def inspect_document_path(path: str, file_format: str) -> DocumentSnapshot:
+def inspect_document_path(path: str, file_format: str, report_record=None) -> DocumentSnapshot:
     source = Path(path)
     if not source.is_file() or source.stat().st_size > MAX_OUTPUT_BYTES:
         raise DocumentEditError("Arquivo indisponivel ou maior que 32 MB.")
-    return inspect_document(source.read_bytes(), file_format)
+    data = source.read_bytes()
+    if report_record and file_format.lower().lstrip(".") == "pdf":
+        from neveai.utils.report_pdf import verified_source
+        markdown = verified_source(report_record, data)
+        if markdown is not None:
+            snap = inspect_document(markdown.encode("utf-8"), "md")
+            snap.format, snap.data = "pdf", data
+            snap.inventory.update(format="pdf", pdf_edit_strategy="report_source")
+            snap.parts["report_markdown"] = markdown
+            return snap
+    return inspect_document(data, file_format)
 
 
 def _replace_runs(nodes, old, new):
@@ -589,6 +603,10 @@ def _apply_text_style(paragraph, nodes, style, fmt):
 def apply_document_edits(
     snapshot: DocumentSnapshot, edits: list[dict]
 ) -> tuple[bytes, dict]:
+    if snapshot.format in {"xlsm", "xlsb"}:
+        from neveai.utils.macro_workbooks import edit_vba
+
+        return edit_vba(snapshot, edits)
     if not isinstance(edits, list) or not edits or len(edits) > MAX_EDITS:
         raise DocumentEditError("Informe de 1 a 2.000 alteracoes localizadas.")
     by_id = {item["id"]: item for item in snapshot.elements}

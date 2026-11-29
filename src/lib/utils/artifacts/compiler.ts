@@ -195,6 +195,7 @@ export class ArtifactCompiler {
 			react,
 			tailwind,
 			accent,
+			lang: window.document.documentElement.lang,
 			imports: Object.fromEntries(
 				Object.entries(imports).filter(([, url]) => /^https?:\/\//i.test(url))
 			),

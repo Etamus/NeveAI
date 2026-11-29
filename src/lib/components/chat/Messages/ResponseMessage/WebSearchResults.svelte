@@ -53,7 +53,7 @@
 	data-message-expanded={open}
 >
 	<button type="button"
-		class="flex w-full items-center gap-2 pt-1 pb-2 text-left cursor-pointer group/ws-trigger select-none"
+		class="flex w-fit max-w-full items-center gap-2 pt-1 pb-2 text-left cursor-pointer group/ws-trigger select-none"
 		aria-expanded={open}
 		on:click|stopPropagation={(event) => {
 			notifyChatLayout(event.currentTarget, 0, !open);

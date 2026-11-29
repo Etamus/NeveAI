@@ -11,7 +11,7 @@ from neveai.routers import image_quality_generation as quality_runtime
 
 class ImageRetirementTests(unittest.IsolatedAsyncioTestCase):
     def test_quality_rename_keeps_model_encoder_planner_and_workflow(self):
-        self.assertEqual(quality_runtime.NeveImage21Runtime.NAME, 'Neve Image 2.8')
+        self.assertEqual(quality_runtime.NeveImage21Runtime.NAME, 'Neve Image 2.6')
         self.assertEqual(quality_runtime.EDIT_MODEL_FILE, 'qwen-image-2.1-UC-int8_convrot.safetensors')
         self.assertEqual(quality_runtime.ENCODER_FILE, 'qwen3vl_8b_int8_convrot.safetensors')
         self.assertEqual(quality_runtime.PE_FILE, 'pe_i2i_heretic-Q6_K.gguf')

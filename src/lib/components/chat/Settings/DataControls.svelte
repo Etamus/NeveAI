@@ -123,7 +123,7 @@
 	};
 </script>
 
-<FilesModal bind:this={filesModal} bind:show={showFilesModal} />
+<FilesModal dimBackground={false} bind:this={filesModal} bind:show={showFilesModal} />
 
 <ConfirmDialog
 	title={$i18n.t('Delete All Chats')}

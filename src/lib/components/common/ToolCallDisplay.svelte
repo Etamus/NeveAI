@@ -105,10 +105,9 @@
 		</div>
 	{:else}
 		<!-- Tool call display -->
-		<!-- svelte-ignore a11y-no-static-element-interactions -->
-		<div
-			class="{buttonClassName} max-w-full py-1 pb-2 cursor-pointer select-none"
-			on:pointerup={(event) => {
+		<button type="button" aria-expanded={open}
+			class="{buttonClassName} block max-w-full py-1 pb-2 text-left cursor-pointer select-none"
+			on:click={(event) => {
 				notifyChatLayout(event.currentTarget, 300, !open);
 				open = !open;
 			}}
@@ -147,7 +146,7 @@
 					<ChevronDown strokeWidth="2.4" className="size-3.5 text-gray-400 dark:text-gray-500 transition-transform duration-200 {open ? 'rotate-180' : 'rotate-0'}" />
 				</div>
 			</div>
-		</div>
+		</button>
 
 		{#if open}
 			<div transition:slide={{ duration: 300, easing: quintOut, axis: 'y' }}>

@@ -142,10 +142,10 @@ try {
     assert.equal(body.features.video_generation,true);
     assert.equal(body.features.video_generation_model,expected);
     if(name==='mobile'){
-     assert.equal(body.features.video_generation_resolution,'480p');
+     assert.equal(body.features.video_generation_resolution,'352p');
      assert.equal(body.features.video_generation_duration,'5s');
      if(action==='submit'){
-      assert.equal(body.parent_message.video_generation_features.video_generation_resolution,'480p');
+      assert.equal(body.parent_message.video_generation_features.video_generation_resolution,'352p');
       assert.equal(body.parent_message.video_generation_features.video_generation_duration,'5s');
      }
     }
@@ -178,7 +178,7 @@ try {
    assert.equal(sent.parent_message.video_generation_features.video_generation_model,'vdn_h3');
    await seed('status');
    const regenerated = await assertRequest('regenerate','vdn_h3');
-   assert.equal(regenerated.features.video_generation_resolution,name==='mobile'?'480p':'672p');
+   assert.equal(regenerated.features.video_generation_resolution,name==='mobile'?'352p':'672p');
    assert.equal(regenerated.features.video_generation_duration,name==='mobile'?'5s':'8s');
    await seed('status');
    await page.waitForFunction(() => window.__editVideoRequest);

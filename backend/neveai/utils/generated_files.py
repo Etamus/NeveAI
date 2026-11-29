@@ -42,6 +42,8 @@ MIME_TYPES = {
     **TEXT_FORMATS,
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
     "pdf": "application/pdf",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "zip": "application/zip",
@@ -249,6 +251,20 @@ def configure_pdf_fonts(pdf, text):
 
 
 def _build_pdf(content: str) -> bytes:
+    from neveai.utils.report_pdf import build_report_pdf
+
+    try:
+        return build_report_pdf(content)
+    except GeneratedFileError:
+        raise
+    except Exception as error:
+        if any(line.strip() == "```neve-chart" for line in content.splitlines()):
+            raise GeneratedFileError("Não foi possível renderizar o gráfico do relatório.") from error
+        log.warning("Using compatibility PDF renderer (%s)", type(error).__name__)
+    return _build_compatibility_pdf(content)
+
+
+def _build_compatibility_pdf(content: str) -> bytes:
     from fpdf import FPDF
     from fpdf.enums import XPos, YPos
 
@@ -469,7 +485,11 @@ def build_generated_file(
 
     safe_name, file_format = _sanitize_filename(filename, requested_format)
 
-    if prefer_officecli and file_format in {"docx", "xlsx", "pptx"}:
+    if file_format in {"xlsm", "xlsb"}:
+        from neveai.utils.macro_workbooks import build_vba
+
+        data = build_vba(content, file_format)
+    elif prefer_officecli and file_format in {"docx", "xlsx", "pptx"}:
         try:
             from neveai.utils.officecli_files import build_officecli_file
 

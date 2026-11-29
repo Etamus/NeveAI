@@ -120,7 +120,7 @@
 										<div class="pt-1">
 											<textarea
 												bind:value={params.system}
-												class="w-full text-xs border border-gray-200/40 dark:border-gray-700/30 rounded-lg px-3 py-2 outline-hidden resize-none overflow-y-auto focus:border-gray-300 dark:focus:border-gray-600 transition min-h-[5rem] outline-none resize-vertical bg-transparent py-1.5"
+												class="placeholder:text-gray-400 dark:placeholder:text-gray-600 w-full text-xs border border-gray-200/40 dark:border-gray-700/35 focus:border-gray-500/65 dark:focus:border-gray-600/70 rounded-lg px-3 py-2 outline-hidden resize-none overflow-y-auto focus:ring-0 transition min-h-[5rem] outline-none resize-vertical bg-transparent py-1.5"
 												rows="4"
 												placeholder={$i18n.t('Enter system prompt')}
 											/>

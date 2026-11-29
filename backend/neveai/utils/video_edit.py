@@ -1,6 +1,6 @@
 """Local, non-destructive editing primitives. All edit times are in the source media."""
 import math
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -73,6 +73,7 @@ class CueAppearance(BaseModel):
 
 
 class Caption(BaseModel):
+    wordTiming: list[tuple[float, float, str]] | None = Field(default=None, max_length=180)
     speakerKey: str | None = Field(default=None,max_length=100)
     voiceSample: tuple[float,float] | None = None
     style: CueAppearance | None = None
@@ -251,6 +252,46 @@ def preview_waveform(path, duration, stopped=None):
     return peaks
 
 
+def _verify_splice_words(model, audio, words, spans, language):
+    """Recheck short words aligned against a VAD splice in uncompressed audio."""
+    def token(text):
+        return "".join(c for c in text.casefold() if c.isalnum())
+
+    def decode(begin, end):
+        begin = max(0, round(begin * 16000))
+        end = min(len(audio), round(end * 16000))
+        segments, _ = model.transcribe(audio[begin:end], language=language, beam_size=5,
+                                       word_timestamps=True, condition_on_previous_text=False, vad_filter=False)
+        return [(token(w.word), begin / 16000 + w.start, begin / 16000 + w.end)
+                for s in segments for w in s.words or () if token(w.word)]
+
+    starts = [w["start"] for w in words]
+    for left, right in zip(spans, spans[1:]):
+        before, after = left["end"] / 16000, right["start"] / 16000
+        if after - before < 1.2:
+            continue
+        i = bisect_right(starts, (before + after) / 2) - 1
+        if not 1 <= i < len(words) - 2:
+            continue
+        word, following = words[i:i+2]
+        if not (before - .4 <= word["start"] <= before + .12 and
+                before - .05 <= word["end"] <= before + .18 and
+                abs(following["start"] - after) <= .55):
+            continue
+        head = decode(after - .25, min(after + 6, right["end"] / 16000 + .25))
+        expected = [token(w["text"]) for w in words[i:i+3]]
+        if [w[0] for w in head[:3]] != expected or abs(head[1][1] - following["start"]) > .35:
+            continue
+        # Both sides must agree: don't steal a genuinely repeated word or interjection.
+        tail = decode(max(before - 6, left["start"] / 16000 - .25), before + .25)
+        if not tail or tail[-1][0] != token(words[i-1]["text"]) or tail[-1][0] == expected[0]:
+            continue
+        start = max(after - .08, head[0][1])
+        end = min(head[0][2], following["start"])
+        if start < end:
+            word.update(start=start, end=end)
+
+
 def _studio_words(model, audio, voiced, vad, duration):
     # Whisper's VAD concatenates speech. Decode across short pauses, but don't
     # let words from after a long silence attach to the preceding utterance.
@@ -260,16 +301,21 @@ def _studio_words(model, audio, voiced, vad, duration):
         if b["start"] - a["end"] >= 4*16000 and middle-cuts[-1] >= 12*16000:
             cuts.append(middle)
     cuts.append(len(audio))
+    span_starts = [span["start"] for span in voiced]
     for left, right in zip(cuts, cuts[1:]):
-        segments, _ = model.transcribe(audio[left:right], beam_size=5, vad_filter=True, vad_parameters=vad,
+        segments, info = model.transcribe(audio[left:right], beam_size=5, vad_filter=True, vad_parameters=vad,
                                        word_timestamps=True, condition_on_previous_text=False)
+        words = []
         for segment in segments:
             for word in segment.words or ():
                 text = word.word.strip()
                 start = max(0, left / 16000 + word.start)
                 end = min(duration, right / 16000, max(start+.001, left / 16000 + word.end))
                 if text and start < end:
-                    yield {"start":start,"end":end,"text":text,"_space":word.word[:1].isspace()}
+                    words.append({"start":start,"end":end,"text":text,"_space":word.word[:1].isspace()})
+        spans = voiced[bisect_left(span_starts, left):bisect_left(span_starts, right)]
+        _verify_splice_words(model, audio, words, spans, info.language)
+        yield from words
 
 
 def analyze_audio(path, duration, root, with_text, single_words=False, *, studio_captions=False):

@@ -6,7 +6,9 @@
 	import { settings } from '$lib/stores';
 	import { user as _user } from '$lib/stores';
 	import { copyToClipboard as _copyToClipboard } from '$lib/utils';
-	import { NEVEAI_API_BASE_URL } from '$lib/constants';
+	import AttachmentRemoveButton from '$lib/components/common/AttachmentRemoveButton.svelte';
+	import { attachmentScroller } from '$lib/utils/attachmentScroll';
+	import '../MessageInput/attachmentStrip.css';
 
 	import Name from './Name.svelte';
 	import ProfileImage from './ProfileImage.svelte';
@@ -83,7 +85,7 @@
 	const editMessageHandler = async () => {
 		edit = true;
 		editedContent = message?.content ?? '';
-		editedFiles = message.files;
+		editedFiles = (message.files ?? []).map(file => ({ ...file }));
 
 		await tick();
 
@@ -235,65 +237,34 @@
 			{#if edit === true}
 				<div class=" w-full bg-gray-50 dark:bg-gray-800 rounded-[1.25rem] px-5 py-3 mb-2">
 					{#if (editedFiles ?? []).length > 0}
-						<div class="flex items-center flex-wrap gap-2 -mx-2 mb-1">
-							{#each editedFiles as file, fileIdx}
-								{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
-									{@const fileUrl =
-										file.url?.startsWith('data') || file.url?.startsWith('http')
-											? file.url
-											: `${NEVEAI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
-									<div class=" relative group">
-										<div class="relative flex items-center">
-											<Image
-												src={fileUrl}
-												alt="input"
-												imageClassName=" size-14 rounded-xl object-cover"
-											/>
-										</div>
-										<div class=" absolute -top-1 -right-1">
-											<button
-												class=" bg-white text-black border border-white rounded-full {($settings?.highContrastMode ??
-												false)
-													? ''
-													: 'group-hover:visible invisible transition'}"
-												type="button"
-												on:click={() => {
-													editedFiles.splice(fileIdx, 1);
-
-													editedFiles = editedFiles;
-												}}
-											>
-												<svg
-													xmlns="http://www.w3.org/2000/svg"
-													viewBox="0 0 20 20"
-													fill="currentColor"
-													class="size-4"
-												>
-													<path
-														d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"
-													/>
-												</svg>
-											</button>
-										</div>
+						<div data-edit-attachments class="composer-attachment-strip attachment-strip flex min-w-0 max-w-full items-start gap-2 overflow-x-auto overflow-y-hidden mb-1" use:attachmentScroller>
+							{#each editedFiles as file, fileIdx (file)}
+								{#if isImageAttachment(file)}
+									<div class="relative group/attachment shrink-0">
+										<Image
+											src={getAttachmentUrl(file)}
+											alt={file?.name ?? ''}
+											attachmentLoading={true}
+											imageClassName="composer-image-thumbnail rounded-lg object-cover"
+										/>
+										<AttachmentRemoveButton label={$i18n.t('Remove file')} on:click={() => {
+											editedFiles = editedFiles.filter((_, index) => index !== fileIdx);
+										}} />
 									</div>
 								{:else}
 									<FileItem
 										item={file}
 										chatAttachment={true}
-										name={file.name}
-										type={file.type}
-										size={file?.size}
-										loading={file.status === 'uploading'}
+										composerTile={true}
 										dismissible={true}
+										modal={['file', 'collection'].includes(file.type)}
+										name={file.name ?? file.file?.filename ?? ''}
+										type={file.type}
+										url={file.url}
+										size={file.size ?? file.file?.meta?.size}
+										loading={file.status === 'uploading'}
 										edit={true}
-										on:dismiss={async () => {
-											editedFiles.splice(fileIdx, 1);
-
-											editedFiles = editedFiles;
-										}}
-										on:click={() => {
-											console.log(file);
-										}}
+										on:dismiss={() => { editedFiles = editedFiles.filter((_, index) => index !== fileIdx); }}
 									/>
 								{/if}
 							{/each}

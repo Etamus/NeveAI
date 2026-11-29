@@ -7,6 +7,10 @@ set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if defined PROCESSOR_ARCHITEW6432 set "PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 
 if /i "%~1"=="--check" (
+	if not exist "%LAUNCHER%" (
+		echo [ERRO] instalar.vbs nao encontrado em "%LAUNCHER%".
+		exit /b 1
+	)
 	if not exist "%SCRIPT%" (
 		echo [ERRO] instalar.ps1 nao encontrado em "%SCRIPT%".
 		exit /b 1

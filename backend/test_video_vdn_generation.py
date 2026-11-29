@@ -1,5 +1,6 @@
 """CPU-only regressions; execute production AST without importing the app/DB."""
 import ast
+from neveai.routers.video_generation import VIDEO_RESOLUTION_DIMENSIONS, VIDEO_DURATION_FRAMES, video_canvas_dimensions
 import asyncio
 from collections import deque
 import io
@@ -434,7 +435,8 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
             _collect_stable_diffusion_image_references=lambda *a, **kw: self.references,
             _validate_media_attachments=validate, has_permission=lambda *a: True,
             _acquire_media_generation_slot=AsyncMock(), _release_media_generation_slot=self.release,
-            video_canvas_dimensions=lambda resolution, aspect, size=None: size or (864, 480),
+            VIDEO_RESOLUTION_DIMENSIONS=VIDEO_RESOLUTION_DIMENSIONS, VIDEO_DURATION_FRAMES=VIDEO_DURATION_FRAMES,
+            video_canvas_dimensions=video_canvas_dimensions,
             model_manager=SimpleNamespace(standby=AsyncMock(return_value=None)),
             media_model_standby=media_model_standby,
             _prepare_init_image_sync=lambda *a: SimpleNamespace(width=640, height=480, path=self.prepared_path),
@@ -446,12 +448,22 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
             url_path_for=lambda *a, **kw: "/video-id/content"))
         self.user = SimpleNamespace(id="test-user")
 
-    async def invoke(self, model="vdn_h3", duration="5s"):
+    async def invoke(self, model="vdn_h3", duration="5s", resolution="480p"):
         self.metadata = {}
         return await self.handler(self.request, {"messages": []}, {
             "__metadata__": self.metadata, "__event_emitter__": AsyncMock(side_effect=self.events.append),
-            "__features__": {"video_generation_model": model, "video_generation_duration": duration},
+            "__features__": {"video_generation_model": model, "video_generation_duration": duration, "video_generation_resolution": resolution},
         }, self.user)
+
+    async def test_video_combinations(self):
+        await self.invoke(duration=None, resolution=None)
+        defaults = self.vdn.generate.await_args.kwargs
+        self.assertEqual((defaults["width"], defaults["height"], defaults["frames"]), (640, 352, 124))
+        for resolution, expected in (("352p", (640, 352)), ("480p", (864, 480)), ("576p", (1024, 576)), ("672p", (1184, 672))):
+            for duration, frames in (("5s", 124), ("8s", 196), ("10s", 243)):
+                await self.invoke(duration=duration, resolution=resolution)
+                args = self.vdn.generate.await_args.kwargs
+                self.assertEqual((args["width"], args["height"], args["frames"]), (*expected, frames))
 
     async def test_model_selection_fallback_and_original_frame_counts(self):
         for model in ("vdn_h3", "minimax_h3", None, "unknown", "VDN_H3"):
@@ -471,6 +483,7 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(kwargs["last_image"] is not None, count == 2)
                         self.assertEqual((kwargs["width"], kwargs["height"]), (640, 480) if count else (864, 480))
                         metadata = self.upload.call_args.kwargs["metadata"]
+                        self.assertRegex(self.upload.call_args.kwargs["file"].filename, r"^Neve Video - [0-9a-f]{8}\.mp4$")
                         self.assertEqual(metadata["video_model"], "vdn_h3")
                         self.assertEqual(metadata["source"], "minimax-h3-fl2va-w6a8")
                         # Generated-video library queries accept this source family.

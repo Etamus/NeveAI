@@ -246,7 +246,8 @@ def _get_requested_generated_file_format(prompt: str) -> str:
         ("sh", r"\b(?:shell\s+script|script\s+shell)\b"),
     )
     candidates = [(match.start(), (match.group("dotted") or match.group("plain")).lower())
-                  for match in GENERATED_FILE_FORMAT_PATTERN.finditer(prompt)]
+                  for match in GENERATED_FILE_FORMAT_PATTERN.finditer(prompt)
+                  if (match.group("dotted") or match.group("plain")).lower() not in {"xlsm", "xlsb"}]
     language_matches = []
     for index, (file_format, pattern) in enumerate(aliases):
         for match in re.finditer(pattern, prompt, re.IGNORECASE):
@@ -296,7 +297,7 @@ def _get_attached_generated_file_format(metadata: dict) -> str:
 
     if len(formats) == 1:
         source_format = next(iter(formats))
-        if source_format in MIME_TYPES:
+        if source_format in MIME_TYPES and source_format not in {"xlsm", "xlsb"}:
             return source_format
     return ""
 
@@ -304,9 +305,45 @@ def _get_attached_generated_file_format(metadata: dict) -> str:
 def _resolve_generated_file_format(
     filename: str, file_format: str, metadata: dict
 ) -> tuple[str, str]:
+    if (metadata or {}).get("vba_request"):
+        fmt = metadata["vba_request"]["format"]
+        if fmt in {"xlsm", "xlsb"}:
+            return f"{Path(filename).stem or 'Macros'}.{fmt}", fmt
+    from neveai.utils.document_edit_intent import derivative_requested, edits_attachment, output_destination
+    from neveai.utils.macro_workbooks import FORMATS, macro_plan
+
+    prompt = (metadata or {}).get("user_prompt") or ""
+    if "file_generation_inputs" in (metadata or {}):
+        metadata = dict(metadata, files=metadata["file_generation_inputs"])
+    attachments = [{"name": str(f.get("name") or f.get("filename") or (f.get("file") or {}).get("filename") or "")}
+                   for f in (metadata or {}).get("files") or [] if isinstance(f, dict)]
+    if any(Path(f["name"]).suffix.lower()[1:] in FORMATS for f in attachments):
+        # The public tool is also callable outside the planner: never let an
+        # unscoped workbook edit become a downloadable report at publication.
+        if macro_plan(prompt, attachments, len(attachments)):
+            from neveai.utils.generated_files import GeneratedFileError
+            raise GeneratedFileError("A edicao VBA exige um original e uma operacao autorizada.")
+    if attachments and (edits_attachment(prompt) or derivative_requested(prompt)):
+        target = output_destination(prompt)
+        if not target and edits_attachment(prompt):
+            target = _get_attached_generated_file_format(metadata)
+        if target:
+            return f"{Path(filename).stem or 'arquivo'}.{target}", target
     requested_format = _get_requested_generated_file_format(
         (metadata or {}).get("user_prompt", "")
     )
+    if requested_format == "xlsx" and re.match(r"\s*(?:resum\w*|analis\w*|convert\w*|export\w*)\b",
+            str((metadata or {}).get("user_prompt") or ""), re.I) and any(
+           Path(str(item.get("name") or (item.get("file") or {}).get("filename") or "")).suffix.lower()
+           in {".xlsm", ".xlsb"} for item in (metadata or {}).get("files") or [] if isinstance(item, dict)):
+        # "Resuma a planilha Excel em PDF": Excel describes the input here.
+        destinations = re.findall(r"\b(?:em|para|como)\s+(?:(?:um|uma|arquivo|documento|formato)\s+)*\.?([\w]+)\b",
+                                  str(metadata.get("user_prompt") or ""), re.I)
+        for token in reversed(destinations):
+            destination = FORMAT_ALIASES.get(token.lower(), token.lower())
+            if destination in MIME_TYPES and destination not in {"xlsm", "xlsb"}:
+                requested_format = destination
+                break
     explicit_format = str(file_format or "").strip().lower().lstrip(".")
     explicit_format = FORMAT_ALIASES.get(explicit_format, explicit_format)
     if explicit_format not in MIME_TYPES:
@@ -347,6 +384,9 @@ async def create_downloadable_file(
 
     For xlsx, content should be JSON such as
     {"sheets":[{"name":"Dados","rows":[["Nome","Valor"],["A",1]]}]}.
+    For XLSM/XLSB only explicit manual VBA requests are supported: a new
+    standard module as {"name":"Saudacao","source":"..."}. Never execute macros,
+    rewrite a workbook, or change cells through this path.
     For pptx, content should be JSON such as
     {"slides":[{"title":"Título","content":["Item 1","Item 2"]}]}.
     For zip, content should be JSON such as
@@ -389,18 +429,31 @@ async def create_downloadable_file(
 
     try:
         from neveai.routers.files import upload_file_handler
+        from neveai.utils.officeagent import tracked_request
 
-        filename, file_format = _resolve_generated_file_format(
-            filename, file_format, __metadata__ or {}
-        )
+        operands = tracked_request((__metadata__ or {}).get("user_prompt"))
+        if operands:
+            if not source_file_id or not source_sha256 or file_format != "docx":
+                raise GeneratedFileError("A revisao exige um original DOCX confirmado.")
+        else:
+            filename, file_format = _resolve_generated_file_format(
+                filename, file_format, __metadata__ or {}
+            )
+        from neveai.utils.generated_files import _sanitize_filename
+
+        _, resolved_macro = _sanitize_filename(filename, file_format)
+        if resolved_macro in {"xlsm", "xlsb"}:
+            from neveai.utils.macro_workbooks import authorize_write
+
+            authorize_write(__metadata__, resolved_macro, source_file_id, source_sha256,
+                            json.loads(edits) if edits else None)
         edit_report = None
+        report_markdown = None
         if source_file_id:
             from neveai.utils.document_edits import (
                 apply_document_edits,
                 inspect_document_path,
             )
-            from neveai.utils.generated_files import _sanitize_filename
-
             original = _attached_edit_source(source_file_id, __metadata__, __user__)
             original_format = Path(original.filename).suffix.lower().lstrip(".")
             safe_name, resolved_format = _sanitize_filename(filename, file_format)
@@ -409,15 +462,22 @@ async def create_downloadable_file(
                     "Edicao localizada deve manter o formato original."
                 )
             snapshot = await asyncio.to_thread(
-                inspect_document_path, original.path, original_format
+                inspect_document_path, original.path, original_format, (original.data or {}).get("neve_report_source")
             )
             if source_sha256 and source_sha256 != snapshot.digest:
                 raise GeneratedFileError(
                     "O original mudou desde a inspecao; inspecione novamente antes de editar."
                 )
             changes = json.loads(edits)
-            if changes == []:
+            if operands or isinstance(changes, dict) and "tracked_replacement" in changes:
+                from neveai.utils.officeagent import apply_tracked_replacement
+
+                if not operands or changes != {"tracked_replacement": operands}:
+                    raise GeneratedFileError("Revisao sem pedido literal ou sem versao confirmada do original.")
+                file_bytes, edit_report = await asyncio.to_thread(apply_tracked_replacement, snapshot, operands)
+            elif changes == []:
                 file_bytes = snapshot.data
+                report_markdown = snapshot.parts.get("report_markdown")
                 edit_report = {
                     "source_sha256": snapshot.digest,
                     "output_sha256": snapshot.digest,
@@ -425,6 +485,9 @@ async def create_downloadable_file(
                     "validation": "exact_copy",
                     "warnings": [],
                 }
+            elif snapshot.inventory.get("pdf_edit_strategy") == "report_source":
+                from neveai.utils.report_pdf import apply_report_edits
+                file_bytes, edit_report, report_markdown = await asyncio.to_thread(apply_report_edits, snapshot, changes)
             else:
                 file_bytes, edit_report = await asyncio.to_thread(
                     apply_document_edits, snapshot, changes
@@ -444,6 +507,8 @@ async def create_downloadable_file(
                 prefer_officecli=True,
             )
         resolved_output_format = Path(safe_name).suffix.lstrip(".").lower()
+        if resolved_output_format == "pdf" and edit_report is None:
+            report_markdown = content
         from neveai.utils.document_validation import validate_document_output
 
         validation = await asyncio.to_thread(
@@ -455,8 +520,10 @@ async def create_downloadable_file(
         validation["warnings"].extend(
             (__metadata__ or {}).get("file_generation_validation_warnings", [])
         )
-        if edit_report is not None:
-            generation_engine = "preserving_edit"
+        if resolved_output_format in {"xlsm", "xlsb"}:
+            generation_engine = "pyopenvba" if not edit_report or edit_report.get("changed_elements") else "exact_copy"
+        elif edit_report is not None:
+            generation_engine = "officeagent" if edit_report.get("validation") == "verified_word_revision" else "preserving_edit"
         elif resolved_output_format in {"docx", "xlsx", "pptx"}:
             generation_engine = (
                 "officecli"
@@ -486,6 +553,13 @@ async def create_downloadable_file(
             user=user,
         )
 
+        if report_markdown is not None:
+            from neveai.models.files import Files
+            from neveai.utils.report_pdf import report_record
+            saved = await asyncio.to_thread(Files.update_file_data_by_id, file_item.id,
+                                            {"neve_report_source": report_record(file_bytes, report_markdown)})
+            if saved is None:
+                log.warning("Editable report source unavailable for generated file %s", file_item.id)
         generated_file = {
             "id": file_item.id,
             "type": "file",
@@ -549,7 +623,10 @@ async def create_downloadable_file(
         return json.dumps({"error": str(e)}, ensure_ascii=False)
     except Exception as e:
         log.exception(f"create_downloadable_file error: {e}")
-        return json.dumps({"error": str(e)}, ensure_ascii=False)
+        from neveai.utils import sap_session_repair as sap
+        if ((__metadata__ or {}).get("vba_request") or {}).get("action") == sap.ACTION:
+            return json.dumps({"error": "Nao foi possivel verificar ou armazenar a copia VBA do reparo SAP."})
+        return json.dumps({"error": "Nao foi possivel verificar ou armazenar o arquivo. Confira os anexos e o formato solicitado."})
 
 
 def _attached_edit_source(file_id, metadata, user):
@@ -557,7 +634,7 @@ def _attached_edit_source(file_id, metadata, user):
 
     attached = {
         str(item.get("id") or (item.get("file") or {}).get("id") or "")
-        for item in (metadata or {}).get("files", [])
+        for item in ((metadata or {}).get("files") or [])
         if isinstance(item, dict)
     }
     if str(file_id) not in attached:
@@ -594,7 +671,7 @@ async def inspect_document_file(
 
         original = _attached_edit_source(source_file_id, __metadata__, __user__ or {})
         snapshot = await asyncio.to_thread(
-            inspect_document_path, original.path, Path(original.filename).suffix
+            inspect_document_path, original.path, Path(original.filename).suffix, (original.data or {}).get("neve_report_source")
         )
         offset, limit = max(0, int(offset)), max(1, min(100, int(limit)))
         selected, size = [], 0

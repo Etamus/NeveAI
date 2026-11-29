@@ -9,6 +9,12 @@ def _punctuation(text):
 def _compose_run(words):
     # Look ahead so a mechanical line-length split doesn't strand the last word.
     n = len(words)
+    if n and "_parent" in words[0]:
+        # The user already has a composed caption. Split it only at speaker changes.
+        timing = [(w["start"], w["end"], (" " if k and w.get("_space", True) else "") + w["text"])
+                  for k, w in enumerate(words)]
+        yield {**words[0], "text":"".join(w[2] for w in timing), "end":words[-1]["end"], "wordTiming":timing}
+        return
     costs, stops = [inf] * n + [0.0], [0] * n
     for i in range(n - 1, -1, -1):
         length = 0
@@ -41,7 +47,9 @@ def _compose_run(words):
         stop = stops[i]
         text = words[i]["text"] + "".join((" " if w.get("_space", True) else "") + w["text"]
                                            for w in words[i+1:stop])
-        yield {**words[i], "text": text, "end": words[stop-1]["end"]}
+        timing = [(w["start"], w["end"], (" " if k and w.get("_space", True) else "") + w["text"])
+                  for k, w in enumerate(words[i:stop])]
+        yield {**words[i], "text": text, "end": words[stop-1]["end"], "wordTiming": timing}
         i = stop
 
 
@@ -50,8 +58,9 @@ def compose_subtitles(words, end=None):
     for word in words:
         existing = "existingIndex" in word
         if run and (existing or word.get("speaker") != run[-1].get("speaker")
+                    or word.get("_parent") != run[-1].get("_parent")
                     or word.get("_limit") != run[-1].get("_limit")
-                    or word["start"] - run[-1]["end"] >= .85):
+                    or ("_parent" not in word and word["start"] - run[-1]["end"] >= .85)):
             result.extend(_compose_run(run))
             run = []
         if existing:

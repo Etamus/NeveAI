@@ -26,6 +26,8 @@
 	import OrbitingSpheres from './OrbitingSpheres.svelte';
 	import PDFViewer from './PDFViewer.svelte';
 	import SheetTabs from './SheetTabs.svelte';
+	import BinarySpreadsheetPreview from './BinarySpreadsheetPreview.svelte';
+	import { isBinarySpreadsheet } from '$lib/utils/binarySpreadsheet';
 	import GeneratedMusicPlayer from '$lib/components/chat/Messages/GeneratedMusicPlayer.svelte';
 	import GeneratedVideoPlayer from '$lib/components/chat/Messages/GeneratedVideoPlayer.svelte';
 
@@ -118,6 +120,7 @@
 		''
 	).toLowerCase();
 	$: mediaFileName = (item?.name ?? item?.filename ?? item?.file?.filename ?? '').toLowerCase();
+	$: binarySheet = item?.type === 'file' && isBinarySpreadsheet(mediaFileName, mediaContentType);
 
 	$: isVideo =
 		mediaContentType.startsWith('video/') ||
@@ -303,7 +306,7 @@
 			await loadTextFileContent();
 
 			// Load Excel content if it's an Excel file
-			if (isExcel) {
+			if (isExcel && !binarySheet) {
 				await loadExcelContent();
 			}
 			if (isDocx) {
@@ -415,7 +418,7 @@ $: if (show) {
 		<div class="flex-1 min-h-0 flex flex-col overflow-hidden px-3 pb-3 pt-2">
 			{#if !loading || isMesh || isPDF || isPptx || isImage}
 				<div
-					class="file-preview-surface flex-1 {isPDF || isVideo || isImage || isExcel || isPptx
+					class="file-preview-surface flex-1 {isPDF || isVideo || isImage || binarySheet || isExcel || isPptx
 						? 'overflow-hidden'
 						: 'overflow-auto'}"
 				>
@@ -464,7 +467,9 @@ $: if (show) {
 									className="w-full h-full border-0"
 								/>
 							</div>
-						{:else if isExcel}
+							{:else if binarySheet}
+								{#key item.id}<BinarySpreadsheetPreview id={item.id} />{/key}
+							{:else if isExcel}
 							{#if excelError}
 								<div class="text-red-500 text-sm p-4">
 									{excelError}

@@ -88,7 +88,8 @@
 
 	import XMark from '../icons/XMark.svelte';
 	import GlobeAlt from '../icons/GlobeAlt.svelte';
-	import Atom02 from '../icons/Atom02.svelte';
+	import EditFile from '$lib/components/icons/EditFile.svelte';
+	import ResearchIcon from '../icons/ResearchIcon.svelte';
 	import Photo from '../icons/Photo.svelte';
 	import ImageIcon from '../icons/Image.svelte';
 	import CheckCircle from '../icons/CheckCircle.svelte';
@@ -148,7 +149,8 @@
 	$: restoreActive = activeImageMode === 'restore';
 	$: imagePromptHidden = model3dEnabled || restoreActive || activeImageMode === 'outpaint';
 	$: imageSubmissionError = imageModeSubmissionError({...stableDiffusionModeOptions, mode:activeImageMode}, files);
-	$: canSubmitMessage = !(videoGenerationEnabled && videoEditorMode === 'edit') && (model3dEnabled ? files.length === 1 && hasImageAttachment : (prompt.trim().length > 0 || files.some((file) => file?.pastedText === true) ||
+	$: attachmentsPending = uploadPending || pendingImageAttachments > 0 || files.some(file => file?.status === 'uploading');
+	$: canSubmitMessage = !attachmentsPending && !(videoGenerationEnabled && videoEditorMode === 'edit') && (model3dEnabled ? files.length === 1 && hasImageAttachment : (prompt.trim().length > 0 || files.some((file) => file?.pastedText === true) ||
 		((restoreActive || imageModeIsSwap(activeImageMode) || activeImageMode === 'outpaint') && !imageModeFileError(activeImageMode, files) && imageModeFiles(files).length > 0)) &&
 		(activeImageMode !== 'inpaint' || !!stableDiffusionModeOptions.mask) && !imageSubmissionError);
 	$: hasImageAttachment = files.some(
@@ -180,7 +182,7 @@
 		const mode = activeImageMode;
 		const error = imageSubmissionError;
 		if (error) { toast.error($i18n.t(error)); return; }
-		if (uploadPending || pendingImageAttachments || files.some(file => file.status === 'uploading')) return;
+		if (attachmentsPending) return;
 		if (model3dEnabled && !canSubmitMessage) return;
 		const submission = imageModeSubmission(mode, model3dEnabled ? '' : prompt, text => $i18n.t(text));
 		dispatch('submit', submission.imageModeDisplay ? submission : submission.prompt);
@@ -310,19 +312,18 @@
 	export let videoGenerationEnabled = false;
 	export let model3dEnabled = false;
 	export let model3dQuality: Model3dQuality = 'standard';
-	import { normalizeVideoGenerationModel, type VideoGenerationModel } from '$lib/utils/videoGeneration';
+	import { normalizeVideoGenerationModel, normalizeVideoResolution, normalizeVideoDuration, type VideoGenerationModel, type VideoResolution, type VideoDuration } from '$lib/utils/videoGeneration';
 	export let videoGenerationModel: VideoGenerationModel = 'vdn_h3';
 	$: if (videoGenerationModel !== normalizeVideoGenerationModel(videoGenerationModel)) {
 		videoGenerationModel = normalizeVideoGenerationModel(videoGenerationModel);
 	}
-	export let videoGenerationResolution: '480p' | '672p' = '480p';
-	export let videoGenerationDuration: '5s' | '8s' = '5s';
+	export let videoGenerationResolution: VideoResolution = '352p';
+	export let videoGenerationDuration: VideoDuration = '5s';
 	export let videoGenerationAspectRatio: '16:9' | '9:16' = '16:9';
 	const videoAspectRatioOptions = [
 		{ id: '16:9', shape: 'h-3 w-5' },
 		{ id: '9:16', shape: 'h-5 w-[11px]' }
 	] as const;
-	const videoResolutionOptions = ['480p', '672p'] as const;
 	$: mediaAttachmentPolicy = getMediaAttachmentPolicy(
 		stableDiffusionEnabled,
 		stableDiffusionQuality,
@@ -352,13 +353,8 @@
 
 	const restoreVideoPreferences = () => {
 		videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel'));
-		const savedResolution = localStorage.getItem('neveai.videoResolution');
-		videoGenerationResolution = videoResolutionOptions.includes(
-			savedResolution as typeof videoGenerationResolution
-		)
-			? (savedResolution as typeof videoGenerationResolution)
-			: '480p';
-		videoGenerationDuration = localStorage.getItem('neveai.videoDuration') === '8s' ? '8s' : '5s';
+		videoGenerationResolution = normalizeVideoResolution(localStorage.getItem('neveai.videoResolution'));
+		videoGenerationDuration = normalizeVideoDuration(localStorage.getItem('neveai.videoDuration'));
 		videoGenerationAspectRatio =
 			localStorage.getItem('neveai.videoAspectRatio') === '9:16' ? '9:16' : '16:9';
 	};
@@ -469,6 +465,7 @@
 		!webSearchEnabled &&
 		!deepSearchEnabled &&
 		!learningEnabled &&
+		!fileGenerationEnabled &&
 		!stableDiffusionEnabled &&
 		!musicGenerationEnabled &&
 		!videoGenerationEnabled &&
@@ -1112,7 +1109,7 @@
 	let showWebSearchButton = false;
 	$: showWebSearchButton = $_user.role === 'admin' || $_user?.permissions?.features?.web_search;
 
-	const showLearningButton = true;
+	$: showLearningButton = $_user.role === 'admin' || ($_user?.permissions?.features?.guided_learning ?? true);
 
 	let showFileGenerationButton = true;
 
@@ -1134,6 +1131,8 @@
 	let showThinkingButton = false;
 	let thinkingModeModelKey = '';
 	$: showThinkingButton = selectedModels.length > 0;
+	$: showReasoningControl = showThinkingButton && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled;
+	$: if (!showReasoningControl) showThinkingDropdown = false;
 	$: thinkingModeModelKey = showThinkingButton ? selectedModels.join('\u0000') : '';
 	$: if (showThinkingButton && thinkingModeModelKey !== appliedThinkingModeKey) {
 		applyReasoningLevel(getReasoningLevel());
@@ -1191,6 +1190,20 @@
 			console.error('Error capturing screen:', error);
 		}
 	};
+
+	let processingDocuments = 0;
+	const documentQueue: Array<() => void> = [];
+	async function processDocument<T>(process: () => Promise<T>): Promise<T> {
+		if (processingDocuments >= 2) await new Promise<void>(resolve => documentQueue.push(resolve));
+		else processingDocuments++;
+		try {
+			return await process();
+		} finally {
+			const next = documentQueue.shift();
+			if (next) next();
+			else processingDocuments--;
+		}
+	}
 
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
 		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
@@ -1268,7 +1281,8 @@
 				}
 
 				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+				const send = () => uploadFile(localStorage.token, file, metadata, process);
+				const uploadedFile = process ? await processDocument(send) : await send();
 
 				if (uploadedFile) {
 					console.log('File upload completed:', {
@@ -1278,8 +1292,7 @@
 					});
 
 					if (uploadedFile.error) {
-						console.warn('File upload warning:', uploadedFile.error);
-						toast.warning(uploadedFile.error);
+						throw new Error(file.name + ': ' + uploadedFile.error);
 					}
 
 					fileItem.status = 'uploaded';
@@ -1301,7 +1314,7 @@
 		} else {
 			// If temporary chat is enabled, we just add the file to the list without uploading it.
 
-			const content = await extractContentFromFile(file).catch((error) => {
+			const content = await processDocument(() => extractContentFromFile(file)).catch((error) => {
 				toast.error(
 					$i18n.t('Failed to extract content from the file: {{error}}', { error: error })
 				);
@@ -1872,7 +1885,7 @@
 	let videoEditorMode = 'generate';
 	$: videoEditActive = videoGenerationEnabled && videoEditorMode === 'edit';
 	$: composerPromptHidden = imagePromptHidden || videoEditActive;
-	const videoModes = [{ id: 'generate', label: 'Neve Video 1.5' }, { id: 'edit', label: 'Neve Studio' }];
+	const videoModes = [{ id: 'generate', label: 'Neve Video' }, { id: 'edit', label: 'Neve Studio' }];
 	async function openVideoModeMenu() {
 		closeComposerDropdowns();
 		showVideoModeDropdown = true;
@@ -1891,7 +1904,7 @@
 	let showVideoEditor = false;
 	let studioSession = 0;
 	let VideoEditor: typeof import('./MessageInput/NeveEdit.svelte').default | undefined;
-	let videoEditor: { importFiles: (files: File[], appendToTimeline?: boolean) => Promise<EditAsset[]>; removeStagedAsset: (id: string) => void };
+	let videoEditor: { importFiles: (files: File[], appendToTimeline?: boolean, replaceStagedId?: string) => Promise<EditAsset[]>; removeStagedAsset: (id: string) => void };
 	let videoEditAttachment: EditAsset | undefined;
 	let importingVideoEditAttachment = false;
 	async function loadVideoEditor() {
@@ -1922,7 +1935,7 @@
 		importingVideoEditAttachment = true;
 		try {
 			await loadVideoEditor();
-			const [asset] = await videoEditor.importFiles([file], true);
+			const [asset] = await videoEditor.importFiles([file], true, videoEditAttachment?.id);
 			if (asset && destination === $chatId) videoEditAttachment = asset;
 		} catch (error) {
 			toast.error($i18n.t(error instanceof Error ? error.message : 'Could not open this video.'));
@@ -2326,7 +2339,7 @@
 							class:composer-dictating={!!dictation}
 							class:composer-dictating-expanded={!!dictation && !dictation.compact}
 							tabindex={imagePromptHidden ? -1 : undefined}
-							use:animateComposerHeight={{ key: `${isCompact}:${isInputMultiline}:${composerContentRevision}:${stableDiffusionQuality}:${webSearchEnabled}:${deepSearchEnabled}:${learningEnabled}:${stableDiffusionEnabled}:${musicGenerationEnabled}:${videoGenerationEnabled}:${selectedToolIds.length}`, context: `${$chatId}:${selectedModels.join(',')}`, conversation: $chatId }}
+							use:animateComposerHeight={{ key: `${isCompact}:${isInputMultiline}:${composerContentRevision}:${stableDiffusionQuality}:${webSearchEnabled}:${deepSearchEnabled}:${learningEnabled}:${fileGenerationEnabled}:${stableDiffusionEnabled}:${musicGenerationEnabled}:${videoGenerationEnabled}:${selectedToolIds.length}`, context: `${$chatId}:${selectedModels.join(',')}`, conversation: $chatId }}
 							class="min-h-0 flex-none flex {isCompact
 								? 'flex-row items-center rounded-full'
 								: 'flex-col rounded-3xl'} relative z-40 w-full shadow-lg border {chatDragged
@@ -2688,7 +2701,7 @@
 
 							{#if isCompact}
 								<div class="composer-compact-controls self-center flex items-center gap-1.5 shrink-0 pr-1">
-									{#if showThinkingButton && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+									{#if showReasoningControl}
 										<ReasoningDropdown {effortBased} ongoing={!!history?.currentId} level={reasoningLevel} bind:show={showThinkingDropdown} onLevelChange={changeReasoningLevel} position={viewportDropdown} />
 									{/if}
 
@@ -2815,6 +2828,15 @@
 												</Tooltip>
 											{/if}
 
+											{#if fileGenerationEnabled}
+												<button type="button" data-file-generation-chip aria-label={$i18n.t('Files')} aria-pressed="true"
+													class="group flex max-w-full items-center gap-1.5 overflow-hidden rounded-full bg-gray-100 px-2.5 py-[7px] text-[0.8125rem] text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+													on:click|preventDefault={() => onNativeIntegrationChange(null)}>
+													<EditFile className="size-4 shrink-0 group-hover:hidden" />
+													<XMark className="hidden size-4 shrink-0 group-hover:block" />
+													<span class="chip-label font-medium {activeChipTextClass}">{$i18n.t('Files')}</span>
+												</button>
+											{/if}
 											{#if webSearchEnabled}
 												<button
 													on:click|preventDefault={() => (webSearchEnabled = !webSearchEnabled)}
@@ -2823,7 +2845,7 @@
 												>
 													<div class="relative size-4 shrink-0 flex items-center justify-center">
 														<span class="group-hover:hidden flex items-center justify-center">
-															<GlobeAlt className="size-4" strokeWidth="1.75" />
+															<GlobeAlt className="size-4" strokeWidth="1.5" />
 														</span>
 														<span class="hidden group-hover:flex items-center justify-center">
 															<XMark className="size-4" strokeWidth="1.75" />
@@ -2844,7 +2866,7 @@
 												>
 													<div class="relative size-4 shrink-0 flex items-center justify-center">
 														<span class="group-hover:hidden flex items-center justify-center">
-															<Atom02 className="size-4" />
+															<ResearchIcon />
 														</span>
 														<span class="hidden group-hover:flex items-center justify-center">
 															<XMark className="size-4" strokeWidth="1.75" />
@@ -2895,7 +2917,7 @@
 												>
 													<div class="relative size-4 shrink-0 flex items-center justify-center">
 														<span class="group-hover:hidden flex items-center justify-center">
-															<ImageIcon className="size-4" strokeWidth="1.75" />
+															<ImageIcon className="size-4" strokeWidth="1.5" />
 														</span>
 														<span class="hidden group-hover:flex items-center justify-center">
 															<XMark className="size-4" strokeWidth="1.75" />
@@ -2907,7 +2929,7 @@
 													>
 												</button>
 												<div class="image-quality-control shrink-0">
-													<GenerationQualitySelector id="image-quality-dropdown-container" label="Image model" options={[{ id: 'qwen_image_2s', label: 'Neve Image 2' }, { id: 'qwen_image_2_1_official', label: 'Neve Image 2.8' }]} value={stableDiffusionQuality} bind:open={showImageQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => selectImageModel(id as typeof stableDiffusionQuality)} />
+													<GenerationQualitySelector id="image-quality-dropdown-container" label="Image model" options={[{ id: 'qwen_image_2s', label: 'Neve Image 2' }, { id: 'qwen_image_2_1_official', label: 'Neve Image 2.6' }]} value={stableDiffusionQuality} bind:open={showImageQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => selectImageModel(id as typeof stableDiffusionQuality)} />
 												</div>
 										{#if stableDiffusionQuality === 'qwen_image_2s' && !$mobile}
 											<ImageModeSelector bind:options={stableDiffusionModeOptions} bind:show={showImageModeDropdown} {files} locked={responseInProgress} disabled={sendDisabled || uploadPending || pendingImageAttachments > 0} ongoing={!!history?.currentId} position={viewportDropdown} scroller={styleOptionsHorizontalScroller} onOpen={closeComposerDropdowns} />
@@ -2987,7 +3009,7 @@
 												>
 													<div class="relative size-4 shrink-0 flex items-center justify-center">
 														<span class="group-hover:hidden flex items-center justify-center">
-															<MusicNote className="size-4" strokeWidth="1.75" />
+															<MusicNote className="size-4" strokeWidth="1.5" />
 														</span>
 														<span class="hidden group-hover:flex items-center justify-center">
 															<XMark className="size-4" strokeWidth="1.75" />
@@ -3002,11 +3024,11 @@
 
 											{#if model3dEnabled}
 												<button type="button" data-model3d-integration class="group flex items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-[7px] text-[0.8125rem] text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700" on:click|preventDefault={() => onNativeIntegrationChange(null)}>
-													<Cube className="size-4 group-hover:hidden" />
+													<Cube className="size-4 group-hover:hidden" strokeWidth="1.5" />
 													<XMark className="hidden size-4 group-hover:block" />
 													<span class="chip-label whitespace-nowrap">{$i18n.t('Create 3D model')}</span>
 												</button>
-												<GenerationQualitySelector id="mesh-quality-dropdown-container" label="Generation quality" options={model3dProfiles} value={model3dQuality} bind:open={showMeshQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => model3dQuality = normalizeModel3dQuality(id)} />
+												<GenerationQualitySelector slider id="mesh-quality-dropdown-container" label="Generation quality" options={model3dProfiles} value={model3dQuality} bind:open={showMeshQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => model3dQuality = normalizeModel3dQuality(id)} />
 											{/if}
 											{#if videoGenerationEnabled}
 												<button
@@ -3020,7 +3042,7 @@
 												>
 													<div class="relative size-4 shrink-0 flex items-center justify-center">
 														<span class="group-hover:hidden flex items-center justify-center">
-															<Video className="size-4" strokeWidth="1.75" />
+															<Video className="size-4" strokeWidth="1.5" showPlay={false} />
 														</span>
 														<span class="hidden group-hover:flex items-center justify-center">
 															<XMark className="size-4" strokeWidth="1.75" />
@@ -3044,7 +3066,7 @@
 												on:click|preventDefault={() => showVideoModeDropdown ? (showVideoModeDropdown = false) : openVideoModeMenu()}
 												on:keydown={(event) => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); void openVideoModeMenu(); } }}
 											>
-												<span>{videoEditorMode === 'edit' ? 'Neve Studio' : 'Neve Video 1.5'}</span>
+												<span>{videoEditorMode === 'edit' ? 'Neve Studio' : 'Neve Video'}</span>
 												<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
 													class="size-3.5 shrink-0 transition-transform duration-150 {showVideoModeDropdown ? '' : 'rotate-180'}">
 													<path fill-rule="evenodd" clip-rule="evenodd" d="M14.78 12.78a.75.75 0 0 1-1.06 0L10 9.06l-3.72 3.72a.75.75 0 0 1-1.06-1.06l4.25-4.25a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06Z" />
@@ -3154,7 +3176,7 @@
 										{#if (selectedToolIds ?? []).length > 0 || ($terminalServers ?? []).some((s) => s.url)}
 											<TerminalMenu bind:show={showTools} />
 										{/if}
-										{#if showThinkingButton && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+										{#if showReasoningControl}
 											<ReasoningDropdown {effortBased} ongoing={!!history?.currentId} level={reasoningLevel} bind:show={showThinkingDropdown} onLevelChange={changeReasoningLevel} position={viewportDropdown} />
 										{/if}
 										{@render usageIndicator()}
@@ -3200,11 +3222,11 @@
 													<button
 														id="send-message-button"
 														class="grid size-8 shrink-0 place-items-center p-0 {!sendDisabled &&
-														(canSubmitMessage || uploadPending)
+														canSubmitMessage
 															? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
 															: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full self-center"
 														type="submit"
-														disabled={sendDisabled || !canSubmitMessage || uploadPending}
+													disabled={sendDisabled || !canSubmitMessage}
 													>
 														{#if uploadPending}
 															<OrbitingSpheres className="size-5" />

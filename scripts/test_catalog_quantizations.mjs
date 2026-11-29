@@ -16,7 +16,11 @@ try{
  await p.route('**/llamacpp/models',r=>r.fulfill({json:{models:Object.values(weights).flat().filter(w=>w.installed).map(w=>({id:'local/'+w.local_filename.slice(0,-5),filename:w.local_filename,file_size:w.size,is_loaded:false}))}}));
  await p.route('**/llamacpp/catalog',r=>r.fulfill({json:{models:[{id:'neve-sense',repo:neve,name:'Neve Sense',installed:false}]}}));
  await p.route('**/llamacpp/huggingface/search?**',r=>r.fulfill({json:{models:[{id:hf,downloads:100,likes:1}],next_cursor:null}}));
- await p.route('**/llamacpp/huggingface/files?**',r=>r.fulfill({json:{models:weights[new URL(r.request().url()).searchParams.get('repo')],encoders:[]}}));
+ let gate;
+ await p.route('**/llamacpp/huggingface/files?**',async r=>{
+  await gate;
+  return r.fulfill({json:{models:weights[new URL(r.request().url()).searchParams.get('repo')],encoders:[]}});
+ });
  await p.route('**/llamacpp/models/delete',r=>{const body=r.request().postDataJSON();deleted.push(body);Object.values(weights).flat().find(w=>w.local_filename===body.filename).installed=false;return r.fulfill({json:{removed_models:[body.filename],removed_mmproj:[]}})});
  const openHub=async()=>{await p.getByRole('button',{name:/^Modelos$/}).first().click();await p.getByRole('button',{name:/^Baixar modelos$/i}).click();};
  await p.goto('http://127.0.0.1:'+server.address().port);await openHub();
@@ -25,7 +29,16 @@ try{
  const card=i?p.locator('[data-hf-repo]').first():p.locator('[data-catalog-model]').first();
  if(!i)assert.match(await card.innerText(),/Instalado/);
  assert.equal(await card.getByRole('button').count(),1);
- await card.getByRole('button').click();
+ let release;
+ gate=new Promise(resolve=>{release=resolve});
+ try {
+  await card.getByRole('button').click();
+  const list=p.locator('#hf-catalog-items'),spinner=list.locator('.orbiting-spheres');
+  await spinner.waitFor();
+  const box=await spinner.boundingBox();
+  const center=await list.evaluate(el=>{const rect=el.getBoundingClientRect();return [rect.left+el.clientLeft+el.clientWidth/2,rect.top+el.clientTop+el.clientHeight/2]});
+  assert.ok(Math.abs(box.x+box.width/2-center[0])<=1 && Math.abs(box.y+box.height/2-center[1])<=1,repo+' spinner is not centered');
+ } finally {release();gate=undefined}
  const trash=p.locator('[data-delete-hf="Q4.gguf"]');await trash.waitFor();assert.equal(await p.locator('[data-hf-file] [data-download-status]').count(),0);
  await trash.click();await p.getByRole('button',{name:'Cancelar',exact:true}).last().click();await trash.waitFor();assert.equal(deleted.length,i);
  await trash.click();await p.getByRole('button',{name:'Excluir',exact:true}).last().click();

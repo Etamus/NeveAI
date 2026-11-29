@@ -13,6 +13,8 @@ const largeOnly=process.env.NEVE_TEST_STUDIO_LARGE==='1';
 const formatsOnly=process.env.NEVE_TEST_STUDIO_EXPORTS==='1';
 const closeOnly=process.env.NEVE_TEST_STUDIO_CLOSE==='1';
 const toolsOnly = process.env.NEVE_TEST_MAKER_TOOLS === '1';
+const fieldsOnly = process.env.NEVE_TEST_STUDIO_FIELDS === '1';
+const extensionOnly = fieldsOnly || process.env.NEVE_TEST_STUDIO_EXTENSION === '1';
 let browser, host;
 const fixture = resolve(process.env.NEVE_TEST_VIDEO ?? 'videoteste/teste.mp4');
 const output = resolve('logs/neve-edit-ui');
@@ -43,7 +45,7 @@ try {
 		executablePath: process.env.NEVE_TEST_BROWSER,
 		args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream']
 	});
-	for (const width of (native || mobileOnly || toolsOnly || speakersOnly || closeOnly || formatsOnly || largeOnly ? [] : [1440, 320])) {
+	for (const width of (native || mobileOnly || toolsOnly || speakersOnly || closeOnly || formatsOnly || largeOnly || extensionOnly ? [] : [1440, 320])) {
 		const page = await browser.newPage({ viewport: { width, height: 844 }, permissions: ['microphone'] });
 		let sendError;
 		await page.routeWebSocket('**/api/v1/audio/voice', socket => {
@@ -102,7 +104,7 @@ try {
 		}
 		const picker = page.getByRole('button', { name: /^(Modo de vídeo|Video mode)$/i });
 		await picker.waitFor();
-		assert.match(await picker.innerText(), /Neve Video 1.5/);
+		assert.match(await picker.innerText(), /Neve Video/);
 		if (width < 768) {
 			const aspect = page.locator('#video-aspect-ratio-dropdown-container button').first();
 			assert(await aspect.evaluate(el => {
@@ -118,7 +120,7 @@ try {
 		await menu.waitFor();
 		assert.equal(await picker.getAttribute('aria-expanded'), 'true');
 		assert.equal(await chevron.evaluate(el => el.classList.contains('rotate-180')), false);
-		assert.equal(await menu.getByRole('menuitemradio', { name: 'Neve Video 1.5' }).getAttribute('aria-checked'), 'true');
+		assert.equal(await menu.getByRole('menuitemradio', { name: 'Neve Video' }).getAttribute('aria-checked'), 'true');
 		if (!native) {
 			await page.waitForFunction(() => document.querySelector('[data-composer-dropdown-anchor="video-mode-dropdown-container"]')?.getAnimations().length === 0);
 			await page.screenshot({ path: `${output}/selector-${width}-${theme}.png` });
@@ -128,7 +130,7 @@ try {
 		assert.equal(await picker.getAttribute('aria-expanded'), 'false');
 		assert(await chevron.evaluate(el => el.classList.contains('rotate-180')));
 		await picker.press('ArrowDown');
-		await menu.getByRole('menuitemradio', { name: 'Neve Video 1.5' }).press('ArrowDown');
+		await menu.getByRole('menuitemradio', { name: 'Neve Video' }).press('ArrowDown');
 		await page.keyboard.press('Enter');
 		assert.match(await picker.innerText(), /Neve Studio/);assert.equal(await menu.count(),0);
 		const slots = page.locator('[data-video-edit-slots]');
@@ -137,6 +139,10 @@ try {
 		assert.equal(await page.getByRole('button', { name: /^(Ditar|Dictate)$/i }).count(), 0);
 		assert.equal(await page.getByRole('button', { name: /^(Modo de voz|Voice mode)$/i }).count(), 0);
 		const editor=page.getByRole('region',{name:'Neve Studio',exact:true});
+		const category = name => editor.locator('.tool-categories').getByRole('button', { name, exact: true }).click();
+		const ai = /^(AI|IA)$/;
+		const speech = /^(Speech|Falas)$/;
+		const voice = /^(Voice|Voz)$/;
 		await slots.locator('[data-video-mode-edit]').click();
 		await editor.getByRole('region',{name:/^(Media bin|Biblioteca de mídia)$/i}).waitFor();
 		await page.keyboard.press('Escape');await editor.waitFor({state:'hidden'});
@@ -171,6 +177,108 @@ try {
 		assert((await uploaded).ok());await page.waitForFunction(()=>window.__studioTestImport?.fileId);
 		const {fileId,width:sourceWidth,height:sourceHeight}=await page.evaluate(()=>window.__studioTestImport);archivedTests.add(fileId);
 		await slots.getByText(/\.mp4$/i).waitFor();
+		if(extensionOnly){
+			await slots.locator('[data-video-mode-edit]').click();
+			const clips=editor.locator('[data-video-edit-clip]');
+			await clips.first().waitFor();
+			await category(ai);
+			const tool=editor.getByRole('button',{name:/^(Extend scenes|Estender cenas)$/});
+			await tool.click();
+			const prompt=page.getByRole('textbox',{name:/next five seconds|próximos 5 segundos/i});
+			assert.equal(await prompt.locator('xpath=ancestor::form').getByRole('checkbox').count(),0);
+			await page.waitForFunction(()=>document.activeElement?.id==='studio-extension-prompt');
+			await prompt.fill('First\nSecond\nThird\nFourth');
+			assert(await prompt.evaluate(el=>el.scrollHeight<=el.clientHeight+1),'Four lines should fit without clipping');
+			await prompt.fill('Um\nDois\nTrês\nQuatro\nCinco\nSeis');
+			await prompt.press('Control+Home');
+			const line=await prompt.evaluate(el=>parseFloat(getComputedStyle(el).lineHeight));
+			assert(Math.abs(await prompt.evaluate(el=>el.clientHeight)-4*line)<=1,'The scrollport must expose exactly four lines');
+			if (fieldsOnly) await prompt.locator('xpath=ancestor::form').screenshot({path:output+'/extension-four-lines.png'});
+			await prompt.hover();
+			for(const [delta,row] of [[120,1],[120,2],[120,2],[-120,1],[-120,0]]){
+				await page.mouse.wheel(0,delta);
+				await page.waitForFunction(({y})=>Math.abs(document.querySelector('#studio-extension-prompt').scrollTop-y)<=1,{y:line*row},{timeout:2000});
+			}
+			await prompt.press('Control+End');
+			assert(await prompt.evaluate(el=>Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop)<=1));
+			await prompt.fill('Um trecho que continua na próxima linha. '.repeat(12));
+			await prompt.press('Control+Home'); await page.mouse.wheel(0,120);
+			await page.waitForFunction(y=>Math.abs(document.querySelector('#studio-extension-prompt').scrollTop-y)<=1,line);
+			const border=await prompt.evaluate(el=>getComputedStyle(el.parentElement).borderColor);
+			await prompt.blur();
+			assert.notEqual(await prompt.evaluate(el=>getComputedStyle(el.parentElement).borderColor),border);
+			await prompt.fill('The camera moves forward slowly, maintaining the scene.');
+			assert.equal(await prompt.evaluate(el=>getComputedStyle(el.parentElement).borderColor),border);
+			if(fieldsOnly){
+				await page.keyboard.press('Escape');
+				await editor.getByRole('button',{name:/^(Erase objects|Apagar objetos)$/i}).click();
+				const picker=editor.locator('.pick-overlay');
+				const check=async(disabled)=>{
+					for(const i of [1,2,3]) assert.equal(await picker.locator('.pick-tool').nth(i).isDisabled(),disabled);
+				};
+				for(const ok of [false,true]){
+					let intercept;
+					const routed=new Promise(resolve=>intercept=resolve);
+					await page.route('**/selection',route=>intercept(route),{times:1});
+					await picker.locator('button.cursor-crosshair').click();
+					const route=await routed;
+					await check(true);
+					assert.equal(route.request().postDataJSON().points.length,1);
+					await route.fulfill({status:ok?200:422,json:ok?{mask:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="1" height="1" fill="white"/></svg>')}:{detail:'No mask'}});
+					if(ok) await picker.locator('[data-maker-mask]').waitFor();
+					else await picker.getByRole('status').filter({hasText:/Could not|Não foi/i}).waitFor();
+					await check(!ok);
+				}
+				await picker.locator('.pick-tool').last().click();await check(true);
+				await editor.locator('.edit-monitor').getByRole('button',{name:/^(Cancel|Cancelar)$/}).click();
+				await editor.getByRole('button',{name:/^(Adicionar legenda|Add caption)$/i}).click();
+				const cue=editor.getByRole('textbox',{name:/^(Legenda|Caption)$/i});
+				await cue.waitFor();
+				const height=(await cue.boundingBox()).height;
+				await cue.blur();
+				const idleBorder=await cue.evaluate(el=>getComputedStyle(el).borderColor);
+				for(const sample of ['', 'Legenda', 'W'.repeat(180), 'i'.repeat(180), 'e\u0301'.repeat(180), 'Linha\n'.repeat(30)]){
+					await cue.fill(sample);
+					assert.equal((await cue.boundingBox()).height,height);
+					assert.equal(await cue.inputValue(),sample);
+				}
+				assert.notEqual(await cue.evaluate(el=>getComputedStyle(el).borderColor),idleBorder);
+				const reference='Because it makes us appreciate the other times.'.repeat(4).slice(0,180);
+				await cue.fill(reference);
+				const spare=await cue.evaluate(el=>{
+					const clone=el.cloneNode(false);clone.value=el.value;
+					clone.style.cssText='height:0;max-height:none;overflow:hidden;visibility:hidden;';
+					el.parentElement.append(clone);
+					const lines=(el.clientHeight-clone.scrollHeight)/parseFloat(getComputedStyle(el).lineHeight);
+					clone.remove();return lines;
+				});
+				assert(Math.abs(spare)<.1,'Unexpected spare caption lines: '+spare);
+				await editor.locator('.edit-cue').screenshot({path:output+'/caption-capacity.png'});
+				await cue.press('Control+a'); await page.keyboard.insertText('Legenda');
+				await cue.press('Control+z'); assert.equal(await cue.inputValue(),reference);
+				await cue.press('Control+Shift+z'); assert.equal(await cue.inputValue(),'Legenda');
+				await cue.press('Home'); await page.keyboard.insertText('M'.repeat(182));
+				assert.equal(await cue.inputValue(),'M'.repeat(173)+'Legenda');
+				await cue.press('Control+z');assert.equal(await cue.inputValue(),'Legenda');
+				console.log('PASS: initial dialog focus, editable field and fixed caption height:',height);
+				await page.keyboard.press('Tab'); await page.keyboard.press('Escape');
+				await page.getByRole('button',{name:/^(Descartar|Discard)$/i}).click();
+				await editor.waitFor({state:'hidden'});
+				break;
+			}
+			const generated=page.waitForResponse(r=>r.url().endsWith('/extend'),{timeout:600000});
+			await page.getByRole('button',{name:/^(Gerar|Generate)$/}).click();
+			await editor.getByText(/Extending scene|Estendendo cena/i).waitFor();
+			const result=await generated;
+			assert(result.ok());
+			assert.equal(result.request().postDataJSON().anchor,0);
+			await clips.nth(1).waitFor();
+			await editor.getByRole('button',{name:/^(Undo|Desfazer)$/}).click();
+			await clips.nth(1).waitFor({state:'detached'});
+			await page.keyboard.press('Escape'); await editor.waitFor({state:'hidden'});
+			console.log('PASS: real scene extension from Studio, inserted and undone');
+			break;
+		}
 		if(largeOnly){
 			const urls=[];
 			page.on('request',r=>{if(r.url().includes('/segments/'))urls.push(r.url())});
@@ -195,17 +303,16 @@ try {
 					}).observe(node,{childList:true,subtree:true});
 				});
 				const grid=editor.locator('.studio-tool-grid');
-				for(const [label,message,optional] of [
-					['Interpolar para 60 FPS','Selecione um trecho de até 5 minutos.',true],
-					['Isolar voz','Selecione um trecho de até 1 hora.',true],
-					['Apagar objeto','Selecione um trecho de até 30 minutos.',true]
+				for(const [section,label] of [
+					[ai,'Interpolar quadros'], [voice,'Isolar voz'], [ai,'Apagar objetos']
 				]){
+					await category(section);
 					const tool=grid.getByRole('button',{name:label,exact:true});
-					if(optional && !await tool.count())continue;
-					await tool.click({timeout:4000});
-					await page.getByText(message,{exact:true}).last().waitFor({timeout:4000});
+					if(!await tool.count())continue; // Optional installed tool.
+					assert(await tool.isDisabled(), label + ' accepted the long clip');
 					assert(await video.evaluate(v=>!v.paused));
 				}
+				await category(speech);
 				assert.equal(requests,0);
 				assert.equal(await page.evaluate(()=>window.__studioBlockedOverlay),false);
 				await page.unroute(toolRoutes);
@@ -240,7 +347,7 @@ try {
 			assert(Math.abs(Number(await ruler.getAttribute('aria-valuenow'))-endTime)<.02);
 			await editor.locator('.edit-video-track [data-trim-edge=start]').first().click();
 			assert.equal(Number(await ruler.getAttribute('aria-valuenow')),0);
-			await picture.click();
+			await sound.click();
 			await page.route('**/video-edit/assist',route=>route.fulfill({json:{cues:[{text:'Short',start:.32,end:.4}]}}));
 			await editor.getByRole('button',{name:'Transcrever falas',exact:true}).click();
 			const cue=editor.locator('[data-caption-index="0"]');
@@ -287,7 +394,7 @@ try {
 			assert(await grid.evaluate(el=>parseFloat(getComputedStyle(el).paddingInlineEnd)>=5));
 			if (width===1440) {
 				await page.setViewportSize({width:1280,height:720});
-				assert.equal((await visible()).length,6,'Expected three complete tool rows at 1280x720');
+				assert.equal((await visible()).length,4,'Expected four Speech cards at 1280x720');
 				await page.setViewportSize({width,height});
 			}
 			if(first.length<await grid.locator('.edit-tool-card').count()){
@@ -299,10 +406,12 @@ try {
 				assert.deepEqual(await visible(),first);
 			}
 			await editor.locator('.edit-audio-track [data-key]').first().click();
+			await category(ai);
 			const color=grid.getByRole('button',{name:/^(Equilibrar cores|Balance color)$/i});
 			assert(await color.isDisabled());assert(Number(await color.evaluate(el=>getComputedStyle(el).opacity))<.6);
 			await editor.locator('.edit-video-track [data-key]').first().click();
 			assert(await color.isEnabled());
+			await category(speech);
 		}
 		if(formatsOnly){
 			const button=editor.getByRole('button',{name:/^(Exportar|Export)$/i});
@@ -360,6 +469,7 @@ try {
 				const counted=r=>{if(r.method()==='DELETE' && r.url().includes('/operations/')) deletes++};
 				page.on('request',counted);
 				await page.route('**/video-edit/assist',async r=>{await gate;await r.fulfill({json:{grade:{contrast:1,brightness:.02,saturation:1}}});});
+				await category(ai);
 				await editor.getByRole('button',{name:/^(Equilibrar cores|Balance color)$/i}).click();
 				const discard=page.getByRole('button',{name:/^(Descartar|Discard)$/i,exact:true});
 				for(const outside of [false,true]){
@@ -372,6 +482,8 @@ try {
 				release();await editor.locator('.edit-monitor-loading').waitFor({state:'hidden'});
 				await editor.getByRole('button',{name:/^(Desfazer|Undo)$/i}).click();
 				const start=page.waitForRequest(r=>r.url().endsWith('/process'));
+				await editor.locator('.edit-audio-track [data-key]').first().click();
+				await category(voice);
 				await editor.getByRole('button',{name:/^(Isolar voz|Isolate voice)$/i}).click();
 				const id=(await start).postDataJSON().requestId;
 				const stopped=page.waitForResponse(r=>r.request().method()==='DELETE' && r.url().endsWith('/operations/'+id));
@@ -389,6 +501,7 @@ try {
 		}
 		if(speakersOnly){
 			let originalSrt;
+			await editor.locator('.edit-audio-track [data-key]').first().click();
 			assert.equal(await editor.getByRole('button',{name:/^(Número de falantes|Number of speakers)$/}).count(),0);
 			if(width>=768){
 				const cc=editor.locator('.edit-caption-label');
@@ -419,10 +532,28 @@ try {
 				await editor.getByRole('button',{name:/^(Tools|Ferramentas)$/i}).click();
 				console.log('PASS final subtitle aligned at both zoom levels; CC controls centered');
 			}
+			const openSpeakers=editor.getByRole('button',{name:/^(Identificar falantes|Identify speakers)$/i});
+			const dialog=page.getByRole('dialog').filter({has:page.getByRole('heading',{name:/^(Identificar falantes|Identify speakers)$/i})});
+			const picker=dialog.getByRole('button',{name:/^(Número de falantes|Number of speakers)$/});
+			let sent=0;
+			page.on('request',r=>{if(r.url().endsWith('/assist'))sent++});
+			await openSpeakers.click();
+			await picker.click();
+			for(const label of ['Auto','1','2','3','4','5']) await dialog.getByRole('menuitemradio',{name:label,exact:true}).waitFor();
+			await dialog.getByRole('menuitemradio',{name:'5',exact:true}).click();
+			await dialog.getByRole('button',{name:/^(Cancelar|Cancel)$/}).click();
+			await dialog.waitFor({state:'hidden'});
+			assert.equal(sent,0);
+			await openSpeakers.click();
+			assert.match(await picker.innerText(),/Auto/);
+			if(width>=768){
+				await picker.click();
+				await dialog.getByRole('menuitemradio',{name:'2',exact:true}).click();
+			}
 			const response=page.waitForResponse(r=>r.url().endsWith('/assist'),{timeout:120000});
-			await editor.getByRole('button',{name:/^(Identificar falantes|Identify speakers)$/i}).click();
+			await dialog.getByRole('button',{name:/^(Identificar|Identify)$/}).click();
 			const answer=await response; assert.equal(answer.status(),200,await answer.text());
-			assert.equal(answer.request().postDataJSON().speakerCount,undefined);
+			assert.equal(answer.request().postDataJSON().speakerCount,width>=768?2:undefined);
 			const cues=(await answer.json()).cues;
 			assert.deepEqual(cues.map(c=>c.speaker).filter((v,i,a)=>!i||v!==a[i-1]),[1,2,1,2]);
 			const names=editor.getByRole('textbox',{name:/^(Falante|Speaker) [12]$/});
@@ -577,7 +708,7 @@ try {
 			const originalRect=await editor.locator('.edit-preview-viewport').boundingBox();
 			const tools = editor.getByRole('button', {name: /^(Tools|Ferramentas)$/i});
 			for (const [menu,label] of [
-				[/^(Erase object|Apagar objeto)$/i,/^(Select what to erase|Clique no que deseja apagar)$/i],
+				[/^(Erase objects|Apagar objetos)$/i,/^(Select what to erase|Clique no que deseja apagar)$/i],
 
 
 			]) {
@@ -585,17 +716,17 @@ try {
 				await video.evaluate(async el=>{if(el.readyState<2||el.seeking) await new Promise(resolve=>el.addEventListener('seeked',resolve,{once:true}));});
 				const before=await page.screenshot({clip:sample});
 				await tools.click();
+				await category(ai);
 				const cards=editor.locator('.studio-tool-grid button');
 				await cards.first().waitFor();
 				const panel=editor.locator('.studio-tool-grid');
 				if(width===1440) {
 					await page.setViewportSize({width:1280,height:720});
-					await page.waitForFunction(()=>{const p=document.querySelector('.tool-properties'),c=p?.querySelectorAll('.edit-tool-card')[5];return c && c.getBoundingClientRect().bottom<=p.getBoundingClientRect().bottom;});
-					await editor.screenshot({path:output+'/six-tools-1280.png'});
+					assert(await cards.last().evaluate(el=>el.getBoundingClientRect().bottom<=el.closest('.edit-properties').getBoundingClientRect().bottom+1),'AI category must fit at 1280x720');
+					await editor.screenshot({path:output+'/ai-tools-1280.png'});
 					await page.setViewportSize({width,height});
 				}
-				assert(await cards.nth(5).evaluate(el=>el.getBoundingClientRect().bottom<=el.closest('.edit-properties').getBoundingClientRect().bottom),'Six tools must fit');
-				const step=await cards.nth(2).evaluate(el=>el.getBoundingClientRect().top-el.parentElement.firstElementChild.getBoundingClientRect().top);
+				const step=await panel.evaluate(el=>(el.children[2]?.offsetTop ?? el.firstElementChild.offsetTop)-el.firstElementChild.offsetTop);
 				await panel.dispatchEvent('wheel',{deltaY:120});
 				assert(await panel.evaluate((el,step)=>Math.abs(el.scrollTop-Math.min(el.scrollHeight-el.clientHeight,step))<=1,step));
 				await panel.dispatchEvent('wheel',{deltaY:-120});
@@ -648,7 +779,7 @@ try {
 				await target.locator('../..').getByRole('button',{name:/^(Undo|Desfazer)$/i}).click();
 				await target.locator('[data-maker-mask]').waitFor();
 				assert.equal(await target.locator('circle').count(),0);
-				if(menu.test('Erase object')) await editor.screenshot({path:`${output}/automatic-mask-${width}.png`});
+				await editor.screenshot({path:`${output}/automatic-mask-${width}.png`});
 				if (process.env.NEVE_TEST_FULL_CLIP === '1' && width === 1440) {
 						const [resp] = await Promise.all([
 							page.waitForResponse(r => r.url().endsWith('/process') && r.request().method()==='POST', {timeout:180000}),
@@ -844,6 +975,7 @@ try {
 			await track.getByRole('button').first().click();
 			await editor.getByRole('button',{name:/^(Tools|Ferramentas)$/i}).click();
 			const response = page.waitForResponse(r => r.url().endsWith('/assist'));
+			await category(ai);
 			await page.getByRole('button',{name:/^(Equilibrar cores|Balance color)$/i}).click();
 			assert.equal((await response).status(),200);
 			assert.equal(await editor.getByRole('button',{name:/^(Legendas|Captions)$/i}).count(),0);
@@ -898,20 +1030,13 @@ try {
 			for(const glyph of ['i','W','e\u0301','👩‍💻']){
 				await caption.fill(glyph.repeat(181));
 				assert.equal(await caption.inputValue(),glyph.repeat(180));
-				assert(await caption.evaluate(el=>{
-					const probe=el.cloneNode(false);
-					probe.value=el.value;
-					probe.style.cssText='height:0;min-height:0;max-height:none;overflow:hidden;visibility:hidden;';
-					el.parentElement.append(probe);
-					const needed=probe.scrollHeight;probe.remove();
-					return el.clientHeight<=needed+1;
-				}),'Empty lines reserved after reaching the limit with '+glyph);
+				assert.equal((await caption.boundingBox()).height,capacityHeight,'Full cue changed editor height: '+glyph);
 				const geometry=await caption.evaluate(el=>[el,el.closest('.caption-details')].map(n=>({
 					height:n.clientHeight,scroll:n.scrollHeight,width:n.clientWidth,bottom:n.getBoundingClientRect().bottom
 				})));
 				const [field,panel]=geometry;
 				assert(panel.scroll<=panel.height+1,'Single caption must not scroll its timestamp out of the panel');
-				assert(field.scroll<=field.height+1 || Math.abs(field.bottom-panel.bottom)<1,'Unused space or unexpected scrollbar for '+glyph+' '+JSON.stringify(geometry));
+				assert(field.bottom<=panel.bottom+1,'Caption extends outside the panel: '+glyph);
 			}
 			await caption.fill('Linha 1\nLinha 2');assert.equal(await caption.inputValue(),'Linha 1\nLinha 2');
 			const twoLines=(await caption.boundingBox()).height;
@@ -1135,8 +1260,8 @@ try {
 			} finally { if(archived) await page.request.delete(base+'/api/v1/files/'+archived); }
 		}
 		await picker.click();
-		await page.getByRole('menuitemradio', { name: 'Neve Video 1.5' }).click();
-		assert.match(await picker.innerText(), /Neve Video 1.5/);
+		await page.getByRole('menuitemradio', { name: 'Neve Video' }).click();
+		assert.match(await picker.innerText(), /Neve Video/);
 		if (width >= 768) {
 			await page.locator('#video-resolution-dropdown-container button').click();
 			const settings = page.locator('#video-settings-panel');

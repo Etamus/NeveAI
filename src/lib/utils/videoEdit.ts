@@ -122,16 +122,16 @@ export function motionLook(clip: EditClip | undefined, time: number) {
 }
 export const videoEditMediaUrl = (id: string) => `/api/v1/video-edit/media/${id}`;
 
-type LabeledCue=Pick<EditCaption,'start'|'end'|'text'> & {speaker?:number;existingIndex?:number};
+type LabeledCue=Pick<EditCaption,'start'|'end'|'text'> & {speaker?:number;existingIndex?:number;aligned?:boolean;wordTiming?:[number,number,string][]};
 export function applySpeakerCues(previous:EditCaption[], cues:LabeledCue[], samples:Record<number,[number,number]>, asset:string, run:string, defaultName:(id:number)=>string){
 	const captions=[...previous], votes=new Map<number,Map<string,number>>();
 	const names=new Map<string,string>();
-	for(const {existingIndex,speaker} of cues){
+	for(const {existingIndex,speaker,start,end} of cues){
 		const old=existingIndex===undefined?undefined:previous[existingIndex];
 		if (!speaker || !old?.speakerKey) continue;
 		names.set(old.speakerKey,old.speakerName??'');
 		const pool=votes.get(speaker)??new Map<string,number>();
-		pool.set(old.speakerKey,(pool.get(old.speakerKey)??0)+old.end-old.start);
+		pool.set(old.speakerKey,(pool.get(old.speakerKey)??0)+end-start);
 		votes.set(speaker,pool);
 	}
 	const known=new Map<number,string>(), used=new Set<string>();
@@ -140,16 +140,21 @@ export function applySpeakerCues(previous:EditCaption[], cues:LabeledCue[], samp
 		if(known.has(id)||used.has(key))continue;
 		known.set(id,key);used.add(key);
 	}
-	for(const {existingIndex,speaker,...cue} of cues){
+	const replacements=new Map<number,EditCaption[]>();
+	for(const {existingIndex,speaker,aligned,...cue} of cues){
 		const key=speaker?known.get(speaker):undefined, name=key?names.get(key):undefined;
 		const label=speaker?{speakerKey:key??run+':'+speaker,speakerName:name===undefined||/^(Speaker|Falante) \d+$/.test(name)?defaultName(speaker):name,voiceSample:samples[speaker]}:{};
 		if(existingIndex===undefined)captions.push({...cue,asset,speechOnly:true,...label});
 		else if(captions[existingIndex]){
 			const {speakerKey,speakerName,voiceSample,...original}=previous[existingIndex];
-			captions[existingIndex]={...original,...label};
+			if(aligned){
+				const parts=replacements.get(existingIndex)??[];
+				parts.push({...original,...cue,...label});
+				replacements.set(existingIndex,parts);
+			} else captions[existingIndex]={...original,...label};
 		}
 	}
-	return captions;
+	return captions.flatMap((caption,i)=>replacements.get(i)??[caption]);
 }
 
 export function waveformPath(samples: number[], start: number, end: number, duration: number) {
@@ -181,6 +186,34 @@ export const editOffsets = (clips: EditClip[]) => {
 	});
 };
 export const editDuration = (clips: EditClip[]) => editOffsets(clips).reduce((end, at, index) => Math.max(end, at + clipLength(clips[index])), 0);
+
+export function extensionAnchor(clip: EditClip, offset: number, cursor: number) {
+	const local = cursor - offset;
+	return local < .08 ? clip.start : clipLength(clip) - local < .08 ? clip.end : clip.start + local;
+}
+
+export function extendTimeline(clips: EditClip[], index: number, sourceTime: number, asset: string, duration: number) {
+	const offsets = editOffsets(clips), selected = clips[index];
+	const cut = offsets[index] + (sourceTime - selected.start);
+	const extra: EditClip = {asset, start:0, end:duration, zoom:1, gain:1, lane:selected.lane, noAudio:selected.noAudio};
+	const layered = isLayered(clips);
+	const result: EditClip[] = [];
+	for (const [i,clip] of clips.entries()) {
+		const at = offsets[i], delta = cut-at, remaining = clipLength(clip)-delta;
+		const positioned = (part: EditClip, pos: number) => layered ? {...part,at:pos} : part;
+		// Ripple crossing layers too, so audio and source-relative captions stay synchronized.
+		if (delta >= .08 - 1e-9 && remaining >= .08 - 1e-9) {
+			result.push(positioned({...clip,end:clip.start+delta},at));
+			if (i===index) result.push(positioned(extra,cut));
+			result.push(positioned({...clip,start:clip.start+delta},cut+duration));
+		} else {
+			if (i===index && sourceTime===selected.start) result.push(positioned(extra,cut));
+			result.push(positioned(clip, delta < .08 - 1e-9 ? at+duration : at));
+			if (i===index && sourceTime!==selected.start) result.push(positioned(extra,cut));
+		}
+	}
+	return {clips:result,cut};
+}
 
 export function captionRuns(clips: EditClip[], offsets: number[], speechOnly = false) {
 	const parts = clips.flatMap((clip, index) => (!speechOnly && clip.audioOnly) ? [] :

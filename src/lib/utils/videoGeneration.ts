@@ -1,8 +1,16 @@
 export const videoGenerationModels = [
-	{ id: 'vdn_h3', label: 'Neve Video 1.5' }
+	{ id: 'vdn_h3', label: 'Neve Video' }
 ] as const;
 
 export type VideoGenerationModel = (typeof videoGenerationModels)[number]['id'];
+export const videoResolutions = ['352p', '480p', '576p', '672p'] as const;
+export const videoDurations = ['5s', '8s', '10s'] as const;
+export type VideoResolution = typeof videoResolutions[number];
+export type VideoDuration = typeof videoDurations[number];
+export const normalizeVideoResolution = (value: unknown): VideoResolution =>
+	videoResolutions.find(option => option === value) ?? '352p';
+export const normalizeVideoDuration = (value: unknown): VideoDuration =>
+	videoDurations.find(option => option === value) ?? '5s';
 
 export const normalizeVideoGenerationModel = (_value: unknown): VideoGenerationModel =>
 	'vdn_h3';
@@ -14,14 +22,15 @@ export function pendingVideoGenerationStatus(message: any, parent?: any): {
 } | null {
 	const features = message?.video_generation_features;
 	if (message?.done || message?.error || !features?.video_generation) return null;
-	const resolution = features.video_generation_resolution === '672p' ? '672p' : '480p';
-	let [width, height] = resolution === '672p' ? [1184, 672] : [864, 480];
+	const resolution = normalizeVideoResolution(features.video_generation_resolution);
+	const shortEdge = parseInt(resolution, 10);
+	let height = shortEdge, width = Math.round(shortEdge * 16 / 9 / 32) * 32;
 	if (features.video_generation_aspect_ratio === '9:16') [width, height] = [height, width];
 	const image = parent?.files?.find((file: any) => file.type === 'image' || file.content_type?.startsWith('image/'));
 	const sourceWidth = Number(image?.image_width), sourceHeight = Number(image?.image_height);
 	const referenceDimensions = sourceWidth > 0 && sourceHeight > 0 && Number.isFinite(sourceWidth + sourceHeight);
 	if (referenceDimensions) {
-		const scale = (resolution === '672p' ? 672 : 480) / Math.min(sourceWidth, sourceHeight);
+		const scale = shortEdge / Math.min(sourceWidth, sourceHeight);
 		let w = sourceWidth * scale, h = sourceHeight * scale;
 		const maximum = 768 * 1344;
 		if (w * h > maximum) { const ratio = Math.sqrt(maximum / (w * h)); w *= ratio; h *= ratio; }
@@ -39,7 +48,7 @@ export function snapshotVideoRequestFeatures(features: Record<string, any>, mobi
 	if (snapshot.video_generation) {
 		snapshot.video_generation_model = normalizeVideoGenerationModel(snapshot.video_generation_model);
 		if (mobile) {
-			snapshot.video_generation_resolution = '480p';
+			snapshot.video_generation_resolution = '352p';
 			snapshot.video_generation_duration = '5s';
 		}
 	}

@@ -126,8 +126,14 @@ def _resolve_reasoning_settings(
 ) -> tuple[bool, Optional[int], Optional[str]]:
     """Return no_think, token budget and effort for a semantic UI state."""
     quick = mode == "quick"
+    budget = None
+    if not quick:
+        if unlimited:  # Historical request flag for Extra High.
+            budget = 32768
+        elif extended is not None:
+            budget = 4096 if extended else 1024
     if control == "inkling_effort":
-        return quick, None, ("none" if quick else "max" if unlimited else "high" if extended else "medium")
+        return quick, budget, ("none" if quick else "max" if unlimited else "high" if extended else "medium")
 
     if control == "effort":
         effort = "low" if quick else "high" if extended else "medium"
@@ -135,7 +141,6 @@ def _resolve_reasoning_settings(
 
     if quick:
         return True, None, None
-    budget = None if unlimited or extended is None else (4096 if extended else 512)
     return False, budget, None
 
 # ---------------------------------------------------------------------------
@@ -1928,7 +1933,6 @@ async def generate_chat_completion(
             reasoning_extended is False
             or str(reasoning_extended).lower() == "false"
         )
-        thinking_budget_tokens = 4096 if reasoning_extended_enabled else 512
     no_think = False
     reasoning_effort = None
 

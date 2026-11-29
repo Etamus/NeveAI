@@ -263,9 +263,89 @@ class ClipTool(BaseModel):
     end: float = Field(gt=0, allow_inf_nan=False)
 
 
+def can_extend_scene(request, user):
+    from neveai.utils.access_control import has_permission
+    config = getattr(request.app.state, "config", None)
+    return config and config.ENABLE_VIDEO_GENERATION and has_permission(user.id, "features.video_generation", config.USER_PERMISSIONS)
+
+
 @router.get("/clip-tools")
-def clip_tools(user=Depends(get_verified_user)):
-    return available(TOOL_ROOT)
+def clip_tools(request: Request, user=Depends(get_verified_user)):
+    return [*available(TOOL_ROOT), *(["extend"] if can_extend_scene(request, user) else [])]
+
+
+class SceneExtension(BaseModel):
+    requestId: UUID
+    prompt: str = Field(min_length=1, max_length=1600)
+    anchor: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+
+
+@router.post("/media/{media_id}/extend")
+async def extend_scene(media_id: UUID, params: SceneExtension, request: Request, user=Depends(get_verified_user)):
+    if not can_extend_scene(request, user):
+        raise HTTPException(403, "Video generation is not available.")
+    async def work():
+        directory = workspace(user)
+        source = resource(directory, media_id.hex)
+        if not params.prompt.strip() or params.end > source["duration"] + .01 or params.anchor > params.end:
+            raise HTTPException(422, "Invalid scene extension.")
+        from neveai.routers.video_generation import video_canvas_dimensions, DEFAULT_FRAMES
+        from neveai.routers.video_quality_generation import video15_runtime as runtime
+        from neveai.routers.llamacpp import model_manager
+        from neveai.utils.media_standby import media_model_standby
+
+        width, height = video_canvas_dimensions("480p", "16:9", (source["width"], source["height"]))
+        fps = source["fps"] or 24
+        frame_number = min(math.floor(params.anchor * fps + 1e-7), math.ceil(min(params.end, source["duration"]) * fps - 1e-7) - 1)
+        async def progress(*args):
+            pass
+
+        async def render():
+            frame = await asyncio.to_thread(selection_frame, source["path"], source["videoIndex"],
+                                            max(0, frame_number) / fps, fps, width, height)
+            if not frame:
+                raise HTTPException(422, "Could not decode the selected frame.")
+            async with runtime.session_lock:
+                await runtime.prepare(progress)
+                async with media_model_standby(model_manager, runtime.stop):
+                    return await runtime.generate(params.prompt.strip(), progress, image=("scene.png", frame, "image/png"),
+                                                  width=width, height=height, frames=DEFAULT_FRAMES)
+
+        async with clip_device("extend"):
+            task = asyncio.create_task(render())
+            try:
+                while not task.done():
+                    if await edit_cancelled(request):
+                        raise HTTPException(499, "Cancelled.")
+                    await asyncio.wait({task}, timeout=.4)
+                video = (await task)["video"]
+            finally:
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+        asset_id = uuid4().hex
+        with TemporaryDirectory(dir=directory, prefix="extend-") as tmp:
+            tmp = Path(tmp)
+            output, poster = tmp / "output.mp4", tmp / "poster.jpg"
+            await asyncio.to_thread(output.write_bytes, video)
+            info = await asyncio.to_thread(probe, output, poster)
+            if await edit_cancelled(request):
+                raise HTTPException(499, "Cancelled.")
+            info.update(id=asset_id, name=f"{Path(source['name']).stem[:120]} - Neve Video.mp4")
+            try:
+                output.replace(directory / f"{asset_id}.source")
+                poster.replace(directory / f"{asset_id}.jpg")
+                (directory / f"{asset_id}.json").write_text(json.dumps(info), encoding="utf-8")
+            except OSError:
+                for suffix in ("source", "jpg", "json"):
+                    (directory / f"{asset_id}.{suffix}").unlink(missing_ok=True)
+                raise
+            return info
+
+    return await tracked_edit(params.requestId, request, user, work, derived=True)
 
 
 class FrameSelection(BaseModel):
@@ -569,9 +649,24 @@ async def speaker_sample(media_id: UUID, start: float, end: float, user=Depends(
 
 
 @router.get("/media/{media_id}/thumbnail")
-def poster(media_id: UUID, user=Depends(get_verified_user)):
+async def poster(media_id: UUID, at: float | None = None, user=Depends(get_verified_user)):
     directory = workspace(user)
-    resource(directory, media_id.hex)
+    info = resource(directory, media_id.hex)
+    if at is not None:
+        if not math.isfinite(at) or at < 0 or at > info["duration"] + .05:
+            raise HTTPException(422, "Invalid thumbnail time.")
+        fps = max(1, info.get("fps") or 30)
+        time = min(at, max(0, info["duration"] - 1 / fps))
+        async with segment_slots:
+            with TemporaryDirectory(dir=directory) as temp:
+                out = Path(temp) / "frame.jpg"
+                await run_process([ffmpeg_binary(), "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                                   "-format_whitelist", FORMATS, "-threads", "2", "-ss", str(time), "-i", str(info["path"]),
+                                   "-map", f"0:{info['videoIndex']}", "-frames:v", "1", "-an", "-vf",
+                                   "scale=320:180:force_original_aspect_ratio=decrease", "-threads", "1", str(out)], directory)
+                if out.is_file():
+                    return Response(out.read_bytes(), media_type="image/jpeg",
+                                    headers={"Cache-Control": "private, max-age=86400"})
     path = directory / f"{media_id.hex}.jpg"
     if not path.is_file():
         raise HTTPException(404, "Media not found.")
@@ -678,7 +773,8 @@ async def analyze_clip(params,request,user):
                     str((Path(CACHE_DIR) / "video_edit_speakers").resolve())]
             if params.operation in ("captions","speakers","words"):
                 from neveai.utils.video_edit_assist import transcription_gaps
-                existing = [{"existingIndex":i,"text":c.text,"start":max(clip.start,c.start),"end":min(clip.end,c.end)}
+                existing = [{"existingIndex":i,"text":c.text,"start":max(clip.start,c.start),"end":min(clip.end,c.end),
+                             **({"wordTiming":c.wordTiming} if params.operation=="speakers" and c.wordTiming and c.start>=clip.start and c.end<=clip.end else {})}
                             for i,c in enumerate(params.captions) if c.asset==clip.asset and c.start<clip.end and c.end>clip.start]
                 covered = [(s.start,s.end) for s in params.transcriptCoverage if s.asset==clip.asset]
                 gaps = transcription_gaps(clip.start,clip.end,covered+[(c["start"],c["end"]) for c in existing])
@@ -707,7 +803,8 @@ async def analyze_clip(params,request,user):
                     kept = union([(0, at), (at+length, total)] + [(at+x, at+y) for x,y in data["speech"]])
                     edit, _ = ripple_ranges(params, kept, True)
                     return {"clips": edit.clips}
-                if sum("existingIndex" not in cue for cue in data["cues"]) + len(params.captions) > MAX_CAPTIONS:
+                replaced = {c["existingIndex"] for c in data["cues"] if "existingIndex" in c}
+                if len(data["cues"]) - len(replaced) + len(params.captions) > MAX_CAPTIONS:
                     raise HTTPException(422, "Too many captions. Select a shorter clip.")
                 return {"cues": data["cues"], **({"samples":data["samples"]} if "samples" in data else {})}
             except TimeoutError:

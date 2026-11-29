@@ -22,6 +22,7 @@
 	dayjs.extend(localizedFormat);
 
 	export let show = false;
+	export let dimBackground = true;
 
 	let memories: SavedMemory[] = [];
 	let hasLoaded = false;
@@ -118,9 +119,9 @@
 	}
 </script>
 
-<Modal size="md" animated={false} initialFocus="[data-memory-manager]" bind:show>
-	<div data-memory-manager tabindex="-1" class="outline-none">
-		<div class=" flex justify-between dark:text-gray-300 px-5 pt-4 pb-1">
+<Modal mobileFullscreen {dimBackground} size="md" animated={false} initialFocus="[data-memory-manager]" bind:show>
+	<div data-memory-manager tabindex="-1" class="flex h-full flex-col outline-none">
+		<div class="flex shrink-0 justify-between border-b border-transparent dark:text-gray-300 px-5 pt-4 pb-3">
 			<div class=" text-lg font-medium self-center"><MobileModalTitle>{$i18n.t('Memory')}</MobileModalTitle></div>
 			<div class="flex items-center gap-1.5">
 				<button
@@ -140,9 +141,9 @@
 			</div>
 		</div>
 
-		<div class="flex flex-col w-full px-5 pb-5 dark:text-gray-200">
+		<div class="flex min-h-0 flex-1 flex-col w-full md:h-[22rem] md:flex-none px-5 pb-5 dark:text-gray-200">
 			<div
-				class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6 h-[20rem] max-h-screen rounded-xl mb-2 mt-1"
+				class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6 min-h-0 flex-1 rounded-xl mb-2 mt-1"
 			>
 				{#if loadFailed && !hasLoaded}
 					<div class="flex h-full w-full items-center justify-center text-sm text-gray-500">{$i18n.t('Failed to load memories')}</div>

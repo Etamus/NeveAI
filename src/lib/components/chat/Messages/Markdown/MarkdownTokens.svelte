@@ -377,7 +377,7 @@
 			<Collapsible
 				title={token.summary}
 				open={textContent.length > 0 ? ($settings?.expandDetails ?? false) : false}
-				disabled={textContent.length === 0}
+				disabled={token?.attributes?.type === 'reasoning' ? !/[^>\s]/.test(textContent) : textContent.length === 0}
 				attributes={token?.attributes}
 				className="w-full space-y-1"
 			>

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from fastapi import UploadFile
 from neveai.utils.media_standby import media_model_standby
+from neveai.routers.video_generation import VIDEO_RESOLUTION_DIMENSIONS, VIDEO_DURATION_FRAMES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -152,6 +153,7 @@ class VideoHandlerTests(unittest.IsolatedAsyncioTestCase):
                 raise ValueError("Too many images")
 
         namespace = dict(
+            VIDEO_RESOLUTION_DIMENSIONS=VIDEO_RESOLUTION_DIMENSIONS, VIDEO_DURATION_FRAMES=VIDEO_DURATION_FRAMES,
             Optional=Optional,
             asyncio=asyncio,
             Path=Path,

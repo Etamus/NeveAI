@@ -96,11 +96,3 @@ export const getAndUpdateUserLocation = async (token: string) => {
 		return null;
 	}
 };
-
-type UserUpdateForm = {
-	role: string;
-	profile_image_url: string;
-	email: string;
-	name: string;
-	password: string;
-};

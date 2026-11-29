@@ -2,7 +2,9 @@
 	import { v4 as uuidv4 } from 'uuid';
 
 	import { getContext, onDestroy } from 'svelte';
+	import type { Readable } from 'svelte/store';
 	const i18n = getContext('i18n');
+	const lesson = getContext<Readable<boolean> | undefined>('guided-learning-response');
 
 	import dayjs from '$lib/dayjs';
 	import duration from 'dayjs/plugin/duration';
@@ -148,7 +150,9 @@
 	});
 </script>
 
-{#if isActivityBlock}
+{#if isReasoning && $lesson && disabled}
+	<!-- Empty reasoning markers are not a learning step. -->
+{:else if isActivityBlock}
 	<div
 		{id}
 		bind:this={activityElement}
@@ -156,11 +160,9 @@
 		class="reasoning-block mb-4 w-full overflow-hidden {isReasoning ? 'reasoning-minimal' : 'code-interpreter-minimal'} transition-colors duration-150 border-transparent {className}"
 		on:wheel|nonpassive={handleReasoningWheel}
 	>
-		<!-- svelte-ignore a11y-no-static-element-interactions -->
-		<!-- svelte-ignore a11y-click-events-have-key-events -->
-		<div
-			class="reasoning-header flex select-none items-center justify-between gap-3 px-3 py-2 {disabled ? '' : 'cursor-pointer'}"
-			on:pointerup={() => {
+		<button type="button" {disabled} aria-expanded={open && !hide}
+			class="reasoning-header flex w-fit max-w-full select-none items-center text-left {disabled ? '' : 'cursor-pointer'}"
+			on:click={() => {
 				if (!disabled) {
 					notifyReasoningLayout();
 					open = !open;
@@ -173,7 +175,9 @@
 				<span class="relative min-w-0 truncate pr-1 leading-5">
 					{#if isReasoning}
 						{#if isStreaming}
-							<span class="shimmer text-sm leading-5">{$i18n.t('Thinking...')}</span>
+							<span class="shimmer text-sm leading-5">{$i18n.t($lesson ? 'Preparing explanation...' : 'Thinking...')}</span>
+						{:else if $lesson && isDone}
+							{$i18n.t('Explanation complete')}
 						{:else if isDone && attributes?.duration}
 							{#if attributes.duration < 1}
 								{$i18n.t('Thought for less than a second')}
@@ -208,7 +212,7 @@
 				{/if}
 			</div>
 
-		</div>
+		</button>
 
 		<!-- Reasoning content -->
 		{#if isReasoning}

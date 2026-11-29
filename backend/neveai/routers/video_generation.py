@@ -66,9 +66,13 @@ VIDEO_OUTPUT_CRF = 18.0
 VIDEO_DIMENSION_MULTIPLE = 32
 VIDEO_MAX_PIXELS = 768 * 1344
 VIDEO_RESOLUTION_DIMENSIONS = {
+    "352p": (640, 352),
     "480p": (864, 480),
+    "576p": (1024, 576),
     "672p": (1184, 672),
 }
+# The H3 latent uses 17k+5 frames; 243 is the first valid count >= 10s at 24 fps.
+VIDEO_DURATION_FRAMES = {"5s": 124, "8s": 196, "10s": 243}
 GENERATION_TIMEOUT_SECONDS = 60 * 60
 VIDEO_GPU_POWER_RATIO = 0.83
 VIDEO_GPU_MAX_TEMPERATURE_C = 76.0
@@ -131,7 +135,7 @@ def _align_video_dimension(value: int) -> int:
 def video_canvas_dimensions(
     resolution: str, aspect_ratio: str, image_size: Optional[tuple[int, int]] = None
 ) -> tuple[int, int]:
-    width, height = VIDEO_RESOLUTION_DIMENSIONS.get(resolution, VIDEO_RESOLUTION_DIMENSIONS["480p"])
+    width, height = VIDEO_RESOLUTION_DIMENSIONS.get(resolution, VIDEO_RESOLUTION_DIMENSIONS["352p"])
     if image_size is None:
         return (height, width) if aspect_ratio == "9:16" else (width, height)
 
@@ -1137,7 +1141,7 @@ async def get_video_generation_status(request: Request, user=Depends(get_verifie
         "running": vdn_h3_runtime.is_running,
         "model": "MiniMax H3 FL2VA W6A8",
         "models": {
-            "vdn_h3": {"name": "Neve Video 1.5", "ready": vdn_h3_runtime.models_ready},
+            "vdn_h3": {"name": "Neve Video", "ready": vdn_h3_runtime.models_ready},
         },
     }
 

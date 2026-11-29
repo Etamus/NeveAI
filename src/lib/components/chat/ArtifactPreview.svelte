@@ -156,7 +156,7 @@
 			{srcdoc}
 			on:load={connect}
 			class="h-full w-full border-0 bg-white"
-			sandbox="allow-scripts allow-downloads{allowForms ? ' allow-forms' : ''}"
+			sandbox="allow-scripts allow-downloads allow-pointer-lock{allowForms ? ' allow-forms' : ''}"
 			referrerpolicy="no-referrer"
 		></iframe>
 	{/key}

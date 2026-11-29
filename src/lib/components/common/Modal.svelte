@@ -14,6 +14,7 @@
 	export let className = 'bg-white dark:bg-gray-900 rounded-xl';
 	export let keepMounted = false;
 	export let animated = true;
+	export let dimBackground = true;
 	export let initialFocus: string | undefined = undefined;
 	export let onRequestClose: (() => void) | null = null;
 	function dismiss() { if (onRequestClose) onRequestClose(); else show = false; }
@@ -180,7 +181,7 @@
 		tabindex="-1"
 		aria-hidden={!show}
 		class:mobile-fullscreen={mobileFullscreen}
-		class="modal fixed top-0 right-0 left-0 bottom-0 bg-black/30 dark:bg-black/60 w-full h-screen max-h-[100dvh] {containerClassName} {show
+		class="modal fixed top-0 right-0 left-0 bottom-0 {dimBackground ? 'bg-black/30 dark:bg-black/60' : 'bg-transparent'} w-full h-screen max-h-[100dvh] {containerClassName} {show
 			? 'flex'
 			: 'hidden'} justify-center z-9999 overflow-y-auto overscroll-contain"
 		style="scrollbar-gutter: stable;"

@@ -72,9 +72,18 @@ docs/
 tests/
 !/backend/tests/
 /backend/tests/*
+!/backend/tests/test_macro_workbooks.py
+!/backend/tests/test_clarified_workbook_retry.py
+!/backend/tests/test_document_followups.py
+!/backend/tests/test_document_confirmation.py
+!/backend/tests/test_vba_function_review.py
+!/backend/tests/test_named_sap_repair.py
+!/backend/tests/test_sap_intent.py
+!/backend/tests/test_spreadsheet_rl.py
 !/backend/tests/persistence/
 /backend/tests/persistence/*
 !/backend/tests/persistence/conftest.py
+!/backend/tests/persistence/test_document_format_intent.py
 !/backend/tests/persistence/test_chat_search_projection.py
 !/backend/tests/persistence/test_verified_media.py
 !/backend/tests/persistence/test_download_controls.py
@@ -100,3 +109,4 @@ Desktop.ini
 *.sln
 *.sw?
 /voz de referencia/
+/Kimberly.wav

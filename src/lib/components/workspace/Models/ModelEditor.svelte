@@ -747,7 +747,7 @@
 											{#if showSystemPromptField}
 												<div bind:this={systemPromptField} data-model-system-prompt>
 												<Textarea
-													className="text-xs w-full bg-transparent border border-gray-200/40 dark:border-gray-700/30 rounded-lg px-3 py-2 outline-hidden resize-none overflow-y-auto focus:border-gray-300 dark:focus:border-gray-600 transition min-h-[5rem]"
+													className="placeholder:text-gray-300 dark:placeholder:text-gray-700 text-xs w-full bg-transparent border border-gray-200/35 dark:border-gray-700/25 focus:border-gray-500/60 dark:focus:border-gray-600/65 rounded-lg px-3 py-2 outline-hidden resize-none overflow-y-auto focus:ring-0 focus:outline-none transition min-h-[5rem]"
 													placeholder={$i18n.t('Digite o prompt do sistema')}
 													rows={4}
 													autoResize={false}

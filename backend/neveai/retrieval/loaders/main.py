@@ -8,6 +8,39 @@ from langchain_community.document_loaders import (BSHTMLLoader, Docx2txtLoader, 
 from langchain_core.documents import Document
 
 
+class BinarySpreadsheetLoader:
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+
+    def load(self) -> list[Document]:
+        from python_calamine import CalamineWorkbook
+
+        docs = []
+        with CalamineWorkbook.from_path(self.file_path) as workbook:
+            for name in workbook.sheet_names:
+                sheet = workbook.get_sheet_by_name(name)
+                if not sheet.height:
+                    continue
+                header, batch = None, []
+                for row in sheet.iter_rows():
+                    values = [str(v) if v is not None else "" for v in row]
+                    if not any(v.strip() for v in values):
+                        continue
+                    line = " | ".join(values).rstrip()
+                    if header is None:
+                        header = "Columns: " + line
+                        continue
+                    batch.append(line)
+                    if len(batch) == FastSpreadsheetLoader.ROWS_PER_CHUNK:
+                        docs.append(Document(page_content="\n".join([header, *batch]),
+                                             metadata={"sheet": name, "source": self.file_path}))
+                        batch = []
+                if header is not None and (batch or not docs or docs[-1].metadata["sheet"] != name):
+                    docs.append(Document(page_content="\n".join([header, *batch]),
+                                         metadata={"sheet": name, "source": self.file_path}))
+        return docs
+
+
 class FastSpreadsheetLoader:
     """Fast loader for XLSX, XLS and CSV files using pandas.
 
@@ -194,6 +227,11 @@ class Loader:
                 extract_images=self.kwargs.get("PDF_EXTRACT_IMAGES"),
                 mode=self.kwargs.get("PDF_LOADER_MODE", "page"),
             )
+        if file_ext in {"xlsb", "xlsm"} or (file_content_type or "").lower() in {
+            "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+            "application/vnd.ms-excel.sheet.macroenabled.12",
+        }:
+            return BinarySpreadsheetLoader(file_path)
         if file_ext == "csv":
             return FastSpreadsheetLoader(file_path)
         if file_ext == "rst":

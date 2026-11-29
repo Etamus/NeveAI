@@ -6,7 +6,7 @@ import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 const base = process.env.ARTIFACT_BASE ?? 'http://127.0.0.1:8080';
 const content = '```tsx App.tsx\nimport React,{useState} from "react";import {Label} from "./Label";import styles from "./style.module.css";export default function App(){const [count,setCount]=useState(0);return <main className={styles.page}><Label/><button id="built-count" onClick={()=>setCount(count+1)}>Count {count}</button></main>}\n```\n```tsx Label.tsx\nexport function Label(){return <h1>Production TSX</h1>}\n```\n```css style.module.css\n.page h1{color:rgb(12,110,80)}\n```';
 const results = [];
-const browser = await chromium.launch();
+const browser = await chromium.launch({executablePath:process.env.TEST_BROWSER});
 try {
 	for (const width of [1440, 390]) {
 		const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -70,8 +70,8 @@ try {
 		await page.locator('.composer-more-trigger').click();
 		await page.getByRole('button', { name: /Criar imagem|Create image/ }).click();
 		await page.locator('#image-quality-dropdown-container > button').click();
-		const image28 = page.getByRole('menuitemradio', { name: 'Neve Image 2.8', exact: true });
-		assert.equal((await image28.innerText()).trim(), 'Neve Image 2.8', 'The model option must have no extra subtitle');
+		const image28 = page.getByRole('menuitemradio', { name: 'Neve Image 2.6', exact: true });
+		assert.equal((await image28.innerText()).trim(), 'Neve Image 2.6', 'The model option must have no extra subtitle');
 		await page.close();
 	}
 	await fs.writeFile('logs/artifacts-built-results.json', JSON.stringify(results, null, 2));

@@ -1,5 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import { extendTimeline, extensionAnchor } from './videoEdit';
+
+it('extends trimmed video at a boundary or a cursor without losing either side',()=>{
+	const original={asset:'source',start:4,end:8,gain:1,zoom:1};
+	for(const [cursor,expected] of [[0,['new','source']],[2,['source','new','source']],[4,['source','new']]] as const){
+		const anchor=extensionAnchor(original,0,cursor);
+		const edit=extendTimeline([original],0,anchor,'new',5);
+		expect(edit.clips.map(c=>c.asset)).toEqual(expected);
+		expect(editDuration(edit.clips)).toBe(9);
+		expect(edit.cut).toBe(cursor);
+	}
+	const audio={...original,asset:'audio',lane:1,at:0,audioOnly:true};
+	const edit=extendTimeline([original,audio],0,6,'new',5);
+	expect(edit.clips.filter(c=>c.audioOnly).map(c=>[c.at,c.start,c.end])).toEqual([[0,4,6],[7,6,8]]);
+	expect(original.end).toBe(8);
+});
 import { timelineSrt, applySpeakerCues, translatedCue, coverageAfterCueDeletion } from './videoEdit';
+
+it('splits an aligned caption in place, retaining style and other captions',()=>{
+	const first={asset:'a',start:1,end:4,text:'Hi. Hello.',style:{size:21}};
+	const last={...first,start:7,end:9,text:'Later'};
+	const cues=[{start:1,end:2,text:'Hi.',speaker:1},{start:2,end:4,text:'Hello.',speaker:2}]
+		.map(c=>({...c,existingIndex:0,aligned:true}));
+	const result=applySpeakerCues([first,last],cues,{},'a','run',String);
+	expect(result.map(c=>c.text)).toEqual(['Hi.','Hello.','Later']);
+	expect(result[0].speakerKey).not.toBe(result[1].speakerKey);
+	expect(result[1].style).toBe(first.style);
+	expect(result[2]).toBe(last);
+});
 
 it('reopens only deleted transcript gaps, retaining other clips and the undo snapshot',()=>{
 	const span=(start:number,end:number,asset='a')=>({asset,start,end});

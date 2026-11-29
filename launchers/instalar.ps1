@@ -1500,12 +1500,10 @@ function Resolve-NodeLaunch {
 $pythonLaunch = Resolve-PythonLaunch
 $pyOk = $null -ne $pythonLaunch
 $PYTHON_EXE = if ($pyOk) { $pythonLaunch.Executable } else { $null }
-$pyVer = if ($pyOk) { "Python $($pythonLaunch.Version)" } else { '' }
 $nodeLaunch = Resolve-NodeLaunch
 $nodeOk = $null -ne $nodeLaunch
 $NODE_EXE = if ($nodeOk) { $nodeLaunch.NodeExecutable } else { $null }
 $NPM_EXE = if ($nodeOk) { $nodeLaunch.NpmExecutable } else { $null }
-$nodeVer = if ($nodeOk) { "$($nodeLaunch.NodeVersion) / npm $($nodeLaunch.NpmVersion)" } else { '' }
 
 if ($detected.Name) {
     $ctl.LblGpu.Text = $detected.Name
@@ -2943,6 +2941,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
             if ($rc -ne 0) { throw 'pip check encontrou conflitos. Verifique as dependências do ambiente virtual e execute Reparar.' }
             $unmet = @(& $VENV_PY $reqChecker $req)
             if ($LASTEXITCODE -ne 0) { throw "Dependências não validadas ($reqName): $($unmet -join ', ')." }
+            if (-not (Test-TorchReady)) { throw 'PyTorch/torchvision indisponivel para o hardware selecionado. Verifique o driver e execute Reparar.' }
             P 82 'Preparando os modelos locais do Neve Studio'
             $videoEditRc = Run $VENV_PY @($videoEditSetup) 'Preparar os modelos locais do Neve Studio' 2400
             if ($videoEditRc -ne 0) { throw 'Modelos locais do Neve Studio não preparados. Use Reparar para concluir.' }

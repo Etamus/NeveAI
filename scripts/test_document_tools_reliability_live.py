@@ -3,6 +3,7 @@ import io
 import json
 import threading
 import time
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -15,6 +16,8 @@ from pptx import Presentation
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'logs/document-tools-reliability'
+if '--synthetic' in sys.argv:
+    OUT = OUT / ('synthetic-' + str(time.time_ns()))
 OUT.mkdir(exist_ok=True, parents=True)
 BASE = 'http://127.0.0.1:8080'
 session = requests.Session()
@@ -103,9 +106,12 @@ try:
     api('GET', '/api/models')
     socket.connect(BASE, socketio_path='ws/socket.io', auth={'token':user['token']}, transports=['websocket'])
 
-    original_id = '67f51272-abe6-4d58-9b0a-e54df6ee19ac'
-    original = api('GET','/api/v1/chats/'+original_id).json()
-    exact_prompt = next(message['content'] for message in original['chat']['history']['messages'].values() if message['role']=='user')
+    if '--synthetic' in sys.argv:
+        exact_prompt = 'Faça um PDF simples sobre batatas.'
+    else:
+        original_id = '67f51272-abe6-4d58-9b0a-e54df6ee19ac'
+        original = api('GET','/api/v1/chats/'+original_id).json()
+        exact_prompt = next(message['content'] for message in original['chat']['history']['messages'].values() if message['role']=='user')
     answer, _ = run('exact-original-pdf', [{'role':'user','content':exact_prompt}])
     data, first_pdf = generated(answer, 'pdf')
     with pymupdf.open(stream=data,filetype='pdf') as document:
@@ -166,7 +172,8 @@ try:
 
     answer, result = run('learn-tools-conflict',[{'role':'user','content':'Me ensine o conceito de uma fracao com um exemplo simples.'}], {'guided_learning':True,'file_generation':True})
     assert not answer.get('files') and not any(status.get('action')=='file_generation' for status in result['statuses'])
-    assert api('GET','/api/v1/chats/'+original_id).json()==original, 'Original user chat changed'
+    if '--synthetic' not in sys.argv:
+        assert api('GET','/api/v1/chats/'+original_id).json()==original, 'Original user chat changed'
 finally:
     for task in task_ids:
         try:

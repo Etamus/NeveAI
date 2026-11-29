@@ -139,6 +139,10 @@ def last_paragraph_removal(snapshot, objective):
     with pymupdf.open(stream=snapshot.data, filetype="pdf") as document:
         for index in range(len(document) - 1, -1, -1):
             all_blocks = [block for block in document[index].get_text("blocks", sort=True) if block[6] == 0]
+            # Ignore an isolated page number only at the foot of the matching page.
+            if (all_blocks and all_blocks[-1][4].strip() == str(index + 1)
+                    and all_blocks[-1][1] >= document[index].rect.height * 0.92):
+                all_blocks.pop()
             positions = [position for position, block in enumerate(all_blocks) if block[4].strip()]
             if not positions:
                 continue
@@ -163,6 +167,8 @@ def last_paragraph_removal(snapshot, objective):
                 if gap < 0:
                     return None
                 if gap > height * 0.8:
+                    break
+                if gap > height * 0.4 and len(first[4].splitlines()) > 1 and len(previous[4].splitlines()) > 1:
                     break
                 if previous[2] <= first[0] or first[2] <= previous[0]:
                     return None
@@ -435,6 +441,18 @@ async def propose_document_edits(
     snapshot, objective, complete, progress=None, conversation_context=None
 ):
     import asyncio
+
+    if snapshot.inventory.get("pdf_edit_strategy") == "report_source":
+        from neveai.utils.document_edits import inspect_document
+        from neveai.utils.report_pdf import report_blocks
+
+        source = snapshot.parts["report_markdown"]
+        snapshot = await asyncio.to_thread(inspect_document, source.encode("utf-8"), "md")
+        if requests_last_paragraph_removal(objective):
+            blocks = await asyncio.to_thread(report_blocks, source)
+            if blocks and blocks[-1]["kind"] == "paragraph":
+                tail = next(item for item in reversed(snapshot.elements) if item["text"].strip())
+                return [{"id": tail["id"], "old_text": tail["text"], "new_text": ""}]
 
     literal = await asyncio.to_thread(last_paragraph_removal, snapshot, objective)
     if literal is None:

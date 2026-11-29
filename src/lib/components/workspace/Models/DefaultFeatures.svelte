@@ -6,6 +6,7 @@
 	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
 	import Atom02 from '$lib/components/icons/Atom02.svelte';
 	import { Box } from '@lucide/svelte';
+	import EditFile from '$lib/components/icons/EditFile.svelte';
 	import ImageIcon from '$lib/components/icons/Image.svelte';
 	import MusicNote from '$lib/components/icons/MusicNote.svelte';
 	import Video from '$lib/components/icons/Video.svelte';
@@ -17,6 +18,10 @@
 	const i18n = getContext<I18nStore>('i18n');
 
 	$: featureLabels = {
+		file_generation: {
+			label: $i18n.t('Files'),
+			description: $i18n.t('Create and edit documents, spreadsheets and presentations')
+		},
 		web_search: {
 			label: $i18n.t('Busca na web'),
 			description: $i18n.t('Modelo pode buscar informações na web')
@@ -54,7 +59,8 @@
 		'model3d_generation',
 		'stable_diffusion',
 		'video_generation',
-		'music_generation'
+		'music_generation',
+		'file_generation'
 	];
 	export let featureIds: string[] = [];
 	export let tooltipsEnabled = true;
@@ -143,6 +149,8 @@
 							<Atom02 />
 						{:else if feature === 'guided_learning'}
 							<AcademicCap className="size-4" />
+					{:else if feature === 'file_generation'}
+						<EditFile className="size-4" />
 						{:else if feature === 'stable_diffusion'}
 							<ImageIcon className="size-4" strokeWidth="1.5" />
 						{:else if feature === 'model3d_generation'}

@@ -3,8 +3,8 @@
 	import dayjs from 'dayjs';
 
 	import { createEventDispatcher, onDestroy } from 'svelte';
-	import { onMount, tick, getContext } from 'svelte';
-	import type { Writable } from 'svelte/store';
+	import { onMount, tick, getContext, setContext } from 'svelte';
+	import { writable, type Writable } from 'svelte/store';
 	import type { i18n as i18nType, t } from 'i18next';
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
@@ -18,6 +18,7 @@
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
 	import { pendingVideoGenerationStatus } from '$lib/utils/videoGeneration';
+	import { legacyLearningId } from '$lib/utils/guidedLearning';
 
 	import Name from './Name.svelte';
 	import ProfileImage from './ProfileImage.svelte';
@@ -118,6 +119,13 @@
 	export let selectedModels: any[] = [];
 
 	let message: MessageType = structuredClone(history.messages[messageId]);
+	const lesson = writable(false);
+	setContext('guided-learning-response', lesson);
+	$: lessonStatus = message.statusHistory?.findLast((item) => item.action === 'guided_learning');
+	$: $lesson = !!(history.messages[message.parentId]?.guided_learning || message.model === legacyLearningId || lessonStatus);
+	$: otherStatuses = lessonStatus
+		? message.statusHistory?.filter((item) => item.action !== 'guided_learning' || item.error || !item.done)
+		: message.statusHistory;
 	$: hasGeneratedDocument = (message?.files ?? []).some(
 		(file) => file?.generated &&
 			!['image', 'audio', 'video'].includes(file.type) &&
@@ -574,7 +582,7 @@
 					<div>
 						{#if model?.info?.meta?.capabilities?.status_updates ?? true}
 							<div class="mt-1 pl-3">
-								<StatusHistory statusHistory={message?.statusHistory?.length ? message.statusHistory : pendingVideoStatus ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : []} />
+								<StatusHistory statusHistory={otherStatuses?.length ? otherStatuses : pendingVideoStatus ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : []} />
 							</div>
 						{/if}
 
@@ -817,6 +825,11 @@
 						</div>
 
 						<ArtifactCards content={message.content ?? ''} messageId={message.id} done={message.done && !message.error} {history} />
+						{#if message.done && message.finish_reason === 'length'}
+							<p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+								{$i18n.t('The response reached the token limit before finishing.')}
+							</p>
+						{/if}
 						{#if message?.files?.some((file) => file?.generated)}
 							<div
 								class="mt-3 mb-5 flex w-full flex-col gap-2"

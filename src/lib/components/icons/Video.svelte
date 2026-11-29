@@ -1,6 +1,7 @@
 <script lang="ts">
 	export let className = 'size-4';
 	export let strokeWidth = '1.5';
+	export let showPlay = true;
 </script>
 
 <svg
@@ -19,5 +20,5 @@
 	<path d="m8 4-3 4" />
 	<path d="m14 4-3 4" />
 	<path d="m20 4-3 4" />
-	<path d="m10 12 5 3-5 3Z" />
+	{#if showPlay}<path d="m10 12 5 3-5 3Z" />{/if}
 </svg>

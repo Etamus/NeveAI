@@ -201,11 +201,6 @@ export const updateFolderParentIdById = async (token: string, id: string, parent
 	return res;
 };
 
-type FolderItems = {
-	chat_ids: string[];
-	file_ids: string[];
-};
-
 export const deleteFolderById = async (token: string, id: string, deleteContents: boolean) => {
 	let error = null;
 

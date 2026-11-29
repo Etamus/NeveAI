@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getVideoGenerationFeatures, snapshotVideoRequestFeatures } from './videoGeneration';
 import { normalizeLearningRequestFeatures } from './guidedLearning';
+import { standaloneMedia } from './standaloneMedia';
 
 function sourceFunction(file: string, name: string, prefix = false) {
 	const source = Array.from(readFileSync(resolve(file), 'utf8').matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g), match => match[1]).join('\n');
@@ -59,7 +60,7 @@ function setup(features: Record<string, boolean>, ensure: ReturnType<typeof vi.f
 	}};
 	const sent = vi.fn();
 	const send = compile(sendSource, {
-		$mobile: false,
+		$mobile: false, standaloneMedia,
 		normalizeExclusiveFeatureToggles() {}, getFeatures: () => features,
 		$chatId: 'local:music-edit-test', atSelectedModel: undefined, selectedModels: ['local/qwen'],
 		ensureLocalModelsReady: ensure
@@ -71,6 +72,16 @@ function setup(features: Record<string, boolean>, ensure: ReturnType<typeof vi.f
 	});
 	return {edit, send, sent, history};
 }
+
+it('keeps an edited lesson guided but loads the selected chat model', async () => {
+	const ensure = vi.fn().mockResolvedValue(true);
+	const test = setup({}, ensure);
+	test.history.messages.original.guided_learning = true;
+	await test.edit('original', {content: 'Nova pergunta', files: []});
+	expect(test.history.messages.edited.guided_learning).toBe(true);
+	expect(test.sent).toHaveBeenCalledWith(['local/qwen']);
+	expect(ensure).toHaveBeenCalledWith(['local/qwen'], { textOnly: true });
+});
 
 describe('edited music requests reload the selected planner model', () => {
 	it('waits for the unloaded model before submitting the edited branch', async () => {

@@ -1,4 +1,4 @@
-"""Neve Video 1.5: W6A8 diffusion with the original projected 4B encoder.
+"""Neve Video: W6A8 diffusion with the original projected 4B encoder.
 
 The public id remains vdn_h3 for saved chats and settings compatibility.
 Prompts, sampling, audio and cancellation use the shared H3 pipeline.
@@ -34,7 +34,7 @@ class NeveVideo15Runtime(h3.MiniMaxH3Runtime):
         async with self._runtime_lock:
             if self._quality_model_ready():
                 return
-            await progress("Baixando o modelo do Neve Video 1.5...")
+            await progress("Baixando o modelo do Neve Video...")
             script = (
                 "import os; os.environ['HF_HUB_DISABLE_XET']='1'; "
                 "from huggingface_hub import hf_hub_download; "
@@ -46,7 +46,7 @@ class NeveVideo15Runtime(h3.MiniMaxH3Runtime):
             try:
                 while not task.done():
                     await asyncio.sleep(2)
-                    await progress("Baixando o modelo do Neve Video 1.5...")
+                    await progress("Baixando o modelo do Neve Video...")
                 await task
             finally:
                 if not task.done():
@@ -56,7 +56,7 @@ class NeveVideo15Runtime(h3.MiniMaxH3Runtime):
                     except asyncio.CancelledError:
                         pass
             if not self._quality_model_ready():
-                raise RuntimeError("O download do modelo do Neve Video 1.5 nao foi concluido.")
+                raise RuntimeError("O download do modelo do Neve Video nao foi concluido.")
 
     @staticmethod
     def _build_workflow(prompt, seed, input_image, last_image=None, width=h3.DEFAULT_WIDTH,

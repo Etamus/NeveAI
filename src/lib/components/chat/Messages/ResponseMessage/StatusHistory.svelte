@@ -80,7 +80,7 @@
 				</div>
 			{:else}
 				<button
-					class="w-full select-none text-left"
+					class="w-fit max-w-full self-start select-none text-left"
 					aria-label={$i18n.t('Toggle status history')}
 					aria-expanded={showHistory}
 					on:click={(event) => {

@@ -31,7 +31,7 @@ class GuidedLearningTests(unittest.TestCase):
         for _ in range(3):
             result = apply_guided_learning(messages, {'guided_learning': True})
             self.assertEqual(len(result), 2)
-            self.assertEqual(result[0]['content'].count('Guided learning is enabled'), 1)
+            self.assertEqual(result[0]['content'].count(GUIDED_LEARNING_PROMPT), 1)
         self.assertEqual(len(messages), 1)
 
 

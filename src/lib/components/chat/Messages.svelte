@@ -415,6 +415,7 @@
 	import { standaloneMedia } from '$lib/utils/standaloneMedia';
 	const editMessage = async (messageId, { content, files }, submit = true) => {
 		const mediaFeatures=history.messages[messageId]?.standalone_media_features;
+		const editingLesson = history.messages[messageId]?.guided_learning === true;
 		if ((selectedModels ?? []).filter((id) => id).length === 0 && !standaloneMedia(mediaFeatures)) {
 			toast.error($i18n.t('Model not selected'));
 			return;
@@ -433,6 +434,7 @@
 					childrenIds: [],
 					role: 'user',
 					content: userPrompt,
+					...(editingLesson ? { guided_learning: true } : {}),
 					...(videoFeatures ? { video_generation_features: videoFeatures } : {}),
 					...(mediaFeatures ? {standalone_media_features:mediaFeatures} : {}),
 					...(files && { files: files }),

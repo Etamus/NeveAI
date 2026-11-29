@@ -282,7 +282,7 @@ def _sampling_progress(item: dict, *, optimized_edit: bool = False) -> Optional[
 
 
 class NeveImage21Runtime:
-    NAME = "Neve Image 2.8"
+    NAME = "Neve Image 2.6"
     PE_CONTEXT = 16384
     PE_REASONING_BUDGET = PE_THINKING_TOKENS
     PE_RESPONSE_TOKENS = 1800
@@ -306,7 +306,7 @@ class NeveImage21Runtime:
     @staticmethod
     def build_workflow(prompt: str, width: int, height: int, refs: list[str], seed: int, model_file: str = MODEL_FILE, *, optimized_edit: bool = False) -> dict:
         if len(refs) > 10:
-            raise ValueError("Neve Image 2.8 aceita ate dez imagens de referencia.")
+            raise ValueError("Neve Image 2.6 aceita ate dez imagens de referencia.")
         if refs:
             prompt = _normalize_qwen_reference_tokens(prompt, len(refs), preserve_formatting=True)
         workflow = {
@@ -360,7 +360,7 @@ class NeveImage21Runtime:
                                         EDIT_MODEL_BYTES, "5bc5a6c007eff1e0d4004344a24c4af966b9d2c83d142e613b0d456ccceb19ae", QUALITY_SOURCES)
                 model_file = EDIT_MODEL_FILE
             except (OSError, RuntimeError, httpx.HTTPError) as exc:
-                log.warning("Neve Image 2.8: usando GGUF de edicao apos falha no INT8: %s", exc)
+                log.warning("Neve Image 2.6: usando GGUF de edicao apos falha no INT8: %s", exc)
         if model_file == MODEL_FILE:
             await asyncio.to_thread(ensure_pinned_asset, models / "diffusion_models", MODEL_FILE, 5876556576,
                                     "e14bb312109333b3d73b92ad9b9ac8b29b51f2edca1e7b86d1af1981bf1c4ee3", QUALITY_SOURCES)
@@ -377,7 +377,7 @@ class NeveImage21Runtime:
                 await asyncio.to_thread(_install_cfg1_node)
                 self._cfg1_node_ready = True
             except OSError as exc:
-                log.warning("Neve Image 2.8: usando condicionador original apos falha no adaptador CFG1: %s", exc)
+                log.warning("Neve Image 2.6: usando condicionador original apos falha no adaptador CFG1: %s", exc)
         if edit:
             PE_DIR.mkdir(parents=True, exist_ok=True)
             pe_file = await asyncio.to_thread(self._pe_file)

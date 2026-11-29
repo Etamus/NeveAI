@@ -22,7 +22,7 @@
 	});
 </script>
 
-<ManageModal bind:this={manageModal} bind:show={showManageModal} />
+<ManageModal dimBackground={false} bind:this={manageModal} bind:show={showManageModal} />
 
 <form
 	id="tab-personalization"
