@@ -55,6 +55,19 @@ def entries(data):
         return {n: archive.read(n) for n in archive.namelist()}
 
 
+@pytest.mark.parametrize("fmt", ["xlsm", "xlsb"])
+def test_macro_only_read_exposes_dialogue_not_code(tmp_path, fmt):
+    from neveai.utils.macro_workbooks import workbook_display_messages
+
+    original = tmp_path / ("messages." + fmt)
+    original.write_bytes(book(fmt))
+    assert workbook_display_messages(original) == ["Ola"]
+    snap = inspect_document_path(original, fmt)
+    complete = AsyncMock(side_effect=AssertionError("Unexpected model rewrite"))
+    edits = asyncio.run(propose_vba_edits(snap, 'Na macro, replace "Ola" with "Nova".', complete))
+    assert len(edits) == 1 and edits[0]["new_text"].strip() == 'MsgBox "Nova"'
+
+
 def package(parts):
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:

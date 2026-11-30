@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { registerInlineImageDisplay } from '$lib/utils/inlineImageDisplay';
 	import { getLastChatUsage, getChatContextWindow, getUsagePromptTokens, getUsageTotalTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond } from '$lib/utils/chatUsage';
+	import { liveTokenUsage, sharedTokenUsage } from '$lib/utils/liveTokenUsage';
+	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { createTokenTotalSampler } from '$lib/utils/tokenTotalSampler';
 	import { toast } from 'svelte-sonner';
 
@@ -62,7 +64,7 @@
 	import { getSessionUser } from '$lib/apis/auths';
 	import { getTools } from '$lib/apis/tools';
 
-	import { fly } from 'svelte/transition';
+	import { fly, slide } from 'svelte/transition';
 	import { animateComposerHeight } from '$lib/utils/animateComposerHeight';
 	import { composerTextViewport } from '$lib/utils/composerTextViewport';
 	import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
@@ -113,6 +115,7 @@
 	import PageEdit from '../icons/PageEdit.svelte';
 	import InputModal from '../common/InputModal.svelte';
 	import QueuedMessageItem from './MessageInput/QueuedMessageItem.svelte';
+	import { hasPendingPeer } from '$lib/utils/liveChatReplies';
 
 	import type { I18nStore } from '$lib/i18n';
 	const i18n = getContext<I18nStore>('i18n');
@@ -137,7 +140,8 @@
 	let selectedModelIds: string[] = [];
 	$: selectedModelIds = atSelectedModel !== undefined ? [atSelectedModel.id] : selectedModels;
 	$: effortBased = usesReasoningEffort(atSelectedModel ?? $models.find((model) => model.id === selectedModelIds[0]));
-	$: responseInProgress = generating || !!(history?.currentId && history?.messages[history.currentId]?.done !== true);
+	$: responseInProgress = generating || !!(history?.currentId && history?.messages[history.currentId]?.done !== true)
+		|| !!(taskIds?.length && hasPendingPeer(history));
 
 	export let history: any;
 	export let taskIds = null;
@@ -478,9 +482,23 @@
 	// Latest measured usage on the current branch, including active generation.
 	$: lastUsage = getLastChatUsage(history);
 	$: chatContextWindow = getChatContextWindow(history);
-	let displayedTotalTokens = 0;
-	const totalSampler = createTokenTotalSampler(total => { displayedTotalTokens = total; });
-	$: totalSampler.update(history?.currentId, getUsageTotalTokens(lastUsage), responseInProgress);
+	$: meterModel = history?.messages?.[history.currentId]?.model || atSelectedModel?.id || selectedModels[0];
+	$: meterReply = history?.messages?.[history.currentId];
+	$: liveReading = meterReply?.role === 'assistant' && !meterReply.done
+		? sharedTokenUsage($liveTokenUsage, meterModel, $chatId, history.currentId) : null;
+	$: sharedUsage = generating || taskIds?.length || liveReading?.own ? liveReading : null;
+	let displayedTotals = { own: 0, shared: 0, liveShared: 0 };
+	const totalSampler = createTokenTotalSampler(totals => { displayedTotals = totals; });
+	// A previous reply's count is only a placeholder until this reply reports usage.
+	$: meterSampleKey = lastUsage && lastUsage !== meterReply?.usage ? history?.currentId + ':previous-usage' : history?.currentId;
+	$: totalSampler.update(meterSampleKey, {
+		own: getUsageTotalTokens(lastUsage),
+		shared: Math.max(sharedUsage?.others ?? 0, sharedUsage?.lastShared ?? 0, Number(meterReply?.usage?.last_shared_tokens) || 0),
+		liveShared: sharedUsage?.others ?? 0
+	}, responseInProgress && !meterReply?.done);
+	$: remainingFormat = new Intl.NumberFormat($i18n.language || undefined, {
+		style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1
+	});
 	onDestroy(() => totalSampler.destroy());
 
 	function formatTokens(n: number): string {
@@ -2016,15 +2034,23 @@
 {/snippet}
 
 {#snippet usageIndicator()}
-{#if (lastUsage || chatContextWindow) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
-	{@const totalTokens = displayedTotalTokens}
-	{@const contextWindow = chatContextWindow}
-	{@const usageRatio = contextWindow ? Math.min(totalTokens / contextWindow, 1) : 0}
+{#if history?.currentId && (lastUsage || chatContextWindow || sharedUsage) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+	{@const ownTokens = displayedTotals.own}
+	{@const contextWindow = chatContextWindow ?? sharedUsage?.capacity}
+	{@const tip = history.messages?.[history.currentId]}
+	{@const finished = tip?.role === 'assistant' && tip.done}
+	{@const exhausted = finished && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
+	{@const sharedTokens = displayedTotals.shared}
+	{@const usageRatio = exhausted ? 1 : contextWindow ? Math.min((ownTokens + sharedTokens) / contextWindow, 1) : 0}
+	{@const splitLiveUsage = !finished && displayedTotals.liveShared > 0}
+	{@const blueShare = splitLiveUsage ? displayedTotals.liveShared / (ownTokens + sharedTokens) : 0}
+	{@const solidRatio = usageRatio * (1 - blueShare)}
 	{@const ringRadius = 9}
 	{@const circumference = 2 * Math.PI * ringRadius}
-	{@const strokeOffset = circumference * (1 - usageRatio)}
-	{@const ringColor =
-		usageRatio > 0.9 ? '#ef4444' : usageRatio > 0.7 ? '#f59e0b' : '#6b7280'}
+	{@const strokeOffset = circumference * (1 - solidRatio)}
+	{@const pressure = splitLiveUsage && contextWindow
+		? (ownTokens + sharedTokens - displayedTotals.liveShared) / Math.max(1, contextWindow - displayedTotals.liveShared) : usageRatio}
+	{@const warningColor = pressure > 0.9 ? '#ef4444' : pressure > 0.7 ? '#f59e0b' : undefined}
 	{@const tokensPerSecond = getUsageTokensPerSecond(lastUsage)}
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
@@ -2051,12 +2077,19 @@
 					stroke-width="2"
 					class="text-gray-200 dark:text-gray-700"
 				/>
+				{#if splitLiveUsage && usageRatio > 0}
+					<circle data-token-shared-arc cx="11" cy="11" r={ringRadius} fill="none" stroke="currentColor"
+						class="text-blue-600 dark:text-blue-400" stroke-width="2"
+						stroke-dasharray={circumference} stroke-dashoffset={circumference * (1 - usageRatio)}
+						transform="rotate(-90 11 11)" />
+				{/if}
+				{#if solidRatio > 0 || !splitLiveUsage}
 				<circle
 					cx="11"
 					cy="11"
 					r={ringRadius}
 					fill="none"
-					stroke={ringColor}
+					stroke={warningColor ?? '#6b7280'}
 					stroke-width="2"
 					stroke-linecap="round"
 					stroke-dasharray={circumference}
@@ -2064,58 +2097,47 @@
 					transform="rotate(-90 11 11)"
 					class="transition-all duration-500"
 				/>
+				{/if}
 			</svg>
 		</div>
 
 		{#if showTokenPopup}
 			<div
-				class="fixed z-[10030] w-52 rounded-xl border border-gray-200/70 dark:border-gray-700/60 bg-white dark:bg-gray-850 shadow-xl p-3.5"
+				class="fixed z-[10030] w-[266px] rounded-2xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#242424] shadow-xl p-[16px] text-[0.8125rem] leading-5 text-gray-500 dark:text-gray-400"
 				data-token-usage-popup
 				use:viewportDropdown={{ tokenUsage: true }}
 				style="font-family: 'Segoe UI', sans-serif;"
 				transition:fly={{ y: 4, duration: 150 }}
 			>
-				<div class="flex items-center justify-between mb-2.5">
-					<span
-						class="text-[14px] text-gray-500 dark:text-gray-400"
-						>{$i18n.t('Utilização')}</span
-					>
-					<span class="text-[14px] font-semibold tabular-nums" style="color: {ringColor}"
-						>{contextWindow ? `${(usageRatio * 100).toFixed(1)}%` : '--'}</span>
+				<div class="flex items-center justify-between">
+					<span>{$i18n.t('Remaining usage')}</span>
+					<span class="font-semibold tabular-nums">{contextWindow ? remainingFormat.format(1 - usageRatio) : '--'}</span>
 				</div>
-				<div
-					class="w-full h-1.5 rounded-full bg-gray-100 dark:bg-gray-700 mb-3 overflow-hidden"
-				>
-					<div
-						class="h-full rounded-full transition-all duration-500"
-						style="width: {Math.max(
-							usageRatio * 100,
-							1
-						)}%; background-color: {ringColor}"
-					/>
+				<div class="flex h-2 w-full my-2 overflow-hidden rounded-full bg-gray-200 dark:bg-white/15" aria-hidden="true">
+					<div class="h-full overflow-hidden rounded-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" style:background-color={warningColor} style="width: {usageRatio * 100}%">
+						{#if splitLiveUsage}
+							<div data-token-shared-segment class="ml-auto h-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {blueShare * 100}%" />
+						{/if}
+					</div>
 				</div>
-				<div class="space-y-1.5">
-					<div class="flex justify-between items-center">
-						<span class="text-[14px] text-gray-500 dark:text-gray-400">Prompt</span>
-						<span class="text-[14px] font-semibold tabular-nums text-gray-700 dark:text-gray-200">{formatTokens(getUsagePromptTokens(lastUsage))}</span>
+				<div class="relative top-[3px] flex items-center justify-between">
+					<span>{$i18n.t('Context')}</span>
+					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatTokens(ownTokens)} / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
+				</div>
+				{#each sharedTokens ? [sharedTokens] : [] as tokens ('shared')}
+					<div class="relative top-[3px] flex items-center justify-between pt-2.5" transition:slide={{duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180}}>
+						<span>{$i18n.t('Shared')}</span>
+						<span class="font-semibold tabular-nums {splitLiveUsage ? 'text-blue-600 dark:text-blue-400' : 'text-gray-800 dark:text-gray-100'}">{formatTokens(tokens)}</span>
 					</div>
-					<div class="flex justify-between items-center">
-						<span class="text-[14px] text-gray-500 dark:text-gray-400"
-							>Tokens/s</span
-						>
-						<span
-							class="text-[14px] font-semibold tabular-nums text-gray-700 dark:text-gray-200"
-							>{formatUsageTokensPerSecond(tokensPerSecond)}</span
-						>
+				{/each}
+				<div class="mt-4 space-y-2.5 border-t border-gray-200 pt-4 dark:border-white/10">
+					<div class="relative -top-[3px] flex items-center justify-between">
+						<span>{$i18n.t('Input')}</span>
+						<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatTokens(getUsagePromptTokens(lastUsage))}</span>
 					</div>
-					<div class="flex justify-between items-center">
-						<span class="text-[14px] text-gray-500 dark:text-gray-400"
-							>Total</span
-						>
-						<span
-							class="text-[14px] font-semibold tabular-nums text-gray-700 dark:text-gray-200"
-							>{formatTokens(totalTokens)} / {contextWindow ? formatTokens(contextWindow) : '--'}</span
-						>
+					<div class="relative -top-[3px] flex items-center justify-between">
+						<span>Tokens/s</span>
+						<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatUsageTokensPerSecond(tokensPerSecond)}</span>
 					</div>
 				</div>
 			</div>

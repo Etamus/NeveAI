@@ -8,6 +8,26 @@ from langchain_community.document_loaders import (BSHTMLLoader, Docx2txtLoader, 
 from langchain_core.documents import Document
 
 
+class VisibleMarkupLoader:
+    def __init__(self, path, fmt):
+        self.path, self.fmt = path, fmt
+
+    def load(self):
+        from neveai.utils.document_markup import read_markup
+
+        return [Document(page_content=read_markup(self.path, self.fmt), metadata={"source": self.path})]
+
+
+class SQLiteLoader:
+    def __init__(self, path, fmt):
+        self.path, self.fmt = path, fmt
+
+    def load(self):
+        from neveai.utils.sqlite_documents import read_sqlite_context
+
+        return [Document(page_content=read_sqlite_context(self.path, self.fmt), metadata={"source": self.path})]
+
+
 class BinarySpreadsheetLoader:
     def __init__(self, file_path: str):
         self.file_path = file_path
@@ -38,6 +58,13 @@ class BinarySpreadsheetLoader:
                 if header is not None and (batch or not docs or docs[-1].metadata["sheet"] != name):
                     docs.append(Document(page_content="\n".join([header, *batch]),
                                          metadata={"sheet": name, "source": self.file_path}))
+        if not docs:
+            # Macro-only workbooks have no worksheet text to index. Only expose
+            # literal display messages, never the program or computed values.
+            from neveai.utils.macro_workbooks import workbook_display_messages
+
+            docs.extend(Document(page_content=value, metadata={"source": self.file_path})
+                        for value in workbook_display_messages(self.file_path))
         return docs
 
 
@@ -75,13 +102,17 @@ class FastSpreadsheetLoader:
             dfs = {"Sheet1": df}
         else:
             engine = "openpyxl" if file_ext == ".xlsx" else "xlrd"
-            xl = pd.ExcelFile(self.file_path, engine=engine)
-            dfs = {sheet: xl.parse(sheet, dtype=str) for sheet in xl.sheet_names}
+            with pd.ExcelFile(self.file_path, engine=engine) as xl:
+                dfs = {sheet: xl.parse(sheet, dtype=str) for sheet in xl.sheet_names}
 
         # ---- convert to Documents ----------------------------------------
         docs: list[Document] = []
         for sheet_name, df in dfs.items():
             if df.empty:
+                # A one-row sheet is parsed as column names with no data rows.
+                if len(df.columns):
+                    docs.append(Document(page_content=" | ".join(map(str, df.columns)),
+                                         metadata={"source": self.file_path, "sheet": sheet_name, "rows": "1-1"}))
                 continue
             df = df.fillna("")
             headers = [str(c) for c in df.columns]
@@ -220,7 +251,18 @@ class Loader:
 
     def _get_loader(self, filename: str, file_content_type: str, file_path: str):
         file_ext = filename.split(".")[-1].lower()
+        legacy_ext = file_ext if file_ext in {"doc", "xls", "ppt"} else None
+        if not legacy_ext and file_ext not in {"docx", "xlsx", "pptx", "xlsb", "xlsm", "csv"}:
+            legacy_ext = {"application/msword": "doc", "application/vnd.ms-excel": "xls",
+                          "application/vnd.ms-powerpoint": "ppt"}.get((file_content_type or "").split(";")[0].lower())
+        if legacy_ext:
+            from neveai.utils.legacy_office import LegacyLoader
+            return LegacyLoader(file_path, legacy_ext)
 
+        if file_ext in {"rtf", "vtt"}:
+            return VisibleMarkupLoader(file_path, file_ext)
+        if file_ext in {"db", "sqlite", "sqlite3"}:
+            return SQLiteLoader(file_path, file_ext)
         if file_ext == "pdf":
             return PyPDFLoader(
                 file_path,

@@ -130,7 +130,7 @@ def macro_action(prompt):
     if re.match(rf"^{create} {article}{workbook}{article}{noun}", text):
         return "add"
     if re.match(rf"^{edit} {article}{noun}", text) or (
-        re.match(r"^(?:na |no |troque |substitua |altere |mude |replace )", text)
+        re.match(r"^(?:na |no |in the macro,? replace\b|troque |substitua |altere |mude |replace )", text)
         and re.search(rf"\b(?:na|no|da|do|in the) {noun}", text)
         and re.search(r"\b(?:troque|substitua|altere|mude|replace)\b", text)
     ):
@@ -306,7 +306,7 @@ async def propose_vba_edits(snapshot, prompt, complete, progress=None):
         _fail("Edicao de VBA exige um pedido explicito.")
     # Remove only an unqualified prefix, never a requested module/procedure name.
     objective = re.sub(
-        r"^\s*(?:na macro|no vba)\s*,?\s+(?=troque\b|substitua\b)",
+        r"^\s*(?:na macro|no vba|in (?:the )?macro)\s*,?\s+(?=troque\b|substitua\b|replace\b)",
         "",
         prompt,
         flags=re.I,
@@ -739,6 +739,29 @@ def _checked(*args, **kwargs):
 
 def inspect_vba(data, fmt):
     return _checked(data, fmt, inspect=True)
+
+
+def workbook_display_messages(path):
+    """Read literal user-visible dialogs from a workbook without running or exposing its source."""
+    path = Path(path)
+    if path.suffix.lower()[1:] not in FORMATS or path.stat().st_size > MAX_OUTPUT_BYTES:
+        return []
+    try:
+        elements, _ = inspect_vba(path.read_bytes(), path.suffix.lower()[1:])
+    except GeneratedFileError:
+        return []
+    values, size = [], 0
+    for element in elements:
+        line = element["text"].strip()
+        match = re.fullmatch(rf"MsgBox +({_STRING})", line, re.I | re.ASCII)
+        if len(line) <= 1000 and match:
+            value = match[1][1:-1].replace('""', '"')
+            size += len(value) + 1
+            if size > 4_000_000:
+                _fail("As mensagens da pasta excedem o limite de leitura.")
+            if value.strip():
+                values.append(value)
+    return values
 
 
 def review_vba_function(snapshot, target):

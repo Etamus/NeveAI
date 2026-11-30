@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from neveai.utils import local_model_context as context
+from neveai.utils.voice_priority import prioritise_gpu_work
 
 
 def manager_fixture(root):
@@ -23,7 +24,7 @@ def manager_fixture(root):
     names={'__init__','load_model','standby','resume','_start_server'}
     methods=[n for n in cls.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
     info=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='_LoadedModelInfo')
-    ns=dict(asyncio=asyncio,logging=logging,time=time,Optional=Optional,Path=Path,os=os,sys=sys,httpx=httpx,subprocess=subprocess,
+    ns=dict(asyncio=asyncio,logging=logging,time=time,Optional=Optional,Path=Path,os=os,sys=sys,httpx=httpx,subprocess=subprocess,prioritise_gpu_work=prioritise_gpu_work,
             log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,LLAMACPP_SERVER_DIR=root,LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
             _normalize_context_shift=lambda x:x,_normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
             preferred_vulkan_device=lambda x:None,plan_auto_context=Mock(return_value=(8192,-1)),require_gpu_device=Mock(),
@@ -119,6 +120,19 @@ class PriorityLoadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(snapshot['models'][0]['prioritize_gpu'])
         await self.manager.resume(snapshot)
         self.assertTrue(self.manager._loaded['local/test'].prioritize_gpu)
+
+    async def test_chat_profile_changes_reload_once_and_repeated_profiles_reuse(self):
+        (self.root / 'vision.gguf').touch()
+        base = dict(n_ctx=8192, mmproj_filename='', speculative_decoding='off')
+        for changes in (dict(n_ctx=0), dict(n_ctx=16384), dict(mmproj_filename='vision.gguf'),
+                        dict(cache_type='q4_0'), dict(speculative_decoding='high'),
+                        dict(context_shift='on'), dict(token_prediction='on'), dict(prioritize_gpu=True)):
+            with self.subTest(changes=changes):
+                manager, _ = manager_fixture(self.root)
+                await manager.load_model('test.gguf', **base)
+                for _ in range(2):
+                    await manager.load_model('test.gguf', **{**base, **changes})
+                self.assertEqual(manager._start_server.await_count, 2)
 
     async def test_server_command_enforces_all_without_changing_manual_context(self):
         self.ns['LLAMACPP_SERVER_BIN'].write_bytes(b'fake')

@@ -100,13 +100,52 @@ def restore_fragment_edits(edits, fragments):
 
 def parse_quoted_replacement(objective):
     match = re.fullmatch(
-        r'\s*(?:troque|substitua|replace)\b[^"\u201c]*["\u201c](.+?)["\u201d]\s*(?:por|com|by|with)\s*["\u201c](.*?)["\u201d][.\s]*',
+        r'\s*(?:troque|substitua|replace)\b[^"\u201c]*["\u201c]([^"\u201c\u201d]+)["\u201d]\s*(?:por|com|by|with)\s*["\u201c]([^"\u201c\u201d]*)["\u201d][.\s]*',
         objective,
         re.IGNORECASE | re.DOTALL,
     )
     if not match:
         return None
     return match.groups() if match.group(1).strip() else None
+
+
+def parse_anchored_insertion(objective):
+    """A complete instruction, not a substring of a hypothetical or compound request."""
+    quoted = r'''(?:"([^"\r\n]+)"|'([^'\r\n]+)'|“([^”\r\n]+)”|‘([^’\r\n]+)’)'''
+    location = r"(?:(?:no|ao|do|in|to)\s+(?:(?:texto|conteúdo|conteudo)\s+(?:do|de)\s+|the\s+)?(?:documento|arquivo|texto|document|file|text)(?:\s+(?:anexo|anexado|attached))?[, ]*\s*)?"
+    # A mismatched closing quote is unambiguous only at the end of the instruction.
+    anchor = r'''["'“‘]([^"'“”‘’\r\n]+)["'”’]'''
+    match = re.fullmatch(
+        r"\s*(?:(?:por favor|please)[, ]+)?(?:coloque|adicione|insira|acrescente|inclua|insert|add|put)\s+"
+        + quoted + r"[, ]+\s*" + location
+        + r"(?P<side>antes\s+de|depois\s+de|ap[oó]s|before|after)\s+" + anchor + r"[.!]?\s*",
+        str(objective or ""), re.I,
+    )
+    if match:
+        value = next(s for s in match.groups()[:4] if s is not None)
+        return match.group(6), value, match["side"].casefold().startswith(("before", "antes"))
+    return None
+
+
+def anchored_insertion(snapshot, objective):
+    parsed = parse_anchored_insertion(objective)
+    if not parsed:
+        return None
+    anchor, value, before = parsed
+    matches = [(item, item["text"].find(anchor)) for item in snapshot.elements if anchor in item["text"]]
+    if len(matches) != 1 or matches[0][1] != matches[0][0]["text"].rfind(anchor):
+        raise DocumentEditError("O ponto de inserção deve ocorrer exatamente uma vez no documento.")
+    item, offset = matches[0]
+    if not item.get("editable", True):
+        raise DocumentEditError("O trecho está protegido; o original foi preservado.")
+    text = item["text"]
+    pos = offset if before else offset + len(anchor)
+    left, right = text[:pos], text[pos:]
+    def separating_space(a, b):
+        return " " if a and b and a[-1].isalnum() and b[0].isalnum() else ""
+    new = left + separating_space(left, value) + value + separating_space(value, right) + right
+    return [{"id": item["id"], "old_text": text, "new_text": new,
+             "value_type": _replacement_value_type(snapshot, item, new)}]
 
 
 def requests_last_paragraph_removal(objective):
@@ -212,7 +251,8 @@ def listed_replacements(snapshot, objective):
     lines = [line.strip() for line in objective.splitlines() if line.strip()]
     if not lines or not re.fullmatch(
         r"(?:(?:quero que )?(?:troque|substitua) (?:os )?seguintes (?:textos|trechos)"
-        r"|replace (?:the )?following texts?):",
+        r"|(?:troque|substitua)(?: n[oa] (?:arquivo|documento|planilha|apresenta(?:cao|\u00e7\u00e3o)))?"
+        r"|replace(?: (?:the )?following texts?| in (?:the )?(?:file|document|workbook))?):",
         lines[0],
         re.IGNORECASE,
     ):
@@ -457,6 +497,8 @@ async def propose_document_edits(
     literal = await asyncio.to_thread(last_paragraph_removal, snapshot, objective)
     if literal is None:
         literal = listed_replacements(snapshot, objective)
+    if literal is None:
+        literal = anchored_insertion(snapshot, objective)
     if literal is None:
         literal = quoted_replacement(snapshot, objective)
     if literal:

@@ -39,8 +39,9 @@ def load_nodes(relative_path, names, scope, constants=False):
 
 class ReasoningStreamTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from neveai.utils.shared_context import SharedContextReading
         self.emitter = AsyncMock()
-        self.scope = dict(re=re, html=html, json=json, time=time, uuid4=uuid4,
+        self.scope = dict(re=re, html=html, json=json, time=time, uuid4=uuid4, SharedContextReading=SharedContextReading,
                           log=Mock(), metadata={"params": {}}, request=Mock(), user=Mock(),
                           event_emitter=self.emitter, get_image_urls=lambda *args: [],
                           CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE=1,
@@ -55,6 +56,7 @@ class ReasoningStreamTests(unittest.IsolatedAsyncioTestCase):
             "should_hide_reasoning_output", "serialize_output",
         }, self.scope, constants=True)
         self.scope["reasoning_tags"] = self.scope["DEFAULT_REASONING_TAGS"]
+        self.scope["shared_reading"] = SharedContextReading()
         self.scope.update(asyncio=asyncio, suppress=suppress)
         load_nodes("backend/neveai/utils/streaming.py", {
             "run_sync_chat_operation", "stream_with_flush_ticks",
@@ -165,9 +167,12 @@ class StreamingBatchTests(ReasoningStreamTests):
 
         self.scope["Chats"] = SimpleNamespace(
             upsert_message_to_chat_by_id_and_message_id=save,
+            set_message_interrupted=lambda chat, msg, stopped, partial: save(
+                {**partial, "done": stopped, "generationInterrupted": stopped}),
             add_message_files_by_id_and_message_id=lambda *args: args[-1],
         )
         self.scope["normalize_usage"] = lambda usage: usage
+        load_nodes("backend/neveai/utils/guided_learning.py", {"finish_guided_learning"}, self.scope)
         self.scope["_split_tool_calls"] = lambda calls: calls
         load_nodes("backend/neveai/utils/middleware.py", {
             "handle_responses_streaming_event", "deep_merge", "split_content_and_whitespace",
@@ -267,12 +272,58 @@ class StreamingBatchTests(ReasoningStreamTests):
         self.assertEqual(self.saved[-1]["content"], "a b")
         self.assertEqual(self.saved[-1]["output"][0]["status"], "completed")
 
+    async def test_context_error_persists_with_partial_output_even_without_a_browser(self):
+        async def body():
+            yield self.delta("Partial answer")
+            yield self.sse({"error": {"type": "server_error", "message": "Context size has been exceeded."}})
+        await self.consume_outer(body())
+        for result in (self.saved[-1], self.frames[-1]["data"]):
+            self.assertTrue(result["done"])
+            self.assertEqual(result["finish_reason"], "context_limit")
+            self.assertEqual(result["content"], "Partial answer")
+
+    async def test_last_shared_usage_saved_and_emitted_after_peers_finish(self):
+        reading = self.scope["SharedContextReading"]
+        peers = [reading() for _ in range(5)]
+        uid = self.scope["user"].id
+        for peer, (user, chat, model, n) in zip(peers, [
+            (uid, "peer-a", "local/test", 400), (uid, "peer-b", "local/test", 700),
+            (uid, "test-chat", "local/test", 501), ("other-user", "peer", "local/test", 111),
+            (uid, "different", "local/another-model", 333),
+        ]):
+            peer.update(user, chat, model, {"total_tokens": n, "context_window": 8192})
+        async def body():
+            yield self.sse({"model": "local/test", "choices": [{"delta": {"content": "Hello"}}],
+                            "usage": {"total_tokens": 350, "context_window": 8192}})
+            peers[0].close()
+            peers[1].update(uid, "peer-b", "local/test", {"total_tokens": 830, "context_window": 8192})
+            yield self.sse({"model": "local/test", "choices": [{"delta": {"content": "."}}],
+                            "usage": {"total_tokens": 351, "context_window": 8192}})
+            for peer in peers:
+                peer.close()
+            yield self.sse({"model": "local/test", "choices": [{"delta": {"content": " again"}}],
+                            "usage": {"total_tokens": 355, "context_window": 8192}})
+            yield self.sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        try:
+            await self.consume_outer(body())
+            ongoing = next(frame["data"] for frame in self.frames if not frame["data"].get("done")
+                           and frame["data"].get("usage", {}).get("total_tokens") == 355)
+            for result in (ongoing, self.saved[-1], self.frames[-1]["data"]):
+                self.assertEqual(result["usage"]["last_shared_tokens"], 1230)
+                self.assertEqual(result["usage"]["total_tokens"], 355)
+            self.assertTrue(any(f["data"].get("usage", {}).get("total_tokens") == 351 and
+                                f["data"]["usage"]["last_shared_tokens"] == 1230 for f in self.frames))
+        finally:
+            for peer in peers:
+                peer.close()
+        self.assertFalse(reading._groups)
+
     async def test_cached_usage_is_not_overwritten_and_cutoff_reason_survives_final_save(self):
         from neveai.utils.response import normalize_usage
         self.scope['normalize_usage'] = normalize_usage
         async def body():
             yield self.delta('a')
-            yield self.sse({'choices':[{'delta':{'content':'b'}}], 'timings':{'cache_n':8811,'prompt_n':4565,'predicted_n':3008,'context_window':16384}})
+            yield self.sse({'model':'local/test','choices':[{'delta':{'content':'b'}}], 'timings':{'cache_n':8811,'prompt_n':4565,'predicted_n':3008,'context_window':16384}})
             yield self.delta('c')
             yield self.sse({'choices':[{'delta':{},'finish_reason':'length'}]})
             # Some providers send the final usage after the terminal choice.
@@ -282,6 +333,7 @@ class StreamingBatchTests(ReasoningStreamTests):
         self.assertEqual(self.saved[-1]['finish_reason'], 'length')
         self.assertEqual(self.frames[-1]['data']['finish_reason'], 'length')
         self.assertEqual(self.saved[-1]['usage']['total_tokens'],16384)
+        self.assertTrue(any(f['data'].get('model') == 'local/test' and f['data']['usage']['total_tokens'] == 16384 for f in self.frames))
         for frame in self.frames:
             if frame.get('data',{}).get('usage'):
                 self.assertEqual(frame['data']['usage']['total_tokens'],16384)
@@ -305,6 +357,9 @@ class StreamingBatchTests(ReasoningStreamTests):
                     with self.assertRaises(RuntimeError):
                         await self.consume_outer(body())
                 self.assertEqual(self.saved[-1]["content"], "ab")
+                self.assertEqual(self.saved[-1].get("generationInterrupted", False), isinstance(exception, asyncio.CancelledError))
+                if isinstance(exception, asyncio.CancelledError):
+                    self.assertEqual(self.frames[-1]["data"], {"interrupted": True, "content": "ab"})
                 self.assertEqual(self.saved[-1]["output"][0]["status"], "in_progress")
                 self.assertFalse(any(f.get("data", {}).get("done") for f in self.frames))
 

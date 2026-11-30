@@ -1,20 +1,27 @@
 import { activateDeferredChatImages, isChatImageLayoutPending } from './deferredChatImage';
 
 // This barrier runs while the existing chat is hidden. It owns no visible-scroll listeners.
-export function prepareLoadedChatLayout(viewport: HTMLElement, signal: AbortSignal): Promise<boolean> {
+export function prepareLoadedChatLayout(viewport: HTMLElement, signal: AbortSignal, streaming = () => false): Promise<boolean> {
 	return new Promise(resolve => {
 		let frame = 0;
 		let stableFrames = 0;
 		let previous = '';
+		let firstFrame: number | undefined;
 		const finish = (ready: boolean) => {
 			cancelAnimationFrame(frame);
 			signal.removeEventListener('abort', abort);
 			resolve(ready);
 		};
 		const abort = () => finish(false);
-		const update = () => {
+		const update = (now: number) => {
 			if (signal.aborted || !viewport.isConnected) { finish(false); return; }
+			firstFrame ??= now;
 			viewport.scrollTop = viewport.scrollHeight;
+			// Live tokens can invalidate geometry on every frame. Reveal the measured
+			// viewport without continuing to pin the reader to the growing response.
+			if (streaming() && now - firstFrame >= 180 && viewport.clientWidth > 0 && viewport.clientHeight > 0) {
+				finish(true); return;
+			}
 			activateDeferredChatImages(viewport);
 			let imagesPending = false;
 			for (const image of viewport.querySelectorAll<HTMLImageElement>('img')) {

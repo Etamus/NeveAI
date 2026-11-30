@@ -395,6 +395,14 @@ class ChatTable:
             db.commit()
             return result
 
+    def set_message_interrupted(self, id: str, message_id: str, interrupted: bool, partial=None):
+        def update(message):
+            if message.get("error") or (interrupted and message.get("done") and not message.get("generationInterrupted")):
+                return message
+            return {**message, **(partial or {}), "done": interrupted, "generationInterrupted": interrupted}
+
+        return self._mutate_message(id, message_id, update)
+
     def add_message_status_to_chat_by_id_and_message_id(
         self, id: str, message_id: str, status: dict, db: Optional[Session] = None
     ) -> Optional[ChatModel]:

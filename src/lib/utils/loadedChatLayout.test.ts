@@ -16,16 +16,28 @@ function fixture() {
 		querySelector: () => view.pendingRender ? {} : null,
 		querySelectorAll: (selector: string) => selector === 'img' ? images : selector === 'video' ? videos : selector === '[data-message-measured="false"]' ? rows : []
 	};
+	let frameTime = 0;
 	const advance = (count = 1) => {
 		for (let i = 0; i < count; i++) {
 			const scheduled = [...frames.values()]; frames.clear();
-			for (const callback of scheduled) callback(i * 16);
+			frameTime += 16;
+			for (const callback of scheduled) callback(frameTime);
 		}
 	};
 	return { view, images, videos, rows, frames, advance };
 }
 
 describe('Hidden existing-chat layout preparation', () => {
+	it('reveals a streaming reply even when every frame changes height, then relinquishes scroll', async () => {
+		const {view, advance, frames} = fixture();
+		const ready = prepareLoadedChatLayout(view as any, new AbortController().signal, () => true);
+		view.pendingRender = true;
+		for (let i=0; i<14; i++) { view.scrollHeight += 20; advance(); }
+		expect(await ready).toBe(true);
+		expect(frames.size).toBe(0);
+		view.scrollTop = 50; view.scrollHeight += 400; advance();
+		expect(view.scrollTop).toBe(50);
+	});
 	it('waits for unknown image geometry without a five-second release or input listeners', async () => {
 		const {view, images, advance, frames} = fixture();
 		images.push({complete:false, loading:'lazy', hasAttribute:()=>false});

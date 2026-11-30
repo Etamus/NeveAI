@@ -2,6 +2,16 @@ import { NEVEAI_API_BASE_URL } from '$lib/constants';
 import { getTimeRange } from '$lib/utils';
 import { getSidebarChatSort } from '$lib/utils/sidebarChatSort';
 
+// Before a task ID exists there may never be a server-side cancellation event.
+export const persistQueuedStop = async (token: string, chatId: string, messageId: string) => {
+	const res = await fetch(`${NEVEAI_API_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/event`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+		body: JSON.stringify({ type: 'chat:tasks:cancel', data: { interrupted: true } })
+	});
+	if (!res.ok || await res.json() !== true) throw new Error('Não foi possível salvar a interrupção.');
+};
+
 export const createNewChat = async (token: string, chat: object, folderId: string | null) => {
 	let error = null;
 

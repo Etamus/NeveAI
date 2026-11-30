@@ -33,7 +33,8 @@ _EDIT = (r"melhor\w*|aprimor\w*|aperfeico\w*|otimiz\w*|refator\w*|revis\w*|"
          r"corrij\w*|corrig\w*|ajust\w*|alter\w*|edit\w*|modifi\w*|atualiz\w*|"
          r"reescrev\w*|reformul\w*|substitu\w*|troqu\w*|remov\w*|apagu\w*|exclu\w*|"
          r"preench\w*|format\w*|padroniz\w*|centraliz\w*|improve|enhance|optimi[sz]e|"
-         r"refactor|revise|correct|update|rewrite|replace|delete|polish|fix")
+         r"refactor|revise|correct|update|rewrite|replace|delete|polish|fix|"
+         r"coloque|colocar|insira|inserir|inclua|incluir|adicione|adicionar|acrescente|acrescentar|insert|append|add|put")
 _LEAD = (r"^(?:(?:por favor|please|voce pode|pode|poderia|quero(?: que(?: voce)?)?|"
          r"preciso(?: que(?: voce)?)?|gostaria (?:de|que)|can you|could you)[, :]+)*")
 
@@ -44,6 +45,33 @@ def edits_attachment(prompt):
                 or re.match(r"^(?:(?:a|o|ess[ea]|est[ea]|the|this)\s+)?(?:macro|planilha|documento|arquivo|apresentacao|workbook|document)\s+"
                             r"(?:precisa|deve|needs|should)\b", text)
                 or re.match(rf"^(?:na?|no|in the)\b[^.!?]{{0,100}}[,;:]\s*(?:{_EDIT})\b", text))
+
+
+def explicit_source_edit(prompt):
+    """Only bypass classification for commands tied to an attachment or a literal edit."""
+    from neveai.utils.document_edit_planner import (
+        parse_anchored_insertion, parse_quoted_replacement, requests_last_paragraph_removal,
+    )
+    from neveai.utils.officeagent import tracked_request
+    text = _instruction(prompt)
+    if not edits_attachment(prompt):
+        return False
+    if parse_anchored_insertion(prompt) or requests_last_paragraph_removal(prompt):
+        return True
+    if re.search(r"\b(?:sem|nao|without|don't|do not)\s+(?:editar|alterar|modificar|salvar|edit|modify|save)\b", text):
+        return False
+    if parse_quoted_replacement(prompt):
+        return True
+    try:
+        if tracked_request(prompt):
+            return True
+    except GeneratedFileError:
+        return True  # Let the document planner explain the unsupported revision.
+    return bool(re.search(
+        r"\b(?:arquivo|documento|planilha|apresentacao|anexo|paragrafo|celula|cabecalho|rodape|"
+        r"file|document|spreadsheet|attachment|workbook|paragraph|cell|header|footer)\b",
+        text,
+    ))
 
 
 def output_destination(prompt):

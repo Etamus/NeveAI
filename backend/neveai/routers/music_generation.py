@@ -8,7 +8,7 @@ The runtime and model cache are prepared lazily on the first generation.
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack
 import json
 import logging
 import mimetypes
@@ -738,7 +738,10 @@ class AceStepRuntime:
         if not prompt:
             raise ValueError("Descreva a música que deseja criar.")
 
-        async with self._generation_lock:
+        from neveai.routers.llamacpp import model_manager
+        from neveai.utils.media_standby import media_model_standby
+
+        async with self._generation_lock, AsyncExitStack() as media:
             await self.ensure_installed(progress)
             audio_plan = audio_plan or {"task_type": "text2music"}
             audio_attachments = audio_attachments or []
@@ -748,6 +751,7 @@ class AceStepRuntime:
                 await self._detect_recommended_lm_model() if use_music_lm else None
             )
             await self._ensure_generation_models(progress, lm_model=lm_model)
+            await media.enter_async_context(media_model_standby(model_manager, self._stop_server))
             try:
                 base_url = await self._start_server(progress, lm_model=lm_model)
                 await progress("Carregando o modelo...")
@@ -947,8 +951,6 @@ class AceStepRuntime:
                 if self._cancel_requested:
                     raise asyncio.CancelledError
                 raise
-            finally:
-                await self._stop_server()
 
 
 ace_step_runtime = AceStepRuntime()
@@ -976,5 +978,8 @@ async def cancel_music_generation(
         request.app.state.config.USER_PERMISSIONS,
     ):
         raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+    from neveai.utils.chat_hardware import chat_hardware
+    if chat_hardware.unscoped_cancel_is_ambiguous():
+        raise HTTPException(status_code=409, detail="Use /api/tasks/stop/{task_id} to stop this request.")
     await ace_step_runtime.cancel()
     return {"success": True}

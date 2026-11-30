@@ -380,7 +380,7 @@ async def create_downloadable_file(
     Use this only when the user asks to create, export, save, assemble, or download a
     deliverable file. Do not use it for ordinary answers that should remain chat text.
     Supported formats are txt, md, csv, json, html, css, js, ts, py, java, c, cpp,
-    h, sh, yaml, yml, xml, srt, sql, rtf, docx, xlsx, pdf, pptx, and zip.
+    h, sh, yaml, yml, xml, srt, vtt, sql, rtf, docx, xlsx, pdf, pptx, and zip.
 
     For xlsx, content should be JSON such as
     {"sheets":[{"name":"Dados","rows":[["Nome","Valor"],["A",1]]}]}.
@@ -449,7 +449,24 @@ async def create_downloadable_file(
                             json.loads(edits) if edits else None)
         edit_report = None
         report_markdown = None
-        if source_file_id:
+        from neveai.utils.legacy_office import FORMATS as LEGACY_FORMATS, legacy_plan, source_bytes, verified_conversion
+        context = __metadata__ or {}
+        legacy_inputs = [{"name": f.get("name") or f.get("filename") or (f.get("file") or {}).get("filename") or ""}
+                         for f in context.get("file_generation_inputs", context.get("files")) or [] if isinstance(f, dict)]
+        if not source_file_id and legacy_plan(context.get("user_prompt") or "", legacy_inputs, len(legacy_inputs)):
+            raise GeneratedFileError("A conversao exige o original legado verificado.")
+        if source_file_id and edits == '{"legacy_conversion":true}':
+            original = _attached_edit_source(source_file_id, context, __user__)
+            source_fmt = Path(original.filename).suffix.lower()[1:]
+            safe_name, resolved_format = _sanitize_filename(filename, file_format)
+            if LEGACY_FORMATS.get(source_fmt) != resolved_format or operands:
+                raise GeneratedFileError("Destino de conversao legado nao autorizado.")
+            data = await asyncio.to_thread(source_bytes, original.path)
+            file_bytes, edit_report, snapshot = await asyncio.to_thread(
+                verified_conversion, data, source_fmt, context.get("user_prompt") or "", source_sha256)
+            content_type = MIME_TYPES[resolved_format]
+            edit_report["source_file_id"] = original.id
+        elif source_file_id:
             from neveai.utils.document_edits import (
                 apply_document_edits,
                 inspect_document_path,
@@ -516,6 +533,7 @@ async def create_downloadable_file(
             file_bytes,
             resolved_output_format,
             "" if edit_report else content,
+            **({"original_data": snapshot.data} if edit_report and resolved_output_format in {"docx", "xlsx", "pptx", "rtf"} else {}),
         )
         validation["warnings"].extend(
             (__metadata__ or {}).get("file_generation_validation_warnings", [])

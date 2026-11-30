@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { recordIntegrationUse } from '$lib/utils/integrationSuggestions';
+	import { integrationSelection, lastTurnSelection, validSelection, type ChatIntegrationId } from '$lib/utils/chatIntegration';
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
 	import { PaneGroup, Pane, type PaneAPI } from 'paneforge';
@@ -8,7 +9,7 @@
 	import { fade } from 'svelte/transition';
 	const i18n: Writable<i18nType> = getContext('i18n');
 
-	import { afterNavigate, goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/stores';
 
 	import { get, type Unsubscriber, type Writable } from 'svelte/store';
@@ -17,9 +18,8 @@
 
 	import { chatId, chats, config, type Model, models, tags as allTags, settings, banners, user, socket, audioQueue, showControls, showCallOverlay, currentChatPage, temporaryChatEnabled, mobile, chatTitle, showArtifacts, artifactContents, tools, toolServers, terminalServers, selectedFolder, pinnedChats, showEmbeds, selectedTerminalId, showFileNavPath, showFileNavDir, activeChatIds } from '$lib/stores';
 	import {getConversationArtifacts} from '$lib/utils/artifactResults';
-	import { artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
+	import { artifactCode, artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
 
-	import { NEVEAI_API_BASE_URL } from '$lib/constants';
 
 	import {
 		convertMessagesToHistory,
@@ -46,24 +46,17 @@
 		getPinnedChatList,
 		getTagsById,
 		updateChatById,
+		persistQueuedStop,
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 	import { processWeb, processYoutubeVideo } from '$lib/apis/retrieval';
 	import { getAndUpdateUserLocation, updateUserSettings } from '$lib/apis/users';
-	import { chatCompleted, chatAction, generateMoACompletion, stopTask, getTaskIdsByChatId, getModels } from '$lib/apis';
+	import { chatCompleted, chatAction, generateMoACompletion, stopTask, getTaskIdsByChatId } from '$lib/apis';
 	import { getTools } from '$lib/apis/tools';
 	import { getModelById } from '$lib/apis/models';
 	import { createOpenAITextStream } from '$lib/apis/streaming';
-	import {
-		getLoadedLocalModels,
-		getMmProjFiles,
-		getLlamaCppStatus,
-		loadLocalModel,
-		normalizeLlamaCppErrorMessage,
-		unloadLocalModel,
-		type LocalModel
-	} from '$lib/apis/llamacpp';
+	import { getMmProjFiles, MODEL_SWITCH_BUSY } from '$lib/apis/llamacpp';
 	import { findMatchingMmproj } from '$lib/utils/mmproj';
 	import { getMessageAnchorScrollTop, getMessageScrollAnchor } from '$lib/utils/messageScrollAnchor';
 	import { prepareUserMessageImageLayout } from '$lib/utils/userMessageImageLayout';
@@ -97,12 +90,18 @@
 	import Sidebar from '../icons/Sidebar.svelte';
 	import Image from '../common/Image.svelte';
 	import { getBanners } from '$lib/apis/configs';
+	import { liveReply, takeLiveView, rememberLiveView, restoreLiveReply, mergeReplyFiles, recordReplyFiles, hasPendingPeer } from '$lib/utils/liveChatReplies';
 
 	export let chatIdProp = '';
 
 	let loading = true;
 	let loadedChatViewportReady = !chatIdProp;
-	let deferLoadedChatMessages = false;
+	let chatNavigation = 0;
+	let installingHistory = false;
+	let restoringComposer = false;
+	const filesDuringRead = new Map<string, {replace: boolean; files: any[]}>();
+	let displayedChatId = '';
+	let terminalRevision = 0;
 
 	const eventTarget = new EventTarget();
 	let controlPane: PaneAPI | undefined;
@@ -111,7 +110,9 @@
 	let messageInput: MessageInput | undefined;
 
 	let autoScroll = true;
-	let reopenedTurnId: string | null = null;
+	let loadedReplyId: string | null = null;
+	let detachedReplyId: string | null = null;
+	const readingDetachedReply = () => detachedReplyId !== null && detachedReplyId === history.currentId;
 	let anchoredGeneratingMessageId: string | null = null;
 	let visualMediaGenerationAnchorId: string | null = null;
 	let showScrollToBottomButton = false;
@@ -188,10 +189,6 @@
 		localStorage.setItem('neveai.videoDuration', videoGenerationDuration);
 		localStorage.setItem('neveai.videoAspectRatio', videoGenerationAspectRatio);
 	}
-	let previousMediaGenerationEnabled =
-		stableDiffusionEnabled || musicGenerationEnabled || videoGenerationEnabled || model3dEnabled;
-	let stableDiffusionStandbyModel: LocalModel | null = null;
-	let restoringStableDiffusionStandbyModel = false;
 	let thinkingEnabled = true;
 	let thinkingUnlimitedEnabled = false;
 	let thinkingExtendedEnabled = true;
@@ -200,7 +197,6 @@
 	let showCommands = false;
 
 	let generating = false;
-	let modelLoading = false;
 	let dragged = false;
 	let generationController: AbortController | null = null;
 
@@ -249,6 +245,7 @@
 	};
 
 	const flushContentBuffers = () => {
+		_flushRAF = null;
 		let hasChanges = false;
 		let changedMessageId = null;
 		for (const [msgId, bufContent] of _contentBuffers) {
@@ -266,12 +263,12 @@
 				scheduleStreamingAwareScrollToBottom(changedMessageId);
 			}
 		}
-		// Continue RAF loop while buffers exist
-		if (_contentBuffers.size > 0) {
-			_flushRAF = requestAnimationFrame(flushContentBuffers);
-		} else {
-			_flushRAF = null;
-		}
+	};
+
+	const discardContentBuffers = () => {
+		if (_flushRAF !== null) cancelAnimationFrame(_flushRAF);
+		_flushRAF = null;
+		_contentBuffers.clear();
 	};
 
 	const startContentFlush = () => {
@@ -288,34 +285,7 @@
 		}
 	};
 
-	const CONTEXT_SIZE_ERROR_MESSAGE = 'O tamanho do contexto foi excedido.';
-
-	const stringifyError = (error: unknown) => {
-		if (typeof error === 'string') return error;
-		try {
-			return JSON.stringify(error);
-		} catch {
-			return `${error ?? ''}`;
-		}
-	};
-
-	const normalizeContextSizeErrorMessage = (message: unknown) => {
-		const text = stringifyError(message);
-		const lower = text.toLowerCase();
-		if (
-			text.includes(CONTEXT_SIZE_ERROR_MESSAGE) ||
-			lower.includes('exceed_context_size_error') ||
-			lower.includes('context size has been exceeded') ||
-			lower.includes('exceeds the available context size') ||
-			(lower.includes('n_prompt_tokens') && lower.includes('n_ctx'))
-		) {
-			return CONTEXT_SIZE_ERROR_MESSAGE;
-		}
-		return text;
-	};
-
-	const isContextSizeError = (error: unknown) =>
-		normalizeContextSizeErrorMessage(error) === CONTEXT_SIZE_ERROR_MESSAGE;
+	import { normalizeContextSizeErrorMessage, isContextSizeError } from '$lib/utils/contextLimit';
 
 	const discardFailedContextTurn = () => {
 		const failedResponse = history?.currentId ? history.messages[history.currentId] : null;
@@ -323,8 +293,7 @@
 			!failedResponse ||
 			failedResponse.role !== 'assistant' ||
 			failedResponse.content ||
-			!failedResponse.error ||
-			!isContextSizeError(failedResponse.error)
+			!(failedResponse.finish_reason === 'context_limit' || isContextSizeError(failedResponse.error))
 		) {
 			return false;
 		}
@@ -376,109 +345,6 @@
 	let params: Record<string, any> = {};
 
 
-	const hasActiveChatResponse = () => {
-		const currentMessage = history?.currentId ? history.messages[history.currentId] : null;
-		return Boolean(
-			taskIds ||
-				generating ||
-				(currentMessage?.role === 'assistant' && currentMessage?.done !== true)
-		);
-	};
-
-	const showLocalModelLoadError = (err: any) => {
-		const error = normalizeLlamaCppErrorMessage(err, 'Falha ao carregar modelo');
-		if (error.includes('Predição de tokens')) {
-			toast.error(error);
-			return;
-		}
-
-		toast.error($i18n.t('Failed to verify/load model: {{error}}', { error }));
-	};
-
-	const restoreStableDiffusionStandbyModel = async () => {
-		if (restoringStableDiffusionStandbyModel || !stableDiffusionStandbyModel) return;
-		if (
-			stableDiffusionEnabled ||
-			musicGenerationEnabled ||
-			videoGenerationEnabled ||
-			hasActiveChatResponse()
-		)
-			return;
-
-		const standbyModel = stableDiffusionStandbyModel;
-		restoringStableDiffusionStandbyModel = true;
-		modelLoading = true;
-
-		try {
-			const loadedModels = await getLoadedLocalModels(localStorage.token);
-			if (loadedModels.some((loadedModel) => loadedModel.id === standbyModel.id)) {
-				stableDiffusionStandbyModel = null;
-				return;
-			}
-
-			const currentlyLoaded = loadedModels[0] ?? null;
-			toast.info($i18n.t('Loading model... Please wait.'));
-
-			if (currentlyLoaded) {
-				try {
-					await unloadLocalModel(localStorage.token, currentlyLoaded.id, $models.find((model) => model.id === currentlyLoaded.id)?.name);
-				} catch (unloadErr) {
-					console.warn(
-						'Could not explicitly unload previous model (may already be inactive):',
-						unloadErr
-					);
-				}
-			}
-
-			const standbyLoadPreferences = getLocalModelLoadPreferences();
-			const standbyCacheType =
-				standbyLoadPreferences.cache === 'default' ? 'f16' : standbyLoadPreferences.cache;
-			const standbyTokenPrediction = normalizeLocalTokenPrediction(
-				standbyLoadPreferences.tokenPrediction
-			);
-			const standbyContextShift = normalizeLocalContextShift(standbyLoadPreferences.contextShift);
-			const standbySpeculativePreference =
-				standbyLoadPreferences.speculative;
-			const standbySpeculativeDecoding =
-				isLocalContextShiftEnabled(standbyContextShift) ||
-				isLocalTokenPredictionEnabled(standbyTokenPrediction)
-					? 'off'
-					: normalizeLocalSpeculativeDecoding(standbySpeculativePreference);
-
-			await loadLocalModel(
-				localStorage.token,
-				standbyModel.filename,
-				standbyModel.n_gpu_layers ?? -1,
-				standbyModel.context_auto ? 0 : standbyModel.n_ctx ?? 8192,
-				standbyModel.mmproj_filename ?? null,
-				standbyCacheType,
-				standbySpeculativeDecoding,
-				isLocalContextShiftEnabled(standbyContextShift) ? 'off' : standbyTokenPrediction,
-				standbyContextShift,
-				$models.find((model) => model.id === standbyModel.id)?.name ?? standbyModel.filename.replace(/\.gguf$/i, ''),
-				standbyModel.prioritize_gpu ?? false
-			);
-
-			stableDiffusionStandbyModel = null;
-			models.set(await getModels(localStorage.token, null, false, true));
-			toast.success($i18n.t('Model loaded successfully!'));
-		} catch (err: any) {
-			console.error('Failed to restore Stable Diffusion standby model:', err);
-			showLocalModelLoadError(err);
-		} finally {
-			restoringStableDiffusionStandbyModel = false;
-			modelLoading = false;
-		}
-	};
-
-	$: {
-		const mediaGenerationEnabled =
-			stableDiffusionEnabled || musicGenerationEnabled || videoGenerationEnabled || model3dEnabled;
-		if (previousMediaGenerationEnabled && !mediaGenerationEnabled) {
-			void restoreStableDiffusionStandbyModel();
-		}
-		previousMediaGenerationEnabled = mediaGenerationEnabled;
-	}
 
 	// Message queue for storing messages while generating
 	let messageQueue: {
@@ -489,15 +355,56 @@
 		imageModeDisplay?: ImageModeDisplay;
 	}[] = [];
 
+	let queueCheck = 0;
+	const settleChatQueue = async ({knownIdle = false, confirmFinishedTasks = false} = {}) => {
+		const check = ++queueCheck;
+		const navigation = chatNavigation;
+		const owner = $chatId;
+		const current = () => check === queueCheck && navigation === chatNavigation && owner === $chatId;
+		const needsCheck = () => messageQueue.length > 0 || (confirmFinishedTasks && taskIds?.length);
+		if (!needsCheck() || (taskIds?.length && hasPendingPeer(history))) return;
+		if (!knownIdle && !$temporaryChatEnabled) {
+			// A terminal socket event precedes removal of its task on the server.
+			// Retry only for a waiting send or a stale task seen while reopening.
+			let delay = 150;
+			while (current() && needsCheck()) {
+				const result = await getTaskIdsByChatId(localStorage.token, owner).catch(() => null);
+				if (!current() || !needsCheck()) return;
+				if (Array.isArray(result?.task_ids)) {
+					taskIds = result.task_ids.length ? result.task_ids : null;
+					if (!taskIds) break;
+					if (hasPendingPeer(history)) return; // The peer's completion will wake the queue.
+				}
+				await new Promise(resolve => setTimeout(resolve, delay));
+				delay = Math.min(delay * 2, 2000);
+			}
+		}
+		if (!current() || !messageQueue.length) return;
+		const batch = messageQueue;
+		messageQueue = [];
+		files = batch.flatMap(m => m.files);
+		await submitPrompt(batch.map(m => m.prompt).join('\n\n'), {
+			features: batch[0]?.features ?? null,
+			imageModeDisplay: batch.length === 1 ? batch[0].imageModeDisplay : undefined
+		});
+	};
+
 	$: if (chatIdProp) {
 		navigateHandler();
 	}
 
 	const navigateHandler = async () => {
+		const navigation = ++chatNavigation;
+		const revisionAtStart = terminalRevision;
+		filesDuringRead.clear();
+		displayedChatId = '';
+		discardContentBuffers();
+		installingHistory = restoringComposer = true;
+		firstChatPreparation?.abort();
+		integrationOwner = null;
 		loadedChatLayoutController?.abort();
 		loading = true;
 		loadedChatViewportReady = false;
-		deferLoadedChatMessages = true;
 
 		// Save current queue to sessionStorage before navigating away
 		if (messageQueue.length > 0 && $chatId) {
@@ -529,7 +436,7 @@
 				if (!$temporaryChatEnabled) {
 					messageInput?.setText(input.prompt);
 					files = input.files;
-					selectedToolIds = input.selectedToolIds;
+					selectedToolIds = input.selectedToolIds ?? [];
 					webSearchEnabled = input.webSearchEnabled;
 					deepSearchEnabled = input.deepSearchEnabled ?? false;
 					learningEnabled = input.learningEnabled ?? false;
@@ -547,23 +454,40 @@
 		};
 
 		const loadedChatId = chatIdProp;
-		const loaded = loadedChatId && await loadChat();
-		if (chatIdProp !== loadedChatId) return;
+		const current = () => navigation === chatNavigation && chatIdProp === loadedChatId && $chatId === loadedChatId;
+		const loaded = loadedChatId && await loadChat(navigation);
+		if (!current()) return;
 		if (loaded) {
 			loading = false;
-			flushSync();
-			await setDefaults();
+			const layoutReady = (loaded.warmLayout ?? prepareLoadedChatBottom(loadedChatId)).then(ready => {
+				if (ready && current()) loadedChatViewportReady = true;
+				return ready;
+			});
+			await setDefaults().catch(error => console.warn('Could not restore chat defaults', error));
+			if (!current()) return;
+			const restoreIntegration = () => {
+				let selection = lastTurnSelection(history);
+				try {
+					const stored = JSON.parse(localStorage.getItem(integrationKey(loadedChatId)) ?? 'null');
+					if (validSelection(stored)) selection = stored;
+				} catch {}
+				if (selection) {
+					setNativeIntegration(selection.native);
+					selectedToolIds = selection.tools;
+				}
+				integrationOwner = loadedChatId;
+			};
 			// Prepare passive drafts before measuring; queued sends retain their existing order.
-			if (!sessionStorage.getItem(`chat-queue-${chatIdProp}`)) restoreInputDraft();
-			// Paint the spinner between the hidden composer and message-list mounts.
-			await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-			if (chatIdProp !== loadedChatId || $chatId !== loadedChatId) return;
-			deferLoadedChatMessages = false;
-			if (!(await prepareLoadedChatBottom(loadedChatId))) return;
-			if (chatIdProp !== loadedChatId || $chatId !== loadedChatId) return;
-			loadedChatViewportReady = true;
+			if (!sessionStorage.getItem(`chat-queue-${chatIdProp}`)) {
+				restoreInputDraft();
+				restoreIntegration();
+			}
+			const tasksKnown = await loaded.tasksReady;
+			if (!(await layoutReady) || !current()) return;
+			restoringComposer = false;
 
 			await tick();
+			if (!current()) return;
 
 			// Restore queue from sessionStorage
 			const storedQueueData = sessionStorage.getItem(`chat-queue-${chatIdProp}`);
@@ -573,26 +497,18 @@
 
 					if (restoredQueue.length > 0) {
 						sessionStorage.removeItem(`chat-queue-${chatIdProp}`);
-						// Check if there are pending tasks (still generating)
-						const hasPendingTask = taskIds !== null && taskIds.length > 0;
-						if (!hasPendingTask) {
-							// No pending tasks - process the queue
-							files = restoredQueue.flatMap((m) => m.files);
-							await tick();
-							const combinedPrompt = restoredQueue.map((m) => m.prompt).join('\n\n');
-							await submitPrompt(combinedPrompt, {
-								features: restoredQueue.at(0)?.features ?? null,
-								imageModeDisplay: restoredQueue.length === 1 ? restoredQueue[0].imageModeDisplay : undefined
-							});
-						} else {
-							// Has pending tasks - show as queued (chatCompletedHandler will process)
-							messageQueue = restoredQueue;
-						}
+						messageQueue = restoredQueue;
+						if (tasksKnown && !taskIds && terminalRevision === revisionAtStart) await settleChatQueue({knownIdle:true});
+						else void settleChatQueue();
 					}
 				} catch (e) {}
 			}
 
-			if (storedQueueData) restoreInputDraft();
+			if (!current()) return;
+			if (storedQueueData) {
+				restoreInputDraft();
+				restoreIntegration();
+			}
 
 			const chatInput = document.getElementById('chat-input');
 			chatInput?.focus({ preventScroll: true });
@@ -663,15 +579,21 @@
 		}
 	};
 
-	type ChatIntegrationId =
-		| 'web_search'
-		| 'deep_search'
-		| 'guided_learning'
-		| 'file_generation'
-		| 'stable_diffusion'
-		| 'music_generation'
-		| 'video_generation'
-		| 'model3d_generation';
+	let integrationOwner: string | null = null;
+	const integrationKey = (id: string) => `neveai.chat-integration:${$user?.id ?? ''}:${id}`;
+	$: if (integrationOwner && integrationOwner === $chatId && !$temporaryChatEnabled) {
+		const selection = integrationSelection({
+			web_search: webSearchEnabled, deep_search: deepSearchEnabled, guided_learning: learningEnabled,
+			file_generation: fileGenerationEnabled, stable_diffusion: stableDiffusionEnabled,
+			music_generation: musicGenerationEnabled, video_generation: videoGenerationEnabled,
+			model3d_generation: model3dEnabled
+		}, selectedToolIds);
+		try {
+			const key = integrationKey(integrationOwner);
+			const value = JSON.stringify(selection);
+			if (localStorage.getItem(key) !== value) localStorage.setItem(key, value);
+		} catch {}
+	}
 
 	const normalizeExclusiveFeatureToggles = (preferred?: ChatIntegrationId) => {
 		const enabledIntegrations: ChatIntegrationId[] = [
@@ -721,8 +643,11 @@
 	};
 
 	const setDefaults = async () => {
+		const navigation = chatNavigation;
 		if (!$tools) {
+			const target = $chatId;
 			tools.set(await getTools(localStorage.token));
+			if ($chatId !== target || navigation !== chatNavigation) return;
 		}
 		if (selectedModels.length !== 1 && !atSelectedModel) {
 			return;
@@ -796,6 +721,7 @@
 			if (Object.keys(params).length === 0) {
 				try {
 					const fullModel = await getModelById(localStorage.token, model.id);
+					if (navigation !== chatNavigation || (atSelectedModel?.id ?? selectedModels[0]) !== model.id) return;
 					const modelParams = fullModel?.params ?? {};
 					const samplingKeys = [
 						'system',
@@ -885,19 +811,60 @@
 		}
 	};
 
+	const finishStoppedMessage = (message, interrupted: boolean, finalContent?: string) => {
+		message.content = finalContent ?? _contentBuffers.get(message.id) ?? message.content;
+		stopContentFlush(message.id);
+		if (interrupted && !message.done && !message.error) message.generationInterrupted = true;
+		message.done = true;
+		history.messages[message.id] = message;
+		releaseGeneratingMessageAnchor(message.id);
+	};
+
 	const chatEventHandler = async (event, cb) => {
 		if (event.chat_id === $chatId) {
 			const type = event?.data?.type ?? null;
 			const data = event?.data?.data ?? null;
+			if ((type === 'chat:completion' && data?.done) || type === 'chat:tasks:cancel') terminalRevision++;
+			if (type === 'files' || type === 'chat:message:files') {
+				if (!event.message_id || !Array.isArray(data?.files)) return;
+				const update = {replace: type === 'chat:message:files', files: data.files};
+				if (installingHistory) recordReplyFiles(filesDuringRead, event.message_id, update);
+				if ((!loading || !installingHistory) && history.messages[event.message_id]) {
+					history.messages[event.message_id].files = mergeReplyFiles(history.messages[event.message_id].files, update);
+				}
+				return;
+			}
+			// The layout listener checkpoints cumulative replies until the requested history is installed.
+			if (installingHistory && ['chat:completion', 'chat:tasks:cancel'].includes(event?.data?.type)) {
+				if (!loading && history.messages[event.message_id]) {
+					// During revalidation the warm transcript is read-only: paint the event but
+					// do not run completion side effects (in particular, saving the old history).
+					const message = history.messages[event.message_id];
+					const payload = event.data.data;
+					if (typeof payload?.content === 'string') message.content = payload.content;
+					if (payload?.output) message.output = payload.output;
+					if (payload?.done || event.data.type === 'chat:tasks:cancel') message.done = true;
+					history.messages[event.message_id] = message;
+				}
+				return;
+			}
+			const navigation = chatNavigation;
 
 			// Skip tick() for high-frequency streaming events to prevent backlog
 			if (type !== 'chat:completion' && type !== 'chat:message:delta' && type !== 'message') {
 				await tick();
 			}
+			if (event.chat_id !== $chatId || navigation !== chatNavigation) return;
 
 			let message = history.messages[event.message_id];
 
 			if (message) {
+				if (message.generationInterrupted && message.done &&
+					['status', 'chat:completion', 'chat:message:delta', 'message'].includes(type)) return;
+				if (loadedReplyId === message.id && (type === 'chat:completion' || type === 'chat:message:delta' || type === 'message')) {
+					detachedReplyId = message.id;
+					autoScroll = false;
+				}
 				if (type === 'status') {
 					if (message?.statusHistory) {
 						const lastStatus = message.statusHistory.at(-1);
@@ -919,13 +886,13 @@
 					chatCompletionEventHandler(data, message, event.chat_id);
 					return; // handled by chatCompletionEventHandler
 				} else if (type === 'chat:tasks:cancel') {
-					taskIds = null;
-					const responseMessage = history.messages[history.currentId];
-					// Set all response messages to done
-					for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-						history.messages[messageId].done = true;
-						releaseGeneratingMessageAnchor(messageId);
+					finishStoppedMessage(message, data?.interrupted === true, data?.content);
+					const current = history.messages[history.currentId];
+					const siblings = history.messages[message.parentId]?.childrenIds ?? [];
+					if (current?.parentId === message.parentId && !siblings.some(id => history.messages[id]?.done === false)) {
+						taskIds = null;
 					}
+					return;
 				} else if (type === 'chat:message:delta' || type === 'message') {
 					// Buffer content outside Svelte proxy to avoid reactive cascade per token
 					if (!_contentBuffers.has(event.message_id)) {
@@ -939,8 +906,6 @@
 					return; // handled by content buffer flush
 				} else if (type === 'chat:message' || type === 'replace') {
 					message.content = data.content;
-				} else if (type === 'chat:message:files' || type === 'files') {
-					message.files = data.files;
 				} else if (type === 'chat:message:embeds' || type === 'embeds') {
 					message.embeds = data.embeds;
 				} else if (type === 'chat:message:error') {
@@ -1894,6 +1859,7 @@
 
 		const showControlsSubscribe = showControls.subscribe(async (value) => {
 			await tick();
+			if (value !== $showControls) return;
 			if (controlPane && !$mobile) {
 				try {
 					if (value) {
@@ -1937,7 +1903,7 @@
 				if (!newChatSelectionReady && $page.url.pathname === '/') await restoreNewChatModels();
 			}
 
-			if (storageChatInput) {
+			if (!chatIdProp && storageChatInput) {
 				prompt = '';
 				messageInput?.setText('');
 
@@ -1958,7 +1924,7 @@
 					if (!$temporaryChatEnabled) {
 						messageInput?.setText(input.prompt);
 						files = input.files;
-						selectedToolIds = input.selectedToolIds;
+						selectedToolIds = input.selectedToolIds ?? [];
 						webSearchEnabled = input.webSearchEnabled;
 						deepSearchEnabled = input.deepSearchEnabled ?? false;
 						learningEnabled = input.learningEnabled ?? false;
@@ -1982,6 +1948,9 @@
 
 		return () => {
 			try {
+				firstChatPreparation?.abort();
+				chatNavigation++;
+				discardContentBuffers();
 				showControlsSubscribe();
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
@@ -2078,6 +2047,30 @@
 	};
 
 	let contentsDebounceTimer = null;
+
+	beforeNavigate(({ from, to }) => {
+		const id = displayedChatId;
+		if (id ? to?.params?.id === id : from?.url.pathname === to?.url.pathname) return;
+		const tip = history.messages[history.currentId];
+		if (!installingHistory && !$temporaryChatEnabled && $chatId && tip?.role === 'assistant' &&
+			(tip.done === false || taskIds?.length || $activeChatIds.has($chatId))) {
+			rememberLiveView($chatId, history, selectedModels, $chatTitle);
+		}
+		if (id && !$temporaryChatEnabled) {
+			if (messageQueue.length) sessionStorage.setItem(`chat-queue-${id}`, JSON.stringify(messageQueue));
+			if ($showArtifacts && $showControls && $artifactSelection) sessionStorage.setItem(`chat-open-artifact:${id}`, $artifactSelection);
+			else sessionStorage.removeItem(`chat-open-artifact:${id}`);
+		}
+		clearTimeout(contentsDebounceTimer);
+		contentsDebounceTimer = null;
+		if ($showArtifacts) {
+			showArtifacts.set(false);
+			showControls.set(false);
+		}
+		artifactSelection.set(null);
+		artifactCode.set(null);
+		artifactContents.set([]);
+	});
 
 	const onHistoryChange = (history, artifactsEnabled, selectedArtifact = null, panelActive = false) => {
 		const current = history?.messages?.[history?.currentId];
@@ -2218,6 +2211,11 @@
 	};
 
 	const initNewChat = async () => {
+		const navigation = chatNavigation;
+		if ($page.url.pathname !== '/') return;
+		displayedChatId = '';
+		firstChatPreparation?.abort();
+		integrationOwner = null;
 		cancelBottomNavigation?.();
 		console.log('initNewChat');
 		if ($user?.role !== 'admin' && $user?.permissions?.chat?.temporary_enforced) {
@@ -2237,6 +2235,7 @@
 			await temporaryChatEnabled.set(false);
 		}
 		await restoreNewChatModels();
+		if (navigation !== chatNavigation || $page.url.pathname !== '/') return;
 
 		if ($mobile) {
 			await showControls.set(false);
@@ -2244,10 +2243,9 @@
 		await showCallOverlay.set(false);
 		await showArtifacts.set(false);
 
-		if ($page.url.pathname.includes('/c/')) {
-			window.history.replaceState(history.state, '', `/`);
-		}
+		if (navigation !== chatNavigation || $page.url.pathname !== '/') return;
 
+		loadedReplyId = detachedReplyId = null;
 		autoScroll = true;
 		anchoredGeneratingMessageId = null;
 		visualMediaGenerationAnchorId = null;
@@ -2323,7 +2321,7 @@
 		setTimeout(() => chatInput?.focus(), 0);
 	};
 
-	const loadChat = async () => {
+	const loadChat = async (navigation: number) => {
 		cancelBottomNavigation?.();
 		const requestedId = chatIdProp;
 		chatId.set(requestedId);
@@ -2333,19 +2331,52 @@
 			temporaryChatEnabled.set(false);
 		}
 
-		const loadedChat = await getChatById(localStorage.token, requestedId).catch(() => null);
-		if ($chatId !== requestedId || chatIdProp !== requestedId) return false;
+		const currentNavigation = () => navigation === chatNavigation && $chatId === requestedId && chatIdProp === requestedId;
+		const readStarted = performance.now();
+		const revision = terminalRevision;
+		const restoreSnapshot = () => {
+			for (const message of Object.values(history.messages) as any[]) {
+				restoreLiveReply(requestedId, message, readStarted);
+				const files = filesDuringRead.get(message.id);
+				if (files) message.files = mergeReplyFiles(message.files, files);
+			}
+		};
+		const taskLookup = getTaskIdsByChatId(localStorage.token, requestedId).catch(() => null);
+		const chatLookup = getChatById(localStorage.token, requestedId).catch(() => null);
+		const warm = takeLiveView(requestedId);
+		let warmLayout: Promise<boolean> | undefined;
+		// A fast local read mounts the authoritative transcript only once. On a busy
+		// backend reveal the view we just left instead of extending the spinner.
+		const warmTimer = warm && setTimeout(() => {
+			if (!currentNavigation()) return;
+			history = warm.history;
+			restoreSnapshot();
+			selectedModels = warm.models;
+			chatTitle.set(warm.title);
+			loadedReplyId = detachedReplyId = history.currentId;
+			autoScroll = false;
+			anchoredGeneratingMessageId = visualMediaGenerationAnchorId = null;
+			generationBottomSpacerHeight = 0;
+			loading = false;
+			warmLayout = prepareLoadedChatBottom(requestedId).then(ready => {
+				if (ready && currentNavigation()) loadedChatViewportReady = true;
+				return ready;
+			});
+		}, 65);
+		const loadedChat = await chatLookup;
+		if (warmTimer) clearTimeout(warmTimer);
+		if (!currentNavigation()) return false;
 		chat = loadedChat;
 
 		if (chat) {
-			const loadedTags = await getTagsById(localStorage.token, requestedId).catch(() => []);
-			if ($chatId !== requestedId || chatIdProp !== requestedId) return false;
-			tags = loadedTags;
+			tags = [];
+			void getTagsById(localStorage.token, requestedId).then(value => {
+				if ($chatId === requestedId && chatIdProp === requestedId) tags = value;
+			}).catch(() => {});
 
 			const chatContent = chat.chat;
 
 			if (chatContent) {
-				console.log(chatContent);
 
 				selectedModels =
 					(chatContent?.models ?? undefined) !== undefined
@@ -2362,13 +2393,21 @@
 					(chatContent?.history ?? undefined) !== undefined
 						? chatContent.history
 						: convertMessagesToHistory(chatContent.messages);
+				restoreSnapshot();
+				filesDuringRead.clear();
+				displayedChatId = requestedId;
+				installingHistory = false;
 
 				chatTitle.set(chatContent.title);
 
 				params = chatContent?.params ?? {};
 				chatFiles = chatContent?.files ?? [];
 
-				autoScroll = true;
+				const tip = history.messages[history.currentId];
+				loadedReplyId = tip?.role === 'assistant' ? tip.id : null;
+				detachedReplyId = tip?.done === false || $activeChatIds.has(requestedId) ? loadedReplyId : null;
+				cancelMessagesBottomWheelLock();
+				autoScroll = !readingDetachedReply();
 				anchoredGeneratingMessageId = null;
 				visualMediaGenerationAnchorId = null;
 				showScrollToBottomButton = false;
@@ -2379,28 +2418,43 @@
 				lastMessagesScrollTop = 0;
 				generationSpacerUpwardScrollIntentUntil = 0;
 
-				// Update artifact contents synchronously before tick() so that Artifacts.svelte
-				// mounts with the correct content (prevents stale preview from previous chat)
-				getContents();
-
-				await tick();
-
-				const taskRes = await getTaskIdsByChatId(localStorage.token, requestedId).catch(() => null);
-				if ($chatId !== requestedId || chatIdProp !== requestedId) return false;
-				taskIds = taskRes?.task_ids?.length ? taskRes.task_ids : null;
-				const current = history.messages[history.currentId];
-				reopenedTurnId = taskIds && current?.role === 'assistant' && !current.done ? current.id : null;
-				if (reopenedTurnId) autoScroll = false;
-				for (const message of Object.values(history.messages) as any[]) {
-					if (message?.role !== 'assistant') continue;
-					// Keep unfinished replies in the active turn live; do not revive completed siblings.
-					if (!taskIds || message.parentId !== current?.parentId) message.done = true;
+				const artifactId = sessionStorage.getItem(`chat-open-artifact:${requestedId}`);
+				if (artifactId) {
+					const entries = getConversationArtifacts(history, [], artifactId, true);
+					if (entries.some(entry => entry.id === artifactId)) {
+						artifactSelection.set(artifactId);
+						artifactContents.set(entries);
+						showControls.set(true);
+						showArtifacts.set(true);
+					} else sessionStorage.removeItem(`chat-open-artifact:${requestedId}`);
 				}
-				history = history;
 
-				await tick();
-
-				return true;
+				const tasksReady = taskLookup.then(async taskRes => {
+					if (!currentNavigation() || !Array.isArray(taskRes?.task_ids)) return false;
+					if (terminalRevision !== revision && taskRes.task_ids.length) {
+						const latest = await getTaskIdsByChatId(localStorage.token, requestedId).catch(() => null);
+						if (!currentNavigation()) return false;
+						if (Array.isArray(latest?.task_ids)) taskRes = latest;
+					}
+					const current = history.messages[history.currentId];
+					taskIds = taskRes.task_ids.length ? taskRes.task_ids : null;
+					if (taskIds && loadedReplyId && current?.id === loadedReplyId) {
+						detachedReplyId = loadedReplyId;
+						autoScroll = false;
+					}
+					for (const message of Object.values(history.messages) as any[]) {
+						if (message?.role !== 'assistant') continue;
+						const live = liveReply(requestedId, message.id);
+						if (live && !live.done && live.updated >= readStarted) continue;
+						if (!taskIds || message.parentId !== current?.parentId) message.done = true;
+					}
+					history = history;
+					if (taskIds && terminalRevision !== revision && !hasPendingPeer(history)) {
+						void settleChatQueue({confirmFinishedTasks:true});
+					}
+					return true;
+				});
+				return {tasksReady, warmLayout};
 			} else {
 				return null;
 			}
@@ -2409,7 +2463,7 @@
 
 	const scrollToBottom = async (behavior: ScrollBehavior = 'auto') => {
 		await tick();
-		if (cancelBottomNavigation) return;
+		if (cancelBottomNavigation || readingDetachedReply()) return;
 		if (messagesContainerElement) {
 			messagesContainerElement.scrollTo({
 				top: messagesContainerElement.scrollHeight,
@@ -2461,7 +2515,7 @@
 			// The composer mounted before the transcript; synchronize its reading gap while hidden.
 			messagesContainerElement.closest('#chat-pane')?.querySelector('[data-composer-root]')
 				?.dispatchEvent(new Event(SYNC_COMPOSER_LAYOUT));
-			const ready = await prepareLoadedChatLayout(messagesContainerElement, controller.signal);
+			const ready = await prepareLoadedChatLayout(messagesContainerElement, controller.signal, () => Boolean(detachedReplyId));
 			if (!ready || $chatId !== expectedChatId) return false;
 			updateScrollStateFromContainer({ updateAutoScroll: true });
 			return true;
@@ -2513,7 +2567,7 @@
 	const updateScrollStateFromContainer = ({
 		updateAutoScroll = !anchoredGeneratingMessageId
 	}: { updateAutoScroll?: boolean } = {}) => {
-		if (cancelBottomNavigation || (reopenedTurnId && reopenedTurnId === history.currentId && !history.messages[reopenedTurnId]?.done)) updateAutoScroll = false;
+		if (cancelBottomNavigation || readingDetachedReply()) updateAutoScroll = false;
 		if (!messagesContainerElement) {
 			showScrollToBottomButton = false;
 			return;
@@ -2709,6 +2763,7 @@
 
 	const primeGeneratingMessageAnchor = (trackedMessageId?: string | null) => {
 		if (!trackedMessageId) return;
+		loadedReplyId = detachedReplyId = null;
 		lastGenerationContentHeight = null;
 
 		anchoredGeneratingMessageId = trackedMessageId;
@@ -3024,7 +3079,7 @@
 	};
 
 	const clampMessagesBottomWheelJitter = () => {
-		if (!messagesContainerElement || Date.now() > messagesBottomWheelLockUntil) {
+		if (!messagesContainerElement || readingDetachedReply() || Date.now() > messagesBottomWheelLockUntil) {
 			return false;
 		}
 
@@ -3064,6 +3119,7 @@
 		if (messagesContainerElement?.hasAttribute(RESIDUAL_CHAT_SCROLL_ATTRIBUTE)) return;
 		cancelBottomNavigation?.();
 		if (!messagesContainerElement) return;
+		if (readingDetachedReply()) return;
 		if (event.defaultPrevented || event.ctrlKey) return;
 		if (anchoredGeneratingMessageId && visualMediaGenerationAnchorId !== anchoredGeneratingMessageId) {
 			// A code/reasoning block retains its own scrolling, including its boundary behavior.
@@ -3470,7 +3526,7 @@
 			});
 		}
 		if (!anchoredGeneratingMessageId) {
-			autoScroll = isMessagesContainerAtBottom();
+			autoScroll = !readingDetachedReply() && isMessagesContainerAtBottom();
 		}
 
 		scrollToBottomButtonSuppressTimer = setTimeout(
@@ -3483,6 +3539,8 @@
 		);
 	};
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
+		const navigation = chatNavigation;
+		const current = () => navigation === chatNavigation && $chatId === _chatId;
 		const res = modelId === legacyLearningId || isStandaloneMediaId(modelId) ? null : await chatCompleted(localStorage.token, {
 			model: modelId,
 			messages: messages.map((m) => ({
@@ -3505,7 +3563,7 @@
 			return null;
 		});
 
-		if ($chatId !== _chatId) return;
+		if (!current()) return;
 		if (res !== null && res.messages) {
 			// Update chat history with the new messages
 			for (const message of res.messages) {
@@ -3524,40 +3582,27 @@
 
 		await tick();
 
-		if ($chatId == _chatId) {
+		if (current()) {
 			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
+				const saved = await updateChatById(localStorage.token, _chatId, {
 					models: selectedModels,
 					messages: messages,
 					history: history,
 					params: params,
 					files: chatFiles
 				});
+				if (!current()) return;
+				chat = saved;
 
 				currentChatPage.set(1);
 				await chats.set(await getChatList(localStorage.token, $currentChatPage));
 			}
 		}
 
-		if ($chatId !== _chatId) return;
-		if (history.messages[history.currentId]?.done !== false) taskIds = null;
-
-		if (!stableDiffusionEnabled && !musicGenerationEnabled && !videoGenerationEnabled && !model3dEnabled) {
-			await restoreStableDiffusionStandbyModel();
-		}
-
-		// Process message queue - combine all queued messages and submit at once
-		if (messageQueue.length > 0) {
-			const queuedFeatures = messageQueue.at(0)?.features ?? null;
-			const queuedImageModeDisplay = messageQueue.length === 1 ? messageQueue[0].imageModeDisplay : undefined;
-			const combinedPrompt = messageQueue.map((m) => m.prompt).join('\n\n');
-			const combinedFiles = messageQueue.flatMap((m) => m.files);
-			messageQueue = [];
-
-			// Set the files and submit
-			files = combinedFiles;
-			await tick();
-			await submitPrompt(combinedPrompt, { features: queuedFeatures, imageModeDisplay: queuedImageModeDisplay });
+		if (!current()) return;
+		if (!hasPendingPeer(history)) {
+			taskIds = null;
+			if (messageQueue.length) void settleChatQueue();
 		}
 	};
 
@@ -3754,7 +3799,9 @@
 	};
 
 	const chatCompletionEventHandler = async (data, message, eventChatId) => {
+		const navigation = chatNavigation;
 		const { id, done, choices, content, output, sources, selected_model_id, error, usage, finish_reason } = data;
+		if (!done && (content || choices?.[0]?.delta?.content)) message.done = false;
 		if (finish_reason != null) message.finish_reason = finish_reason;
 
 		// Store raw OR-aligned output items from backend
@@ -3764,6 +3811,7 @@
 
 		if (error) {
 			await handleOpenAIError(error, message);
+			if (navigation !== chatNavigation || eventChatId !== $chatId) return;
 		}
 
 		if (sources && !message?.sources) {
@@ -3882,8 +3930,7 @@
 			const isVisualMediaCompletion = isVisualMediaMessage(message);
 			message.done = true;
 
-			// Immediately remove this chat from activeChatIds so spinner stops
-			activeChatIds.update((ids) => {
+			if (!hasPendingPeer(history, message)) activeChatIds.update((ids) => {
 				ids.delete(eventChatId);
 				return new Set(ids);
 			});
@@ -3924,6 +3971,7 @@
 			history.messages[message.id] = message;
 
 			await tick();
+			if (navigation !== chatNavigation || eventChatId !== $chatId) return;
 			if (wasAnchored) {
 				updateScrollStateFromContainer({ updateAutoScroll: false });
 			} else if (autoScroll && !isVisualMediaCompletion && !isMessagesContainerAtBottom()) {
@@ -3959,17 +4007,6 @@
 	// Chat functions
 	//////////////////////////
 
-	type LocalModelLoadPlan = {
-		modelFilename: string;
-		gpuLayers: number;
-		contextSize: number;
-		mmprojFilename: string;
-		cacheType: string;
-		speculativeDecoding: string;
-		tokenPrediction: string;
-		contextShift: string;
-		prioritizeGpu: boolean;
-	};
 
 	const normalizeLocalCacheType = (cacheType?: string | null) => {
 		return cacheType && cacheType !== 'default' ? cacheType : 'f16';
@@ -3992,66 +4029,7 @@
 		return contextShift === 'on' ? 'on' : 'off';
 	};
 
-	const isLocalTokenPredictionEnabled = (tokenPrediction?: string | null) => {
-		return normalizeLocalTokenPrediction(tokenPrediction) !== 'off';
-	};
 
-	const isLocalContextShiftEnabled = (contextShift?: string | null) => {
-		return normalizeLocalContextShift(contextShift) !== 'off';
-	};
-
-	const resolveLocalModelLoadPlan = async (
-		model: any,
-		modelId: string,
-		loadedModel: LocalModel | null
-	): Promise<LocalModelLoadPlan | null> => {
-		const llamacppInfo = model.llamacpp ?? {};
-		const modelFilename = llamacppInfo.filename ?? modelId;
-		const loadPreferences = getLocalModelLoadPreferences();
-
-		let contextSize = loadPreferences.context === 'auto' ? 0 : loadPreferences.context;
-		if (contextSize === 0 && !(await getLlamaCppStatus(localStorage.token)).automatic_context) {
-			// Keep already-loaded sessions usable until the updated backend is restarted.
-			if (loadedModel?.n_ctx) contextSize = loadedModel.n_ctx;
-			else throw new Error('Reinicie a interface para ativar o contexto automático atualizado.');
-		}
-
-		const mmProjFiles = await getMmProjFiles(localStorage.token);
-		const matchingMmproj = findMatchingMmproj(modelFilename, mmProjFiles);
-		const mmprojFilename = loadPreferences.vision === 'yes' ? matchingMmproj ?? '' : '';
-
-		const tokenPrediction = normalizeLocalTokenPrediction(loadPreferences.tokenPrediction);
-		const contextShift = normalizeLocalContextShift(loadPreferences.contextShift);
-		const speculativeDecoding =
-			isLocalContextShiftEnabled(contextShift) || isLocalTokenPredictionEnabled(tokenPrediction)
-				? 'off'
-				: normalizeLocalSpeculativeDecoding(loadPreferences.speculative);
-
-		return {
-			modelFilename,
-			gpuLayers: llamacppInfo.n_gpu_layers ?? -1,
-			contextSize,
-			mmprojFilename,
-			cacheType: normalizeLocalCacheType(loadPreferences.cache),
-			speculativeDecoding,
-			tokenPrediction,
-			contextShift,
-			prioritizeGpu: loadPreferences.prioritizeGpu
-		};
-	};
-
-	const loadedLocalModelMatchesPlan = (loadedModel: LocalModel, loadPlan: LocalModelLoadPlan) => {
-		return (
-			(loadPlan.contextSize === 0 ? loadedModel.context_auto === true : loadedModel.n_ctx === loadPlan.contextSize && loadedModel.context_auto !== true) &&
-			(loadedModel.mmproj_filename ?? '') === loadPlan.mmprojFilename &&
-			normalizeLocalCacheType(loadedModel.cache_type) === loadPlan.cacheType &&
-			normalizeLocalSpeculativeDecoding(loadedModel.speculative_decoding) ===
-				loadPlan.speculativeDecoding &&
-			normalizeLocalTokenPrediction(loadedModel.token_prediction) === loadPlan.tokenPrediction &&
-			normalizeLocalContextShift(loadedModel.context_shift) === loadPlan.contextShift &&
-			(loadedModel.prioritize_gpu ?? false) === loadPlan.prioritizeGpu
-		);
-	};
 
 	const resolveLocalModelSelection = (modelId: string) => {
 		const selectedModel = $models.find((model) => model.id === modelId);
@@ -4070,96 +4048,26 @@
 		};
 	};
 
-	const ensureLocalModelsReady = async (modelIds: string[], { textOnly = false } = {}) => {
-		if (!textOnly && (stableDiffusionEnabled || videoGenerationEnabled || model3dEnabled)) {
-			// Standby belongs to the submitted backend job, including retries.
-			return true;
-		}
-
-		for (const selectedModelId of modelIds) {
-			const localSelection = resolveLocalModelSelection(selectedModelId);
-			if (!localSelection?.model) {
-				continue;
-			}
-			const { model, modelId } = localSelection;
-
-			try {
-				const loadedModels = await getLoadedLocalModels(localStorage.token);
-				const loadedModel = loadedModels.find((lm) => lm.id === modelId) ?? null;
-
-				const mediaGenerationRequested = !textOnly && (
-					stableDiffusionEnabled || musicGenerationEnabled || videoGenerationEnabled || model3dEnabled
-				);
-				if (mediaGenerationRequested) {
-					stableDiffusionStandbyModel =
-						loadedModel ?? loadedModels[0] ?? stableDiffusionStandbyModel;
-				}
-
-				const loadPlan = await resolveLocalModelLoadPlan(model, modelId, loadedModel);
-				if (loadPlan === null) {
-					return false;
-				}
-
-				const needsLoad =
-					loadedModel === null || !loadedLocalModelMatchesPlan(loadedModel, loadPlan);
-				if (!needsLoad) {
-					continue;
-				}
-
-				modelLoading = true;
-				try {
-					toast.info($i18n.t('Loading model... Please wait.'));
-
-					const doLoad = () =>
-						loadLocalModel(
-							localStorage.token,
-							loadPlan.modelFilename,
-							loadPlan.gpuLayers,
-							loadPlan.contextSize,
-							loadPlan.mmprojFilename,
-							loadPlan.cacheType,
-							loadPlan.speculativeDecoding,
-							loadPlan.tokenPrediction,
-							loadPlan.contextShift,
-							model.name ?? model.id,
-							loadPlan.prioritizeGpu
-						);
-					let loadedResult;
-					try {
-						loadedResult = await doLoad();
-					} catch (firstErr) {
-						const firstErrorMessage = normalizeLlamaCppErrorMessage(
-							firstErr,
-							'Falha ao carregar modelo'
-						);
-						if (firstErrorMessage.toLowerCase().includes('tokens')) {
-							throw firstErr;
-						}
-						console.warn('First load attempt failed, retrying in 3s...', firstErr);
-						await new Promise((resolve) => setTimeout(resolve, 3000));
-						loadedResult = await doLoad();
-					}
-					if (mediaGenerationRequested && !stableDiffusionStandbyModel) {
-						stableDiffusionStandbyModel = loadedResult as LocalModel;
-					}
-					toast.success($i18n.t('Model loaded successfully!'));
-					models.set(await getModels(localStorage.token, null, false, true));
-				} finally {
-					modelLoading = false;
-				}
-			} catch (err: any) {
-				console.error('LlamaCpp model check failed:', err);
-				showLocalModelLoadError(err);
-				return false;
-			}
-		}
-
-		return true;
+	const localChatProfile = async (id: string) => {
+		const selection = resolveLocalModelSelection(id);
+		if (!selection) return undefined;
+		const prefs = getLocalModelLoadPreferences();
+		const info = selection.model.llamacpp ?? {};
+		const prediction = normalizeLocalTokenPrediction(prefs.tokenPrediction);
+		const shift = normalizeLocalContextShift(prefs.contextShift);
+		return {
+			n_gpu_layers: info.n_gpu_layers ?? -1, n_ctx: prefs.context === 'auto' ? 0 : prefs.context,
+			mmproj_filename: prefs.vision === 'yes'
+				? findMatchingMmproj(info.filename ?? selection.modelId, await getMmProjFiles(localStorage.token)) ?? '' : '',
+			cache_type: normalizeLocalCacheType(prefs.cache),
+			speculative_decoding: shift === 'on' || prediction !== 'off' ? 'off' : normalizeLocalSpeculativeDecoding(prefs.speculative),
+			token_prediction: shift === 'on' ? 'off' : prediction,
+			context_shift: shift, prioritize_gpu: prefs.prioritizeGpu
+		};
 	};
 
 	setContext('prepare-text-model', async (modelId: string) => {
-		if (!(await ensureLocalModelsReady([modelId], { textOnly: true }))) return null;
-		return { params: {
+		return { local_load_profile: await localChatProfile(modelId), params: {
 			...$settings?.params,
 			...params,
 			...(resolveLocalModelSelection(modelId) ? {
@@ -4172,6 +4080,31 @@
 	});
 
 	let submittingPrompt = false;
+	let firstChatPreparation: AbortController | null = null;
+	const firstTarget = () => atSelectedModel?.id ?? selectedModels[0];
+	const prepareFirstChat = async (modelId: string) => {
+		const controller = new AbortController();
+		firstChatPreparation = controller;
+		try {
+			const profile = await localChatProfile(modelId);
+			const response = await fetch(`${NEVEAI_BASE_URL}/api/chat/prepare-local`, {
+				method: 'POST', signal: controller.signal,
+				headers: { 'Content-Type': 'application/json', ...(localStorage.token && { authorization: `Bearer ${localStorage.token}` }) },
+				body: JSON.stringify({ model: modelId, local_load_profile: profile })
+			});
+			const result = await response.json();
+			if (!response.ok || result.ready !== true) throw new Error(result.detail || $i18n.t('Falha ao carregar modelo'));
+			return !controller.signal.aborted;
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				if (error?.message === MODEL_SWITCH_BUSY) toast.error($i18n.t(MODEL_SWITCH_BUSY));
+				else toast.error(error?.message ?? String(error));
+			}
+			return false;
+		} finally {
+			if (firstChatPreparation === controller) firstChatPreparation = null;
+		}
+	};
 	const submitPrompt = async (
 		userPrompt: string,
 		options: { _raw?: boolean; features?: Record<string, any> | null; imageModeDisplay?: ImageModeDisplay } = {}
@@ -4236,86 +4169,6 @@
 			return;
 		}
 
-		// ── LlamaCpp model-loaded check ──────────────────────────────
-		for (const selectedModelId of selectedModels) {
-			// These pipelines do not use the selected chat LLM. Loading it here can
-			// compete with a media job that still owns the GPU in another chat.
-			if (requestFeatures.stable_diffusion || requestFeatures.video_generation || requestFeatures?.model3d_generation) break;
-			const localSelection = resolveLocalModelSelection(selectedModelId);
-			if (localSelection?.model) {
-				const { model, modelId } = localSelection;
-				try {
-					const loadedModels = await getLoadedLocalModels(localStorage.token);
-					const loadedModel = loadedModels.find((lm) => lm.id === modelId) ?? null;
-
-					const mediaGenerationRequested = Boolean(
-						requestFeatures.stable_diffusion ||
-							requestFeatures.music_generation ||
-							requestFeatures.video_generation
-					);
-					if (mediaGenerationRequested) {
-						stableDiffusionStandbyModel =
-							loadedModel ?? loadedModels[0] ?? stableDiffusionStandbyModel;
-					}
-
-					const loadPlan = await resolveLocalModelLoadPlan(model, modelId, loadedModel);
-					if (loadPlan === null) {
-						return;
-					}
-
-					const needsLoad =
-						loadedModel === null || !loadedLocalModelMatchesPlan(loadedModel, loadPlan);
-					if (needsLoad) {
-						modelLoading = true;
-						try {
-							toast.info($i18n.t('Loading model... Please wait.'));
-
-							const doLoad = () =>
-								loadLocalModel(
-									localStorage.token,
-									loadPlan.modelFilename,
-									loadPlan.gpuLayers,
-									loadPlan.contextSize,
-									loadPlan.mmprojFilename,
-									loadPlan.cacheType,
-									loadPlan.speculativeDecoding,
-									loadPlan.tokenPrediction,
-									loadPlan.contextShift,
-									model.name ?? model.id,
-									loadPlan.prioritizeGpu
-								);
-							let loadedResult;
-							try {
-								loadedResult = await doLoad();
-							} catch (firstErr) {
-								const firstErrorMessage = normalizeLlamaCppErrorMessage(
-									firstErr,
-									'Falha ao carregar modelo'
-								);
-								if (firstErrorMessage.includes('Predição de tokens')) {
-									throw firstErr;
-								}
-								console.warn('First load attempt failed, retrying in 3s...', firstErr);
-								await new Promise((resolve) => setTimeout(resolve, 3000));
-								loadedResult = await doLoad();
-							}
-							if (mediaGenerationRequested && !stableDiffusionStandbyModel) {
-								stableDiffusionStandbyModel = loadedResult as LocalModel;
-							}
-							toast.success($i18n.t('Model loaded successfully!'));
-							models.set(await getModels(localStorage.token, null, false, true));
-						} finally {
-							modelLoading = false;
-						}
-					}
-				} catch (err: any) {
-					console.error('LlamaCpp model check failed:', err);
-					showLocalModelLoadError(err);
-					return;
-				}
-			}
-		}
-		// ─────────────────────────────────────────────────────────────
 
 		if (
 			files.length > 0 &&
@@ -4369,13 +4222,22 @@
 		if (history?.currentId) {
 			const lastMessage = history.messages[history.currentId];
 
-			if (lastMessage.error && !lastMessage.content) discardFailedContextTurn();
+			if (!lastMessage.content && (lastMessage.error || lastMessage.finish_reason === 'context_limit')) discardFailedContextTurn();
 		}
 
 		const requestChatId = $chatId;
+		const target = firstTarget();
+		if (!history.currentId && !standaloneMedia(requestFeatures) && resolveLocalModelSelection(target)) {
+			const draft = prompt, attachments = files;
+			const integration = JSON.stringify(integrationSelection(getFeatures(), selectedToolIds));
+			if (!(await prepareFirstChat(target)) || requestChatId !== $chatId || history.currentId ||
+				firstTarget() !== target || draft !== prompt || attachments !== files ||
+				integration !== JSON.stringify(integrationSelection(getFeatures(), selectedToolIds))) return;
+		}
 		const _files = structuredClone(files);
 		await prepareUserMessageImageLayout(_files);
 		if ($chatId !== requestChatId) return;
+		if (!history.currentId) clearDraft();
 		messageInput?.setText('');
 		prompt = '';
 
@@ -4401,6 +4263,7 @@
 		let userMessageId = uuidv4();
 		let userMessage = {
 			id: userMessageId,
+			composerIntegration: integrationSelection(requestFeatures, selectedToolIds),
 			parentId: messages.length !== 0 ? messages.at(-1).id : null,
 			childrenIds: [],
 			role: 'user',
@@ -4458,6 +4321,7 @@
 		_history = structuredClone(_history);
 
 		const responseMessageIds: Record<PropertyKey, string> = {};
+		queueCheck++; // A lookup from the preceding turn must not replace the new task IDs.
 		const responseMessageOrder: string[] = [];
 		// If modelId is provided, use it, else use selected model
 		let selectedModelIds = modelId
@@ -4473,13 +4337,6 @@
 		const resolveTarget = (id:string) => media?.id===id ? media : $models.find(m=>m.id===id);
 		if (requestFeatures.model3d_generation) selectedModelIds = selectedModelIds.slice(0, 1);
 
-		// Composer submissions already checked their load profile before clearing the draft.
-		// Edited/resubmitted branches bypass that path and must check it here too.
-		if (!requestFeatures.stable_diffusion && !requestFeatures.video_generation && !requestFeatures.model3d_generation &&
-			(!newChat || requestFeatures.music_generation) &&
-			!(await ensureLocalModelsReady(selectedModelIds, { textOnly: true }))) {
-			return;
-		}
 
 		// Create response messages for each selected model
 		for (const [_modelIdx, modelId] of selectedModelIds.entries()) {
@@ -5015,9 +4872,8 @@
 
 		const pending = { stopped: false };
 		awaitingTaskId.set(responseMessageId, pending);
-		const res = await generateOpenAIChatCompletion(
-			localStorage.token,
-			{
+		const profile = standaloneMedia(effectiveRequestFeatures) ? undefined : localChatProfile(model.id);
+		const body = {
 				stream: stream,
 				model: model.id,
 				messages: messages,
@@ -5093,10 +4949,13 @@
 							}
 						}
 					: {})
-			},
+			};
+		const res = await Promise.resolve(profile).then(local_load_profile => pending.stopped ? null : generateOpenAIChatCompletion(
+			localStorage.token,
+			{ ...body, local_load_profile },
 			`${NEVEAI_BASE_URL}/api`,
-			() => Boolean(history.messages[responseMessageId]) && history.messages[responseMessageId].done !== true
-		).catch(async (error) => {
+			() => !pending.stopped && (_chatId !== $chatId || history.messages[responseMessageId]?.done === false)
+		)).catch(async (error) => {
 			if (_chatId !== $chatId || pending.stopped) return null;
 			console.log(error);
 
@@ -5112,7 +4971,8 @@
 			}
 			errorMessage = normalizeContextSizeErrorMessage(errorMessage);
 
-			toast.error(`${errorMessage}`);
+			if (errorMessage === MODEL_SWITCH_BUSY) toast.error($i18n.t(MODEL_SWITCH_BUSY));
+			else toast.error(`${errorMessage}`);
 			responseMessage.error = {
 				content: error
 			};
@@ -5166,12 +5026,14 @@
 		}
 
 		console.error(innerError);
-		if ('detail' in innerError) {
+		if (typeof innerError !== 'object' || innerError === null) {
+			errorMessage = String(innerError ?? '');
+		} else if ('detail' in innerError) {
 			// FastAPI error
 			errorMessage = innerError.detail;
 		} else if ('error' in innerError) {
 			// OpenAI error
-			if ('message' in innerError.error) {
+			if (innerError.error?.message) {
 				errorMessage = innerError.error.message;
 			} else {
 				errorMessage = innerError.error;
@@ -5181,10 +5043,10 @@
 			errorMessage = innerError.message;
 		}
 		errorMessage = normalizeContextSizeErrorMessage(errorMessage);
-		toast.error(errorMessage);
+		if (!isContextSizeError(errorMessage)) toast.error(errorMessage);
 
 		responseMessage.error = {
-			content: $i18n.t(`Uh-oh! There was an issue with the response.`) + '\n' + errorMessage
+			content: isContextSizeError(errorMessage) ? errorMessage : $i18n.t(`Uh-oh! There was an issue with the response.`) + '\n' + errorMessage
 		};
 		responseMessage.done = true;
 		releaseGeneratingMessageAnchor(responseMessage.id);
@@ -5204,29 +5066,19 @@
 		const stoppedTop = viewport?.scrollTop;
 		// Commit the last buffered frame before ending the stream. Dropping it here leaves
 		// partially rendered Markdown (especially an open code fence) in the DOM until reload.
-		if (_flushRAF) {
-			cancelAnimationFrame(_flushRAF);
-			_flushRAF = null;
-		}
-		for (const [messageId, bufferedContent] of _contentBuffers) {
-			const message = history?.messages?.[messageId];
-			if (!message) continue;
-			message.content = bufferedContent;
-			message.done = true;
-			history.messages[messageId] = message;
-			releaseGeneratingMessageAnchor(messageId);
-		}
-		_contentBuffers.clear();
-
 		const currentResponse = history?.messages?.[history.currentId];
-		for (const id of history.messages[currentResponse?.parentId]?.childrenIds ?? []) {
+		const stoppingTasks = taskIds;
+		const queuedSaves: Promise<void>[] = [];
+		const ids = history.messages[currentResponse?.parentId]?.childrenIds ?? [currentResponse?.id];
+		for (const id of ids) {
+			const message = history.messages[id];
+			if (message?.role !== 'assistant' || message.done === true) continue;
 			const pending = awaitingTaskId.get(id);
 			if (pending) pending.stopped = true;
-		}
-		if (currentResponse?.role === 'assistant' && currentResponse.done !== true) {
-			currentResponse.done = true;
-			history.messages[currentResponse.id] = currentResponse;
-			releaseGeneratingMessageAnchor(currentResponse.id);
+			finishStoppedMessage(message, true);
+			if ((pending || !stoppingTasks?.length) && $chatId && !$temporaryChatEnabled) {
+				queuedSaves.push(persistQueuedStop(localStorage.token, $chatId, id).catch(error => { toast.error(String(error)); }));
+			}
 		}
 
 		if (generating) {
@@ -5247,49 +5099,18 @@
 			lastMessagesScrollTop = viewport.scrollTop;
 		}
 
-		if (musicGenerationEnabled) {
-			void fetch(`${NEVEAI_API_BASE_URL}/music-generation/cancel`, {
-				method: 'POST',
-				headers: {
-					Accept: 'application/json',
-					...(localStorage.token && { Authorization: `Bearer ${localStorage.token}` })
-				}
-			}).catch(() => null);
-		}
-
-		if (videoGenerationEnabled) {
-			void fetch(`${NEVEAI_API_BASE_URL}/video-generation/cancel`, {
-				method: 'POST',
-				headers: {
-					Accept: 'application/json',
-					...(localStorage.token && { Authorization: `Bearer ${localStorage.token}` })
-				}
-			}).catch(() => null);
-		}
-
-		const stoppingTasks = taskIds;
+		// Stop the task owned by this turn. Global media cancel endpoints can hit another chat's worker.
 		if (stoppingTasks) {
 			for (const taskId of stoppingTasks) {
-				const res = await stopTask(localStorage.token, taskId).catch((error) => {
+				await stopTask(localStorage.token, taskId).catch((error) => {
 					toast.error(`${error}`);
 					return null;
 				});
 			}
 
-			if (taskIds !== stoppingTasks) return;
-			taskIds = null;
-
-			const responseMessage = currentResponse && history?.messages?.[currentResponse.id];
-			// Set all response messages to done
-			if (responseMessage?.parentId && history.messages[responseMessage.parentId]) {
-				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-					history.messages[messageId].done = true;
-					releaseGeneratingMessageAnchor(messageId);
-				}
-			}
-
-			if (responseMessage) history.messages[responseMessage.id] = responseMessage;
+			if (taskIds === stoppingTasks) taskIds = null;
 		}
+		await Promise.all(queuedSaves);
 	};
 
 	const submitMessage = async (parentId, prompt) => {
@@ -5407,9 +5228,6 @@
 					mediaRequestFeatures.model3d_quality = normalizeModel3dQuality(original?.quality ?? userMessage.standalone_media_features?.model3d_quality);
 				}
 				try {
-					if (!standaloneMedia(mediaRequestFeatures) && !(await ensureLocalModelsReady([model.id]))) {
-						return;
-					}
 
 					stopContentFlush(message.id);
 
@@ -5419,6 +5237,7 @@
 						...(generatedAction === 'video_generation' ? { video_generation_features: structuredClone(mediaRequestFeatures) } : {}),
 						content: '',
 						done: false,
+						generationInterrupted: false,
 						error: undefined,
 						files: undefined,
 						sources: undefined,
@@ -5483,14 +5302,6 @@
 				}
 			}
 
-			const retryModelIds =
-				message.model !== legacyLearningId && (userMessage?.models ?? [...selectedModels]).length > 1
-					? [message?.selectedModelId ?? message.model]
-					: selectedModels;
-
-			if (!(await ensureLocalModelsReady(retryModelIds))) {
-				return;
-			}
 
 			await sendMessage(history, userMessage.id, {
 				...(message.model === legacyLearningId ? { features: { guided_learning: true } } : {}),
@@ -5526,13 +5337,12 @@
 			const model = $models.find((m) => m.id === (legacyLesson ? selectedModels[0] : responseMessage.selectedModelId ?? responseMessage.model));
 
 			if (model) {
-				if (!(await ensureLocalModelsReady([model.id]))) {
-					return;
-				}
 
 				anchorContinuingMessage(responseMessage.id);
 				if (legacyLesson) Object.assign(responseMessage, { model: model.id, modelName: model.name, selectedModelId: model.id });
+				responseMessage.generationInterrupted = false;
 				responseMessage.done = false;
+				if (responseMessage.finish_reason === 'context_limit') delete responseMessage.finish_reason;
 				await tick();
 
 				await sendMessageSocket(
@@ -5666,6 +5476,8 @@
 			);
 
 			_chatId = chat.id;
+			displayedChatId = _chatId;
+			integrationOwner = _chatId;
 			await chatId.set(_chatId);
 
 			window.history.replaceState(history.state, '', `/c/${_chatId}`);
@@ -5866,6 +5678,7 @@
 							<div
 								class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10"
 								id="messages-container"
+								data-restoring-history={!loadedChatViewportReady || installingHistory ? '' : undefined}
 								class:reasoning-layout-no-scroll={reasoningScrollbarSuppressed || messageScrollbarHidden}
 								bind:this={messagesContainerElement}
 								use:stabilizeResidualChatScroll={!generating && !anchoredGeneratingMessageId && generationBottomSpacerHeight === 0 && !accordionNavigationActive}
@@ -5890,8 +5703,7 @@
 									updateScrollStateFromContainer();
 								}}
 							>
-								<div class="min-h-full w-full shrink-0 flex flex-col" style="padding-bottom: var(--chat-composer-height, 7rem);" use:observeMessagesContentSize>
-									{#if !deferLoadedChatMessages}
+								<div inert={installingHistory} class="min-h-full w-full shrink-0 flex flex-col" style="padding-bottom: var(--chat-composer-height, 7rem);" use:observeMessagesContentSize>
 										<Messages
 											className="h-auto flex pt-8"
 											chatId={$chatId}
@@ -5916,11 +5728,10 @@
 											bottomSpacerHeight={generationBottomSpacerHeight}
 											{onSelect}
 										/>
-									{/if}
 								</div>
 							</div>
 
-							<div class="chat-composer-overlay absolute inset-x-0 bottom-0 pb-2 z-10 w-full flex flex-col items-center">
+							<div inert={restoringComposer} class="chat-composer-overlay absolute inset-x-0 bottom-0 pb-2 z-10 w-full flex flex-col items-center">
 								<MessageInput
 									bind:this={messageInput}
 									{history}
@@ -5957,7 +5768,7 @@
 									bind:showCommands
 									bind:dragged
 									{generating}
-									sendDisabled={modelLoading}
+									sendDisabled={!!firstChatPreparation}
 									{stopResponse}
 									{createMessagePair}
 									{onUpload}
@@ -5995,7 +5806,7 @@
 										}
 									}}
 									on:submit={async (e) => {
-										clearDraft();
+										if (history.currentId) clearDraft();
 										const submission = typeof e.detail === 'string' ? { prompt: e.detail } : e.detail;
 										if (submission.prompt || files.length > 0) {
 											await tick();
@@ -6045,7 +5856,7 @@
 									bind:atSelectedModel
 									bind:showCommands
 									bind:dragged
-									sendDisabled={modelLoading}
+									sendDisabled={!!firstChatPreparation}
 									{stopResponse}
 									{createMessagePair}
 									{onSelect}
@@ -6056,7 +5867,7 @@
 										}
 									}}
 									on:submit={async (e) => {
-										clearDraft();
+										if (history.currentId) clearDraft();
 										const submission = typeof e.detail === 'string' ? { prompt: e.detail } : e.detail;
 										if (submission.prompt || files.length > 0) {
 											await tick();

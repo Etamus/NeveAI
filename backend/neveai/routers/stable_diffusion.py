@@ -933,7 +933,8 @@ async def segment_mode_image(request: Request, user=Depends(get_verified_user)):
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="Selecao invalida.") from exc
     async def run_segment():
-        async with primary_gpu_work():
+        from neveai.utils.chat_hardware import chat_hardware
+        async with chat_hardware.hold(), primary_gpu_work():
             return await segment_image(form, user.id)
 
     task = None
@@ -1027,7 +1028,16 @@ async def generate_image(request: Request, form_data: GenerateForm, user=Depends
     if not has_permission(user.id, "features.stable_diffusion", request.app.state.config.USER_PERMISSIONS):
         raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
-    return await _generate_image(request, form_data, user)
+    from neveai.utils.chat_hardware import chat_hardware
+    from neveai.utils.model_availability import media_gpu_lock
+
+    async def check_connection():
+        if await request.is_disconnected():
+            raise asyncio.CancelledError
+    async with chat_hardware.hold(check=check_connection), media_gpu_lock:
+        # A catalog operation may have held this lock after hardware admission.
+        await check_connection()
+        return await _generate_image(request, form_data, user)
 
 
 @prioritise_gpu_work
@@ -1056,14 +1066,9 @@ async def _generate_image(request, form_data, user):
     )
 
     from neveai.routers.llamacpp import model_manager
+    from neveai.utils.media_standby import media_model_standby
 
-    llm_standby_info = None
-    try:
-        llm_standby_info = await model_manager.standby()
-    except Exception as e:
-        log.warning("Failed to put LLM in standby: %s", e)
-
-    try:
+    async with media_model_standby(model_manager, _sd_pipeline.unload):
         hf_token = str(request.app.state.config.STABLE_DIFFUSION_HF_TOKEN) or None
         if quality == QWEN_IMAGE_21_OFFICIAL_QUALITY:
             from neveai.routers.image_quality_generation import neve_image_21_runtime
@@ -1115,11 +1120,3 @@ async def _generate_image(request, form_data, user):
                 user_id=getattr(user, "id", None),
             )
         return {"url": data_uri}
-    finally:
-        if llm_standby_info is not None:
-            try:
-                from neveai.routers.llamacpp import model_manager as mm
-
-                await mm.resume(llm_standby_info)
-            except Exception as e:
-                log.warning("Failed to restore LLM from standby: %s", e)

@@ -10,6 +10,7 @@ export async function installMobileOfflineApi(page) {
   if(path==='/api/config')json={name:'Neve AI',version:'3.0.20',default_models:model.id,features:{auth:false,enable_websocket:false,enable_web_search:true,enable_code_execution:true,enable_image_generation:true,enable_music_generation:true,enable_video_generation:true},file:{max_file_count:10}};
   else if(path.includes('/auths/'))json={id:'mobile-fixture-user',name:'Test user',role:'admin',email:'fixture@example.test',token:'fixture'};
   else if(path==='/api/models'||path==='/api/models/base')json={data:[model]};
+  else if(path==='/api/chat/prepare-local')json={ready:true};
   else if(path.includes('/users/user/settings'))json={ui:{models:[model.id]}};
   else if(path.includes('/llamacpp/models'))json={models:[]};
   else if(path.endsWith('/llamacpp/status'))json={server_binary_exists:true};

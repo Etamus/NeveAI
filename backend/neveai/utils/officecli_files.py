@@ -20,6 +20,12 @@ class OfficeCLIError(RuntimeError):
     pass
 
 
+class OfficeSchemaErrors(OfficeCLIError):
+    def __init__(self, errors):
+        self.errors = errors
+        super().__init__(json.dumps(errors[:3], ensure_ascii=False)[:1500])
+
+
 def _officecli_binary() -> Path:
     configured = os.getenv("OFFICECLI_BIN", "").strip()
     executable = "officecli.exe" if os.name == "nt" else "officecli"
@@ -66,6 +72,13 @@ def _run_officecli(binary: Path, *arguments: str) -> dict:
     except json.JSONDecodeError:
         payload = {}
     if process.returncode != 0 or payload.get("success") is False:
+        diagnostics = payload.get("data")
+        if (arguments[:1] == ("validate",) and process.returncode == 1
+                and payload.get("success") is False and not payload.get("error")
+                and isinstance(diagnostics, dict)):
+            errors = diagnostics.get("errors")
+            if isinstance(errors, list) and errors and diagnostics.get("count") == len(errors):
+                raise OfficeSchemaErrors(errors)
         details = payload.get("error") or payload.get("message") or process.stderr.strip()
         if not details and (payload.get("data") or {}).get("errors"):
             details = json.dumps(payload["data"]["errors"][:3], ensure_ascii=False)[:1500]

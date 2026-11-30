@@ -292,12 +292,14 @@ def _edit_literal_pdf(snapshot, edits):
         for edit in edits:
             page_index = snapshot.references[edit["id"]][0]
             page = document[page_index]
-            spans = [
-                span
+            ordered_spans = [
+                (span, line.get("dir", (1, 0)))
                 for block in page.get_text("dict")["blocks"]
                 for line in block.get("lines", [])
                 for span in line["spans"]
             ]
+            spans = [span for span, _ in ordered_spans]
+            span_order = {id(span): (index, direction) for index, (span, direction) in enumerate(ordered_spans)}
             page_fonts = page.get_fonts(full=True)
             font_xrefs = {font[3]: font[0] for font in page_fonts}
             jobs = []
@@ -336,6 +338,14 @@ def _edit_literal_pdf(snapshot, edits):
             )
             loaded_fonts = {}
             fallback = None
+            # Reinsert in the source's reading order, not the order the user
+            # listed replacements (which would scramble extracted/copyable text).
+            def reading_order(job):
+                rect, _, span, _ = job
+                index, (dx, dy) = span_order[id(span)]
+                return index, dx * (rect.x0 + rect.x1) + dy * (rect.y0 + rect.y1)
+
+            jobs.sort(key=reading_order)
             for rectangle, value, span, font_xrefs in jobs:
                 if not value:
                     areas.setdefault(page_index, []).append((
@@ -363,9 +373,16 @@ def _edit_literal_pdf(snapshot, edits):
                 font = loaded_fonts.get(font_name)
                 if font is None:
                     buffer = document.extract_font(xref)[3]
-                    font = fitz.Font(fontbuffer=buffer)
-                    resource = f"NEVE{xref}"
-                    page.insert_font(fontname=resource, fontbuffer=buffer)
+                    if buffer:
+                        font = fitz.Font(fontbuffer=buffer)
+                        resource = f"NEVE{xref}"
+                        page.insert_font(fontname=resource, fontbuffer=buffer)
+                    else:
+                        # Standard PDF fonts need no embedded font program.
+                        resource = fitz.Base14_fontdict.get(font_name.lower())
+                        if not resource:
+                            raise GeneratedFileError("A fonte do PDF não está incorporada nem é uma fonte padrão.")
+                        font = fitz.Font(fontname=resource)
                     loaded_fonts[font_name] = (font, resource)
                 else:
                     font, resource = font

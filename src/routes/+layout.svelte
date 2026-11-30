@@ -4,6 +4,8 @@
 	import { Toaster, toast } from 'svelte-sonner';
 	import { get } from 'svelte/store';
 	import { interfaceNotificationsEnabled, toastCategoryEnabled } from '$lib/utils/toastPreferences';
+	import { captureLiveReply, clearLiveReplies } from '$lib/utils/liveChatReplies';
+	import { liveTokenUsage } from '$lib/utils/liveTokenUsage';
 
 	// Disable all non-error toast notifications (success, info, warning, message)
 	// Errors remain enabled unless the user explicitly disables that category.
@@ -20,6 +22,7 @@
 	import { installTitleTooltips } from '$lib/utils/titleTooltips';
 	onMount(() => installTitleTooltips(document));
 	import { applyModelAvailability, invalidateModelAvailability, refreshModelAvailability } from '$lib/stores/modelAvailability';
+	import { emitLocalModelRuntimeEvent } from '$lib/apis/llamacpp';
 	import {
 		config,
 		user,
@@ -148,6 +151,7 @@
 		});
 		await socket.set(_socket);
 		_socket.on('model:availability', applyModelAvailability);
+		_socket.on('model:runtime', emitLocalModelRuntimeEvent);
 		void refreshModelAvailability();
 
 		_socket.on('connect_error', (err) => {
@@ -210,6 +214,7 @@
 		});
 
 		_socket.on('disconnect', (reason, details) => {
+			liveTokenUsage.clear();
 			invalidateModelAvailability();
 			console.log(`Socket ${_socket.id} disconnected due to ${reason}`);
 
@@ -444,12 +449,14 @@
 	};
 
 	const chatEventHandler = async (event, cb) => {
+		captureLiveReply(event);
 		const chat = $page.url.pathname.includes(`/c/${event.chat_id}`);
 
 		// Skip events from temporary chats that are not the current chat.
 		// This prevents notifications from being sent to other tabs/devices
 		// for privacy, since temporary chats are not meant to be persisted or visible elsewhere.
 		const isTemporaryChat = event.chat_id?.startsWith('local:');
+		liveTokenUsage.capture(event, !isTemporaryChat || event.chat_id === $chatId);
 		if (isTemporaryChat && event.chat_id !== $chatId) {
 			return;
 		}
@@ -654,6 +661,8 @@
 				}
 			} else {
 				$socket?.off('events', chatEventHandler);
+				clearLiveReplies();
+				liveTokenUsage.clear();
 			}
 		});
 

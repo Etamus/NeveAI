@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 import httpx
+from neveai.utils.voice_priority import primary_gpu_work
 
 
 def load_manager():
@@ -19,7 +20,7 @@ def load_manager():
     methods = [node for node in original.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {'__init__', 'unload_model', '_stream_proxy'}]
     cls = ast.ClassDef(name=original.name, bases=[], keywords=[], body=methods, decorator_list=[])
     info = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == '_LoadedModelInfo')
-    ns = dict(asyncio=asyncio, httpx=httpx, json=json, time=time, Optional=Optional,
+    ns = dict(asyncio=asyncio, httpx=httpx, json=json, time=time, Optional=Optional, primary_gpu_work=primary_gpu_work,
               log=logging.getLogger(__name__), _normalize_llamacpp_error_message=lambda value: value,
               _normalize_context_shift=lambda value: value, _normalize_token_prediction=lambda value: value,
               _normalize_speculative_decoding=lambda value: value)

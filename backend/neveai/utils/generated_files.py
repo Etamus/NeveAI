@@ -34,12 +34,21 @@ TEXT_FORMATS = {
     "yml": "application/yaml; charset=utf-8",
     "xml": "application/xml; charset=utf-8",
     "srt": "application/x-subrip; charset=utf-8",
+    "vtt": "text/vtt; charset=utf-8",
     "sql": "application/sql; charset=utf-8",
     "rtf": "application/rtf",
 }
 
+SQLITE_FORMATS = {"db", "sqlite", "sqlite3"}
+
+
+def is_sqlite_document(filename):
+    return Path(str(filename or "")).suffix.lower().lstrip(".") in SQLITE_FORMATS
+
+
 MIME_TYPES = {
     **TEXT_FORMATS,
+    **dict.fromkeys(SQLITE_FORMATS, "application/vnd.sqlite3"),
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
@@ -485,6 +494,8 @@ def build_generated_file(
 
     safe_name, file_format = _sanitize_filename(filename, requested_format)
 
+    if file_format in SQLITE_FORMATS:
+        raise GeneratedFileError("SQLite exige um banco original; nao e gerado a partir de texto ou SQL.")
     if file_format in {"xlsm", "xlsb"}:
         from neveai.utils.macro_workbooks import build_vba
 

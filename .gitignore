@@ -85,6 +85,7 @@ tests/
 !/backend/tests/persistence/conftest.py
 !/backend/tests/persistence/test_document_format_intent.py
 !/backend/tests/persistence/test_chat_search_projection.py
+!/backend/tests/persistence/test_chat_interruption.py
 !/backend/tests/persistence/test_verified_media.py
 !/backend/tests/persistence/test_download_controls.py
 !/backend/tests/persistence/test_catalog_resource_bounds.py
@@ -110,3 +111,5 @@ Desktop.ini
 *.sw?
 /voz de referencia/
 /Kimberly.wav
+/.cache/legacy-office/
+/.cache/legacy-download-*.msi

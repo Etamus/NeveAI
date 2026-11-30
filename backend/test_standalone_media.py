@@ -20,7 +20,9 @@ def test_empty_catalog_dispatches_without_text_generation(feature, handler_name,
 
     config = SimpleNamespace(ENABLE_STABLE_DIFFUSION=True, ENABLE_VIDEO_GENERATION=True)
     app = SimpleNamespace(state=SimpleNamespace(config=config, MODELS={}))
-    request = Request({"type": "http", "app": app, "headers": []})
+    async def receive():
+        await asyncio.Future()  # Idle, connected ASGI client.
+    request = Request({"type": "http", "app": app, "headers": []}, receive=receive)
     user = SimpleNamespace(id="test-user", role="admin")
     handler = AsyncMock(side_effect=lambda request, data, extra, user: data)
     llm = AsyncMock()

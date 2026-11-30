@@ -122,7 +122,7 @@ class Smoke:
         self.remember(msg.get("files") or [])
         return msg
 
-    def turn(self, label, prompt, source=None):
+    def turn(self, label, prompt, source=None, *, expect_file=True):
         self.idle()
         uid, aid = uuid4().hex, uuid4().hex
         attachments = [source] if source else []
@@ -144,7 +144,7 @@ class Smoke:
         if task:
             self.tasks.add(task)
         check(state["done"].wait(360), f"{label}: no completion within 360s")
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + (4 if expect_file else 0)
         while True:
             answer = self.answer(chat)
             check(not state["error"] and not answer.get("error"), f"{label}: {state['error'] or answer.get('error')}")

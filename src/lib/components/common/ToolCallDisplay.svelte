@@ -3,6 +3,9 @@
 	import { v4 as uuidv4 } from 'uuid';
 
 	import { getContext } from 'svelte';
+	import type { Readable } from 'svelte/store';
+	import { interruptedBlockLabel } from '$lib/utils/chatInterruption';
+	const interruption = getContext<Readable<{cancelled: boolean; deepSearch: boolean}> | undefined>('response-interruption');
 	const i18n = getContext('i18n');
 
 	import { slide } from 'svelte/transition';
@@ -77,7 +80,8 @@
 	$: files = parseJSONString(decode(attributes?.files ?? ''));
 	$: embeds = parseJSONString(decode(attributes?.embeds ?? ''));
 	$: isDone = attributes?.done === 'true';
-	$: isExecuting = attributes?.done && attributes?.done !== 'true';
+	$: interruptedLabel = interruptedBlockLabel(attributes, !!$interruption?.cancelled, false, $interruption?.deepSearch);
+	$: isExecuting = attributes?.done && attributes?.done !== 'true' && !interruptedLabel;
 
 	$: parsedArgs = parseArguments(args);
 	$: parsedResult = parseJSONString(result);
@@ -119,6 +123,9 @@
 			>
 				<!-- Label -->
 				<div class="min-w-0 line-clamp-1">
+					{#if interruptedLabel}
+						{$i18n.t(interruptedLabel)}
+					{:else}
 					<!-- Short label (below md) -->
 					<span class="@md:hidden">{attributes.name}</span>
 					<!-- Full label (md and above) -->
@@ -139,6 +146,7 @@
 							/>
 						{/if}
 					</span>
+					{/if}
 				</div>
 
 				<!-- Chevron -->

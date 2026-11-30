@@ -38,7 +38,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from neveai.utils.llamacpp_updates import installed_backend, latest_compatible_release_tag
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
+from neveai.utils.chat_hardware import ModelSwitchConflict, chat_hardware, classify
+from neveai.utils.media_standby import _finish_before_cancelling
 from starlette.datastructures import Headers
 
 from neveai.utils import logger
@@ -47,6 +49,7 @@ from neveai.utils.logger import start_logger
 from neveai.socket.main import (
     MODELS,
     app as socket_app,
+    sio,
     periodic_usage_pool_cleanup,
     periodic_session_pool_cleanup,
     get_event_emitter,
@@ -919,6 +922,58 @@ async def get_base_models(request: Request, user=Depends(get_admin_user)):
     return {"data": models}
 
 
+async def _prepare_chat_runtime(request, user, model, runtime_id, plan, signature):
+    operation_id = uuid4().hex
+
+    async def notify_load(phase, filename, **details):
+        try:
+            await sio.emit("model:runtime", {
+                "operationId": operation_id, "action": "load", "phase": phase,
+                "modelId": runtime_id, "filename": filename,
+                "displayName": model.get("name"), **details,
+            }, room=f"user:{user.id}")
+        except Exception:
+            log.exception("Could not notify client of chat model load")
+
+    if await _finish_before_cancelling(llamacpp.prepare_chat_model(runtime_id, plan, signature, notify_load)):
+        request.app.state.BASE_MODELS = None
+
+
+@app.post("/api/chat/prepare-local")
+async def prepare_first_chat_model(request: Request, form_data: dict, user=Depends(get_verified_user)):
+    if not request.app.state.MODELS:
+        await get_all_models(request, user=user)
+    model_id = form_data.get("model")
+    model = request.app.state.MODELS.get(model_id)
+    if not model:
+        raise HTTPException(404, detail="Model not found")
+    if not BYPASS_MODEL_ACCESS_CONTROL and (user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL):
+        try:
+            check_model_access(user, model)
+        except Exception as exc:
+            raise HTTPException(403, detail=str(exc)) from exc
+    info = Models.get_model_by_id(model_id)
+    runtime_id = getattr(info, "base_model_id", None) or model_id
+    try:
+        plan, signature = llamacpp.chat_load_plan(runtime_id, form_data.get("local_load_profile"))
+        if plan is None:
+            raise ValueError("Missing local model profile")
+        chat_hardware.check_model_switch(runtime_id)
+        if llamacpp.chat_profile_is_ready(runtime_id, signature):
+            return {"ready": True}
+
+        async def check_connection():
+            chat_hardware.check_model_switch(runtime_id)
+            if await request.is_disconnected():
+                raise asyncio.CancelledError
+        work = classify(runtime_id, True, {}, [], [], signature, preparing=True)
+        async with chat_hardware.hold(work, check_connection):
+            await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
+    except (ValueError, FileNotFoundError, RuntimeError, TimeoutError) as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    return {"ready": True}
+
+
 @app.post("/api/chat/completions")
 @app.post("/api/v1/chat/completions")  # Experimental: Compatibility with OpenAI API
 async def chat_completion(
@@ -939,6 +994,7 @@ async def chat_completion(
     metadata = {}
     try:
         model_info = None
+        requested_profile = form_data.pop("local_load_profile", None)
         integration = media_request(model_id, form_data.get("features") or {}, request.app.state.config, user)
         if integration:
             model_item = {}
@@ -994,6 +1050,14 @@ async def chat_completion(
                         raise Exception("Model not found")
                 else:
                     raise Exception("Model not found")
+
+        runtime_id = getattr(model_info, "base_model_id", None) or form_data["model"]
+        local = model.get("owned_by") == "llamacpp" and not model_item.get("direct")
+        features = form_data.get("features") or {}
+        standalone = any(features.get(k) for k in ("stable_diffusion", "video_generation", "model3d_generation"))
+        plan, signature = llamacpp.chat_load_plan(runtime_id, requested_profile) if local and not standalone else (None, None)
+        work = classify(runtime_id, local, features, form_data.get("files"), form_data.get("messages") or [], signature)
+        chat_hardware.check_model_switch(work.generating_model)
 
         # Chat Params
         stream_delta_chunk_size = form_data.get("params", {}).get(
@@ -1083,6 +1147,8 @@ async def chat_completion(
         request.state.metadata = metadata
         form_data["metadata"] = metadata
 
+    except ModelSwitchConflict:
+        raise
     except Exception as e:
         log.debug(f"Error processing chat metadata: {e}")
         raise HTTPException(
@@ -1091,7 +1157,17 @@ async def chat_completion(
         )
 
     async def process_chat(request, form_data, user, metadata, model):
+        ticket = None
         try:
+            background = bool(metadata.get("chat_id") and metadata.get("message_id") and metadata.get("session_id"))
+            if background and metadata.get("continue_response") and not metadata["chat_id"].startswith("local:"):
+                await asyncio.to_thread(Chats.set_message_interrupted, metadata["chat_id"], metadata["message_id"], False)
+            async def check_connection():
+                if await request.is_disconnected():
+                    raise asyncio.CancelledError
+            ticket = await chat_hardware.acquire(work, None if background else check_connection)
+            if plan:
+                await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
             form_data, metadata, events = await process_chat_payload(
                 request, form_data, user, metadata, model
             )
@@ -1120,14 +1196,30 @@ async def chat_completion(
                 request, form_data, user, model, metadata, tasks, events
             )
 
-            return await process_chat_response(response, ctx)
+            result = await process_chat_response(response, ctx)
+            if isinstance(result, StreamingResponse):
+                if background:
+                    # No ASGI consumer for a detached task. Drain even an unusual
+                    # upstream content type and run its cleanup before releasing.
+                    try:
+                        async for _ in result.body_iterator:
+                            pass
+                    finally:
+                        if result.background:
+                            await result.background()
+                    return
+                # A direct API response is consumed by ASGI *after* this coroutine returns.
+                from neveai.utils.chat_hardware import leased_stream
+                result = leased_stream(result, chat_hardware, ticket)
+                ticket = None
+            return result
         except asyncio.CancelledError:
             log.info("Chat processing was cancelled")
             try:
                 event_emitter = get_event_emitter(metadata)
                 await asyncio.shield(
                     event_emitter(
-                        {"type": "chat:tasks:cancel"},
+                        {"type": "chat:tasks:cancel", "data": {"interrupted": True}},
                     )
                 )
             except Exception as e:
@@ -1165,6 +1257,8 @@ async def chat_completion(
                 except Exception as emit_error:
                     log.debug(f"Error emitting chat failure: {emit_error}")
         finally:
+            if ticket is not None:
+                chat_hardware.release(ticket)
             try:
                 if mcp_clients := metadata.get("mcp_clients"):
                     for client in reversed(mcp_clients.values()):

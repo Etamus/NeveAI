@@ -49,7 +49,7 @@ async def drop_model():
 
 @app.post("/take-media-slot")
 async def take_media_slot():
-    await middleware._acquire_media_generation_slot(lambda: asyncio.sleep(0))
+    await middleware._acquire_media_generation_slot()
     middleware._release_media_generation_slot(True)
 
 

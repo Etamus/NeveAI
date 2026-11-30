@@ -1154,6 +1154,9 @@ async def cancel_video_generation(request: Request, user=Depends(get_verified_us
         request.app.state.config.USER_PERMISSIONS,
     ):
         raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+    from neveai.utils.chat_hardware import chat_hardware
+    if chat_hardware.unscoped_cancel_is_ambiguous():
+        raise HTTPException(status_code=409, detail="Use /api/tasks/stop/{task_id} to stop this request.")
     from neveai.routers.video_quality_generation import video15_runtime as vdn_h3_runtime
     await vdn_h3_runtime.cancel()
     await shared_h3_runtime.cancel()

@@ -25,6 +25,7 @@ from starlette.responses import FileResponse, Response, StreamingResponse
 
 from neveai.config import CACHE_DIR, WHISPER_MODEL_DIR
 from neveai.utils.auth import get_verified_user
+from neveai.utils.chat_hardware import chat_hardware, GIB, Work, host_work
 from neveai.utils.video_edit import (
     FORMATS, MAX_DURATION, MAX_CLIPS, MAX_CAPTIONS, Timeline, ffmpeg_binary, probe,
     layered, layer_slices, positioned, preview_waveform, projected_captions, render_command,
@@ -312,7 +313,7 @@ async def extend_scene(media_id: UUID, params: SceneExtension, request: Request,
                     return await runtime.generate(params.prompt.strip(), progress, image=("scene.png", frame, "image/png"),
                                                   width=width, height=height, frames=DEFAULT_FRAMES)
 
-        async with clip_device("extend"):
+        async with clip_device("extend", request):
             task = asyncio.create_task(render())
             try:
                 while not task.done():
@@ -384,16 +385,17 @@ def select_region(media_id: UUID, params: FrameSelection, user=Depends(get_verif
 
 
 @asynccontextmanager
-async def clip_device(operation):
-    if operation in ("vocals", "instrumental"):
-        yield
-        return
+async def clip_device(operation, request=None):
     from neveai.utils.middleware import _MEDIA_GENERATION_LOCK
-    from neveai.utils.model_availability import media_is_busy
     from neveai.utils.voice_priority import primary_gpu_work
-    if media_is_busy() or _MEDIA_GENERATION_LOCK.locked():
-        raise HTTPException(409, "Another media generation is using the GPU.")
-    async with _MEDIA_GENERATION_LOCK, primary_gpu_work():
+    async def check():
+        if request is not None and await edit_cancelled(request):
+            raise HTTPException(499, "Cancelled.")
+    if operation in ("vocals", "instrumental"):
+        async with chat_hardware.hold(host_work(2), check):
+            yield
+        return
+    async with chat_hardware.hold(Work("", 4 * GIB), check), _MEDIA_GENERATION_LOCK, primary_gpu_work():
         yield
 
 
@@ -423,6 +425,29 @@ async def edit_cancelled(request):
     return getattr(request.state,"studio_operation",{}).get("cancel") or await request.is_disconnected()
 
 
+def host_analysis(request, gib):
+    async def check():
+        if await edit_cancelled(request):
+            raise HTTPException(499, "Cancelled.")
+    return chat_hardware.hold(host_work(gib), check)
+
+
+@asynccontextmanager
+async def edit_worker(request, semaphore):
+    while True:
+        if await edit_cancelled(request):
+            raise HTTPException(499, "Cancelled.")
+        try:
+            await asyncio.wait_for(semaphore.acquire(), 0.5)
+            break
+        except asyncio.TimeoutError:
+            pass
+    try:
+        yield
+    finally:
+        semaphore.release()
+
+
 class CaptionTranslation(BaseModel):
     requestId: UUID
     source: str = Field(max_length=2)
@@ -439,9 +464,7 @@ async def translate_captions(params: CaptionTranslation, request: Request, user=
         raise HTTPException(422, "Invalid caption translation request.")
 
     async def work():
-        if analysis_slots.locked():
-            raise HTTPException(409, "Another clip is being processed.")
-        async with analysis_slots:
+        async with edit_worker(request, analysis_slots), host_analysis(request, 2):
             with TemporaryDirectory(dir=workspace(user)) as temp:
                 path = Path(temp).resolve() / "captions.json"
                 path.write_text(params.model_dump_json(exclude={"requestId"}), encoding="utf8")
@@ -487,9 +510,7 @@ async def cancel_edit(operation_id: UUID,user=Depends(get_verified_user)):
 async def process_media(media_id,params,request,user):
     directory = workspace(user)
     source = resource(directory, media_id.hex)
-    if tool_slots.locked():
-        raise HTTPException(409, "Another clip is being processed.")
-    async with tool_slots, clip_device(params.operation):
+    async with edit_worker(request, tool_slots), clip_device(params.operation, request):
         id = uuid4().hex
         with TemporaryDirectory(prefix="clip-", dir=directory) as temp:
             work = Path(temp)
@@ -699,7 +720,7 @@ async def waveform(media_id: UUID, request: Request, user=Depends(get_verified_u
 
 
 async def plan_edit(request, user, progress):
-    async with analysis_slots:
+    async with analysis_slots, chat_hardware.hold(Work("", 7 * GIB)):
         assets, duration = await asyncio.to_thread(project, workspace(user), request)
         for value in request.mediaIds:
             if value.hex not in assets:
@@ -763,9 +784,7 @@ async def analyze_clip(params,request,user):
     source = media[clip.asset]
     if params.operation != "color" and not source["audio"]:
         raise HTTPException(422, "This clip has no audio.")
-    if analysis_slots.locked():
-        raise HTTPException(409, "Another clip is being processed.")
-    async with analysis_slots:
+    async with edit_worker(request, analysis_slots), host_analysis(request, 5):
         with TemporaryDirectory(dir=directory) as temp:
             result = Path(temp).resolve() / "result.json"
             args = [sys.executable, "-m", "neveai.utils.video_edit_assist", str(source["path"].resolve()),
@@ -868,7 +887,7 @@ async def render(job, directory, timeline, assets, total):
     kind = job.get("format", "mp4")
     destination = directory / f"{job['id']}.{kind}"
     try:
-        async with workers:
+        async with workers, chat_hardware.hold(host_work(2)):
             job["status"] = "exporting"
             with tempfile.TemporaryDirectory(prefix="render-", dir=directory) as working:
                 work = Path(working)

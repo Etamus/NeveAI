@@ -9,7 +9,20 @@ from pathlib import Path
 from neveai.utils.generated_files import GeneratedFileError, MAX_OUTPUT_BYTES
 
 
-def validate_document_output(data: bytes, file_format: str, content: str = "") -> dict:
+def _unchanged_schema_errors(errors, original_errors, parts, original_parts):
+    from collections import Counter
+
+    for error in errors:
+        if not isinstance(error, dict) or error.get("type") != "Schema" or not error.get("path"):
+            return False
+        part = str(error.get("part", "")).lstrip("/")
+        if part not in parts or parts[part] != original_parts.get(part):
+            return False
+    diagnostic_counts = lambda items: Counter(json.dumps(e, sort_keys=True) for e in items)
+    return not (diagnostic_counts(errors) - diagnostic_counts(original_errors))
+
+
+def validate_document_output(data: bytes, file_format: str, content: str = "", original_data=None) -> dict:
     fmt = file_format.lower().lstrip(".")
     if not data or len(data) > MAX_OUTPUT_BYTES:
         raise GeneratedFileError("Arquivo vazio ou maior que 32 MB.")
@@ -65,6 +78,7 @@ def validate_document_output(data: bytes, file_format: str, content: str = "") -
             _officecli_binary,
             _run_officecli,
             OfficeCLIError,
+            OfficeSchemaErrors,
         )
 
         try:
@@ -81,6 +95,22 @@ def validate_document_output(data: bytes, file_format: str, content: str = "") -
                 path.write_bytes(data)
                 try:
                     result = _run_officecli(binary, "validate", str(path), "--json")
+                except OfficeSchemaErrors as error:
+                    inherited = False
+                    if original_data is not None:
+                        original_path = path.with_name("original." + fmt)
+                        original_path.write_bytes(original_data)
+                        try:
+                            _run_officecli(binary, "validate", str(original_path), "--json")
+                        except OfficeSchemaErrors as baseline:
+                            inherited = _unchanged_schema_errors(error.errors, baseline.errors, parts, _office_parts(original_data))
+                        except OfficeCLIError:
+                            pass  # Without a verified baseline the output must still fail.
+                    if not inherited:
+                        raise GeneratedFileError("A validacao Office rejeitou o arquivo: " + str(error)[:300]) from error
+                    report["checks"].append("no_new_office_schema_errors")
+                    report["warnings"].append("O original já continha avisos de esquema em partes preservadas sem alteração.")
+                    return report
                 except OfficeCLIError as error:
                     raise GeneratedFileError(
                         "A validacao Office rejeitou o arquivo: " + str(error)[:300]
@@ -142,6 +172,11 @@ def validate_document_output(data: bytes, file_format: str, content: str = "") -
                 f"O Python gerado possui erro de sintaxe na linha {error.lineno}."
             ) from error
         report["checks"].append("python_syntax")
+    elif fmt == "vtt" or (fmt == "rtf" and original_data is not None):
+        from neveai.utils.document_markup import inspect_markup
+
+        inspect_markup(data, fmt)
+        report["checks"].append(fmt + "_structure")
     elif fmt == "rtf":
         from neveai.utils.generated_files import read_rtf_text
 
@@ -168,7 +203,7 @@ def validate_document_output(data: bytes, file_format: str, content: str = "") -
 
 def validate_generated_body(content: str, file_format: str) -> None:
     """Cheap syntax preflight before the bounded author-repair loop finishes."""
-    if file_format not in {"rtf", "json", "xml", "yaml", "yml", "py", "csv"}:
+    if file_format not in {"rtf", "vtt", "json", "xml", "yaml", "yml", "py", "csv"}:
         return
     from neveai.utils.generated_files import build_generated_file
 

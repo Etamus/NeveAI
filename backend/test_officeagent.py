@@ -91,6 +91,26 @@ def test_missing_wheel_is_actionable(monkeypatch):
         )
 
 
+def test_word_session_ids_and_split_styled_text_survive_review():
+    require_wheel()
+    doc = Document()
+    p = doc.add_paragraph()
+    for s, bold in [("Pay in 1", True), ("5 days please.", False)]:
+        r = p.add_run(s)
+        r.bold = bold
+        for key in ("rsidR", "rsidDel", "rsidRPr"):
+            r._r.set(agent.NS + key, "00AB0123")
+    buf = io.BytesIO()
+    doc.save(buf)
+    data, report = agent.apply_tracked_replacement(inspect_document(buf.getvalue(), "docx"), ["15 days", "one month"])
+    assert report["changed_parts"] == [agent.MAIN]
+    root = _xml(_office_parts(data)[agent.MAIN])
+    p = next(root.iter(agent.NS + "p"))
+    for ignored, expected in [("del", "Pay in one month please."), ("ins", "Pay in 15 days please.")]:
+        assert "".join("".join(n.itertext()) for n in p if n.tag != agent.NS + ignored) == expected
+    assert all(r.get(agent.NS + "rsidR") == "00AB0123" for r in p.iter(agent.NS + "r"))
+
+
 def test_commit_without_revisions_is_not_success(monkeypatch):
     roots = []
 
@@ -164,7 +184,14 @@ def _exercise_download(tmp_path, monkeypatch):
     from neveai.tools import builtin
     from neveai.utils import middleware
 
-    original = example()
+    doc = Document(io.BytesIO(example()))
+    # Some producers serialize cell margins as decimals. This unrelated
+    # pre-existing schema diagnostic must not block a verified body-text edit.
+    margin = doc.styles.element.xpath(".//w:tblCellMar/w:left")[0]
+    margin.set(agent.NS + "w", "100.0")
+    source_bytes = io.BytesIO()
+    doc.save(source_bytes)
+    original = source_bytes.getvalue()
     path = tmp_path / "stored-original"
     path.write_bytes(original)
     source = SimpleNamespace(
@@ -201,6 +228,11 @@ def _exercise_download(tmp_path, monkeypatch):
         )
 
     tracked = plan(prompt)
+    from neveai.utils.document_edit_planner import propose_document_edits
+    insert = """Coloque "extra" no texto do arquivo, depois de 'draft" """
+    for instruction in (prompt, insert):
+        assert asyncio.run(middleware._route_document_turn(None, {}, None, {}, instruction, attachments)) == "use_file"
+    assert plan(insert)["edit_mode"] == "patch"
     assert (tracked["operation"], tracked["edit_mode"], tracked["output_format"]) == (
         "edit",
         "patch",
@@ -243,6 +275,7 @@ def _exercise_download(tmp_path, monkeypatch):
     assert response.get("status") == "success", response
     out, report = uploads.pop()
     assert report["generation_engine"] == "officeagent"
+    assert "no_new_office_schema_errors" in report["document_validation"]["checks"]
     assert report["document_edit"]["output_sha256"] == hashlib.sha256(out).hexdigest()
     before, after = _office_parts(original), _office_parts(out)
     assert before.keys() == after.keys()
@@ -279,6 +312,9 @@ def _exercise_download(tmp_path, monkeypatch):
     assert not _xml(_office_parts(uploads[0][0])[agent.MAIN]).xpath(
         "//w:ins|//w:del", namespaces=ns
     )
+    changes = asyncio.run(propose_document_edits(inspect_document(original, "docx"), insert, None))
+    assert publish(insert, changes, digest)["status"] == "success"
+    assert Document(io.BytesIO(uploads[-1][0])).paragraphs[1].text == "One draft extra copy."
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import httpx
 
 from neveai.config import CACHE_DIR
 from neveai.utils.comfy_runtime import COMFY_COMMIT, install_comfy_source
+from neveai.utils.media_standby import _finish_before_cancelling
 from neveai.utils.image_memory import cpu_image_requested, cpu_image_size, is_image_memory_error, monotonic_progress, worker_error
 
 log = logging.getLogger(__name__)
@@ -315,6 +316,9 @@ class NeveImage2SRuntime:
             log.debug("Neve Image 2 ComfyUI: %s", decoded)
 
     async def _stop(self) -> None:
+        await _finish_before_cancelling(self._stop_worker())
+
+    async def _stop_worker(self) -> None:
         process, self._process = self._process, None
         self._port = None
         self._prompt_id = None

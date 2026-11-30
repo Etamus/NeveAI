@@ -67,15 +67,9 @@
 											floatingActionButtons = [
 												{
 													id: 'ask',
-													label: $i18n.t('Ask'),
+													label: $i18n.t('Ask Neve'),
 													input: true,
 													prompt: `{{SELECTED_CONTENT}}\n\n\n{{INPUT_CONTENT}}`
-												},
-												{
-													id: 'explain',
-													label: $i18n.t('Explain'),
-													input: false,
-													prompt: `{{SELECTED_CONTENT}}\n\n\n${$i18n.t('Explain')}`
 												}
 											];
 										} else {

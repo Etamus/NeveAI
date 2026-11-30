@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { interruptedBlockLabel, interruptedIntegrationStatus } from './chatInterruption';
+import en from '../i18n/locales/en-US/translation.json';
+import pt from '../i18n/locales/pt-BR/translation.json';
+
+const stopped = { done: true, generationInterrupted: true };
+const media = ['stable_diffusion', 'music_generation', 'video_generation', 'model3d_generation'];
+const selected = (native: string) => ({ composerIntegration: { native } });
+const reload = (value: any) => JSON.parse(JSON.stringify(value));
+
+describe('interrupted activities', () => {
+	it.each(media)('recognizes queued and active %s, but never a completed creation', action => {
+		const turn = selected(action);
+		expect(interruptedIntegrationStatus(reload(stopped), reload(turn))?.description).toBe('Criação interrompida.');
+		expect(interruptedIntegrationStatus({ ...stopped, statusHistory: [{ action, done: false }] })?.action).toBe(action);
+		expect(interruptedIntegrationStatus({ ...stopped, statusHistory: [{ action, done: true }] }, turn)).toBeNull();
+	});
+	it.each(['guided_learning', 'web_search', 'deep_search', 'file_generation'])('selection alone is not active: %s', action => {
+		expect(interruptedIntegrationStatus(stopped, selected(action))).toBeNull();
+	});
+	it.each([
+		['file_generation', false, 'Preparação interrompida.'],
+		['web_search', false, 'Busca interrompida.'],
+		['web_search', true, 'Pesquisa interrompida.'],
+		['web_search_queries_generated', true, 'Pesquisa interrompida.']
+	])('projects the active %s status (deep: %s)', (action, deep_search, description) => {
+		const statusHistory = [{ action, deep_search, done: false }];
+		const message = { ...stopped, statusHistory };
+		expect(interruptedIntegrationStatus(reload(message))?.description).toBe(description);
+		expect(interruptedIntegrationStatus({ ...message, error: { content: 'failure' } })).toBeNull();
+		expect(interruptedIntegrationStatus({ statusHistory, done: true })).toBeNull();
+		expect(interruptedIntegrationStatus({ ...message, statusHistory: [...statusHistory,
+			{ action: action === 'web_search_queries_generated' ? 'web_search' : action, deep_search, done: true }] })).toBeNull();
+	});
+	it.each([false, true])('only marks an open reasoning block, lesson=%s', lesson => {
+		const open = { type: 'reasoning', done: 'false' };
+		expect(interruptedBlockLabel(open, true, lesson)).toBe(lesson ? 'Explicação interrompida.' : 'Raciocínio interrompido.');
+		expect(interruptedBlockLabel(open, false, lesson)).toBeNull();
+		expect(interruptedBlockLabel({ ...open, done: 'true' }, true, lesson)).toBeNull();
+		expect(interruptedIntegrationStatus({ ...stopped, statusHistory: [{ action: 'guided_learning', done: false }] })).toBeNull();
+	});
+	it('labels native file and search calls only while open', () => {
+		const call = { type: 'tool_calls', done: 'false', name: 'search_web' };
+		expect(interruptedBlockLabel(call, true)).toBe('Busca interrompida.');
+		expect(interruptedBlockLabel(call, true, false, true)).toBe('Pesquisa interrompida.');
+		expect(interruptedBlockLabel({ ...call, name: 'create_downloadable_file' }, true)).toBe('Preparação interrompida.');
+		expect(interruptedBlockLabel({ ...call, done: 'true' }, true)).toBeNull();
+		expect(interruptedBlockLabel({ ...call, name: 'other' }, true)).toBeNull();
+	});
+	it.each([
+		['Criação interrompida.', 'Creation interrupted.'], ['Preparação interrompida.', 'Preparation interrupted.'],
+		['Explicação interrompida.', 'Explanation interrupted.'], ['Busca interrompida.', 'Search interrupted.'],
+		['Pesquisa interrompida.', 'Research interrupted.'], ['Raciocínio interrompido.', 'Reasoning interrupted.']
+	])('has exact Portuguese and English labels: %s', (key, value) => {
+		expect(pt[key]).toBe(key);
+		expect(en[key]).toBe(value);
+	});
+});

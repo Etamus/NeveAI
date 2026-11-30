@@ -5,6 +5,8 @@
 	import type { Readable } from 'svelte/store';
 	const i18n = getContext('i18n');
 	const lesson = getContext<Readable<boolean> | undefined>('guided-learning-response');
+	import { interruptedBlockLabel } from '$lib/utils/chatInterruption';
+	const interruption = getContext<Readable<{cancelled: boolean}> | undefined>('response-interruption');
 
 	import dayjs from '$lib/dayjs';
 	import duration from 'dayjs/plugin/duration';
@@ -50,9 +52,21 @@
 	$: isActivityBlock = isReasoning || isCodeInterpreter;
 	$: reasoningDoneValue = attributes?.done == null ? '' : String(attributes.done);
 	$: isDone = isReasoning && reasoningDoneValue === 'true';
-	$: isStreaming = isReasoning && !isDone;
+	$: interruptedLabel = interruptedBlockLabel(attributes, !!$interruption?.cancelled, $lesson);
+	$: isStreaming = isReasoning && !isDone && !interruptedLabel;
 	$: isCodeInterpreterRunning = isCodeInterpreter && attributes?.done !== 'true';
 	$: showReasoningContent = isReasoning && !hide && open;
+	let mountReasoningBody = false;
+	let releaseReasoningBody: ReturnType<typeof setTimeout>;
+	function syncReasoningBody(visible: boolean) {
+		clearTimeout(releaseReasoningBody);
+		if (visible) mountReasoningBody = true;
+		else if (mountReasoningBody) {
+			// Keep the content only for the closing grid transition (duration-150).
+			releaseReasoningBody = setTimeout(() => { mountReasoningBody = false; }, 160);
+		}
+	}
+	$: syncReasoningBody(showReasoningContent);
 	let activityElement: HTMLDivElement;
 	function notifyReasoningLayout(automatic = false) {
 		if (isReasoning) activityElement?.dispatchEvent(new CustomEvent('neve:reasoning-layout', {
@@ -65,7 +79,7 @@
 	$: if (isReasoning) {
 		if (isStreaming) {
 			wasStreamingReasoning = true;
-		} else if (isDone && wasStreamingReasoning) {
+		} else if ((isDone || interruptedLabel) && wasStreamingReasoning) {
 			if (open) notifyReasoningLayout(true);
 			open = false;
 			wasStreamingReasoning = false;
@@ -146,6 +160,7 @@
 	}
 
 	onDestroy(() => {
+		clearTimeout(releaseReasoningBody);
 		stopObserving();
 	});
 </script>
@@ -174,7 +189,9 @@
 			>
 				<span class="relative min-w-0 truncate pr-1 leading-5">
 					{#if isReasoning}
-						{#if isStreaming}
+						{#if interruptedLabel}
+							{$i18n.t(interruptedLabel)}
+						{:else if isStreaming}
 							<span class="shimmer text-sm leading-5">{$i18n.t($lesson ? 'Preparing explanation...' : 'Thinking...')}</span>
 						{:else if $lesson && isDone}
 							{$i18n.t('Explanation complete')}
@@ -235,7 +252,7 @@
 									? 'h-40'
 									: 'max-h-72'}"
 						>
-							<slot name="content" />
+							{#if mountReasoningBody}<slot name="content" />{/if}
 						</div>
 					</div>
 				</div>

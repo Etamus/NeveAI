@@ -63,3 +63,9 @@ def media_job_released():
     _pending = max(0, _pending - 1)
     _revision += 1
     _notify()
+
+
+def model_session_changed():
+    global _revision
+    _revision += 1
+    _notify()

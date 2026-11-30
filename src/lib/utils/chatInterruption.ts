@@ -1,0 +1,56 @@
+const labels = {
+	stable_diffusion: 'Criação interrompida.',
+	video_generation: 'Criação interrompida.',
+	music_generation: 'Criação interrompida.',
+	model3d_generation: 'Criação interrompida.',
+	file_generation: 'Preparação interrompida.',
+	guided_learning: 'Explicação interrompida.',
+	web_search: 'Busca interrompida.',
+	deep_search: 'Pesquisa interrompida.',
+	reasoning: 'Raciocínio interrompido.'
+} as const;
+
+type Status = { action?: string; done?: boolean; error?: boolean; deep_search?: boolean };
+const media = ['stable_diffusion', 'video_generation', 'music_generation', 'model3d_generation'];
+
+// Only backend activity counts. Composer chips and optimistic progress placeholders do not.
+export function activeIntegrationStatus(statuses: Status[] = []) {
+	for (let i = statuses.length - 1; i >= 0; i--) {
+		const status = statuses[i];
+		const action = status?.action === 'web_search_queries_generated' ? 'web_search' : status?.action;
+		// Learning, like ordinary reasoning, ends with its rendered reasoning block.
+		if (!action || !Object.hasOwn(labels, action) || action === 'reasoning' || action === 'guided_learning') continue;
+		if (status.done !== false || status.error) return null;
+		const key = action === 'web_search' && status.deep_search ? 'deep_search' : action;
+		return { action, done: true, description: labels[key as keyof typeof labels] };
+	}
+	return null;
+}
+
+export function interruptedBlockLabel(
+	attributes: { type?: string; done?: string; name?: string } | null,
+	cancelled: boolean, lesson = false, deepSearch = false
+) {
+	if (!cancelled || attributes?.done !== 'false') return null;
+	if (attributes.type === 'reasoning') return lesson ? labels.guided_learning : labels.reasoning;
+	if (attributes.type !== 'tool_calls') return null;
+	switch (attributes.name) {
+		case 'create_downloadable_file':
+		case 'inspect_document_file': return labels.file_generation;
+		case 'fetch_url':
+		case 'search_web': return deepSearch ? labels.deep_search : labels.web_search;
+		default: return null;
+	}
+}
+
+export function interruptedIntegrationStatus(message: any, parent?: any) {
+	if (!message?.generationInterrupted || !message.done || message.error) return null;
+	const active = activeIntegrationStatus(message.statusHistory);
+	if (active) return active;
+	// A submitted media turn owns its queue slot even before the first progress event.
+	if (message.content || message.files?.length || message.statusHistory?.some((s: Status) => media.includes(s.action ?? ''))) return null;
+	const action = media.find(key => parent?.composerIntegration?.native === key ||
+		parent?.standalone_media_features?.[key] === true || message.video_generation_features?.[key] === true ||
+		parent?.video_generation_features?.[key] === true || message.model === 'neve-media/' + key);
+	return action ? { action, done: true, description: labels.stable_diffusion } : null;
+}

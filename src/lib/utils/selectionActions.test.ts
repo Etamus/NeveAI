@@ -4,14 +4,13 @@ import { createOpenAITextStream } from '../apis/streaming';
 
 describe('selection actions', () => {
 	it.each([
-		['ask', 'Perguntar', 'Ask'], ['ask', 'Ask', 'Ask'],
-		['explain', 'Explicar', 'Explain'], ['explain', 'Explain', 'Explain'],
+		['ask', 'Perguntar', 'Ask Neve'], ['ask', 'Ask', 'Ask Neve'], ['ask', 'Ask Neve', 'Ask Neve'],
 		['ask', 'Custom question', 'Custom question'], ['custom', 'Explicar', 'Explicar']
 	])('localizes built-in labels without rewriting custom actions', (id, label, expected) => {
 		expect(getSelectionActionLabel({id, label}, key => key)).toBe(expected);
 	});
 	it('uses the current language for built-in actions', () => {
-		expect(getSelectionActionLabel({id:'ask', label:'Ask'}, () => 'Perguntar')).toBe('Perguntar');
+		expect(getSelectionActionLabel({id:'ask', label:'Ask'}, () => 'Perguntar à Neve')).toBe('Perguntar à Neve');
 	});
 	it.each([true, false])('retains fragmented SSE text and completes with or without DONE: %s', async done => {
 		const text = 'data: '+JSON.stringify({choices:[{delta:{content:'Hello'}}]})+'\n\n'

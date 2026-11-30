@@ -2,7 +2,7 @@
 
 Attach one DOCX and request, for example, `Substitua "rascunho" por "final" com controle de alteracoes.` or `Replace "draft" with "final" using Track Changes.` Open the result in Word to accept or reject the revision. The original attachment is not updated.
 
-This route supports one unique literal in a simple, single-run body paragraph (including run styling). Tables, fields, split text, headers, style changes and multiple replacements are not supported. Ordinary edits still use NeveAI's preserving editor. A recognized but unsupported tracked edit fails rather than silently making a direct edit.
+This route supports one unique literal in a body paragraph made of plain text runs. The target may span several styled runs. Word session IDs and run formatting are preserved and checked against the original; rejecting the revision restores the deleted fragments with their original formatting. Fields, tables, headers and multiple tracked replacements in a single request are not supported. Ordinary edits still use NeveAI's preserving editor. A recognized but unsupported tracked edit fails rather than silently making a direct edit.
 
 ## Installation
 

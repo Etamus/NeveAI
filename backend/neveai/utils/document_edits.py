@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from lxml import etree
 
-from neveai.utils.generated_files import GeneratedFileError, MAX_OUTPUT_BYTES
+from neveai.utils.generated_files import GeneratedFileError, MAX_OUTPUT_BYTES, SQLITE_FORMATS
 
 MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 MAX_ELEMENTS = 20_000
@@ -43,7 +43,7 @@ TEXT_FORMATS = {
     "sql",
     "srt",
 }
-EDIT_FORMATS = {"docx", "xlsx", "xlsm", "xlsb", "pptx", "pdf", *TEXT_FORMATS}
+EDIT_FORMATS = {"docx", "xlsx", "xlsm", "xlsb", "pptx", "pdf", "vtt", "rtf", *TEXT_FORMATS, *SQLITE_FORMATS}
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -132,7 +132,11 @@ def inspect_document(data: bytes, file_format: str) -> DocumentSnapshot:
         elements.append({"id": identifier, "text": text, **extra})
         references[identifier] = reference
 
-    if fmt in {"xlsm", "xlsb"}:
+    if fmt in SQLITE_FORMATS:
+        from neveai.utils.sqlite_documents import inspect_sqlite
+
+        inspect_sqlite(data, inventory, add)
+    elif fmt in {"xlsm", "xlsb"}:
         from neveai.utils.macro_workbooks import inspect_vba
 
         elements, inventory = inspect_vba(data, fmt)
@@ -239,6 +243,13 @@ def inspect_document(data: bytes, file_format: str) -> DocumentSnapshot:
             )
     elif fmt == "pdf":
         _inspect_pdf(data, inventory, add)
+    elif fmt in {"rtf", "vtt"}:
+        from neveai.utils.document_markup import MarkupError, inspect_markup
+
+        try:
+            inspect_markup(data, fmt, add)
+        except MarkupError as error:
+            raise DocumentEditError(str(error)) from error
     else:
         from neveai.utils.document_text import decode_document_text
 
@@ -252,6 +263,13 @@ def inspect_document(data: bytes, file_format: str) -> DocumentSnapshot:
 
 def inspect_document_path(path: str, file_format: str, report_record=None) -> DocumentSnapshot:
     source = Path(path)
+    if file_format.lower().lstrip(".") in SQLITE_FORMATS:
+        from neveai.utils.sqlite_documents import MAX_BYTES
+
+        if not source.is_file() or source.stat().st_size > MAX_BYTES:
+            raise DocumentEditError("Banco SQLite indisponivel ou maior que 8 MiB.")
+        with source.open("rb") as stream:
+            return inspect_document(stream.read(MAX_BYTES + 1), file_format)
     if not source.is_file() or source.stat().st_size > MAX_OUTPUT_BYTES:
         raise DocumentEditError("Arquivo indisponivel ou maior que 32 MB.")
     data = source.read_bytes()
@@ -609,6 +627,13 @@ def apply_document_edits(
         return edit_vba(snapshot, edits)
     if not isinstance(edits, list) or not edits or len(edits) > MAX_EDITS:
         raise DocumentEditError("Informe de 1 a 2.000 alteracoes localizadas.")
+    if snapshot.format in SQLITE_FORMATS:
+        from neveai.utils.sqlite_documents import MAX_EDITS as SQLITE_MAX_EDITS
+
+        if len(edits) > SQLITE_MAX_EDITS or any(
+            not isinstance(edit, dict) or not isinstance(edit.get("id"), str) for edit in edits
+        ):
+            raise DocumentEditError("SQLite: informe ate 128 celulas com identificadores validos.")
     by_id = {item["id"]: item for item in snapshot.elements}
     seen = set()
     if (
@@ -682,7 +707,12 @@ def apply_document_edits(
     # Work on a fresh snapshot so failed validation never mutates the caller.
     working = inspect_document(snapshot.data, snapshot.format)
     changed_parts = {}
-    if snapshot.format in {"docx", "pptx", "xlsx"}:
+    if snapshot.format in SQLITE_FORMATS:
+        from neveai.utils.sqlite_documents import edit_sqlite
+
+        data = edit_sqlite(working.data, working.references, edits)
+        changed_parts = dict.fromkeys(working.references[edit["id"]][0] for edit in edits)
+    elif snapshot.format in {"docx", "pptx", "xlsx"}:
         shared_strings = (
             _xml(working.parts["xl/sharedStrings.xml"]).findall(f"{{{S}}}si")
             if snapshot.format == "xlsx" and "xl/sharedStrings.xml" in working.parts
@@ -764,6 +794,13 @@ def apply_document_edits(
             )
     elif snapshot.format == "pdf":
         data = _edit_pdf(working, edits)
+    elif snapshot.format in {"rtf", "vtt"}:
+        from neveai.utils.document_markup import MarkupError, patch_markup
+
+        try:
+            data = patch_markup(working, edits)
+        except MarkupError as error:
+            raise DocumentEditError(str(error)) from error
     else:
         from neveai.utils.document_text import decode_document_text
 
@@ -818,6 +855,7 @@ def apply_document_edits(
                 raise DocumentEditError(
                     "A verificacao de conteudo detectou uma alteracao inesperada."
                 )
+    if snapshot.format in {"docx", "pptx", "xlsx"}:
         # Check non-text data (styles, relationships, formula attributes and embedded
         # object references) of untouched elements even inside a rewritten XML part.
         affected_ancestors = {ancestor for key in seen for ancestor in snapshot.references[key][2].iterancestors()}

@@ -1,5 +1,6 @@
 """CPU-only regressions; execute production AST without importing the app/DB."""
 import ast
+from fastapi import HTTPException
 from neveai.routers.video_generation import VIDEO_RESOLUTION_DIMENSIONS, VIDEO_DURATION_FRAMES, video_canvas_dimensions
 import asyncio
 from collections import deque
@@ -501,7 +502,11 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
                     getattr(chosen, phase).side_effect = asyncio.CancelledError()
                     with self.assertRaises(asyncio.CancelledError):
                         await self.invoke(model)
-                    self.assertGreaterEqual(chosen.stop.await_count, 1)
+                    if phase == "prepare":
+                        self.ns["model_manager"].standby.assert_not_awaited()
+                        chosen.stop.assert_not_awaited()
+                    else:
+                        chosen.stop.assert_awaited_once()
                     other.stop.assert_not_awaited()
                     self.assertFalse(chosen.session_lock.locked())
                     self.release.assert_called_once_with(True)
@@ -520,12 +525,15 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.upload.assert_not_called()
         self.assertTrue(any(e["type"] == "status" and e["data"].get("error") for e in self.events))
 
-    async def test_cancel_endpoint_cancels_video15_and_its_shared_installer(self):
+    async def test_unscoped_cancel_cannot_stop_another_video_or_its_installer(self):
+        self.ns["HTTPException"] = HTTPException
         cancel = extracted_function(VIDEO, "cancel_video_generation", self.ns)
-        self.assertEqual(await cancel(self.request, self.user), {"success": True})
+        with self.assertRaises(HTTPException) as error:
+            await cancel(self.request, self.user)
+        self.assertEqual(error.exception.status_code, 409)
         self.original.cancel.assert_not_awaited()
-        self.vdn.cancel.assert_awaited_once_with()
-        self.shared.cancel.assert_awaited_once_with()
+        self.vdn.cancel.assert_not_awaited()
+        self.shared.cancel.assert_not_awaited()
 
     async def test_status_running_and_readiness_are_scoped_to_each_model(self):
         status = extracted_function(VIDEO, "get_video_generation_status", self.ns)

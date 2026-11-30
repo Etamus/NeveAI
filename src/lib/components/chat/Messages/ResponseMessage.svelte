@@ -17,6 +17,7 @@
 	import { copyToClipboard as _copyToClipboard, getMessageContentParts, removeAllDetails, removeReasoningControlTokens } from '$lib/utils';
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
+	import { interruptedIntegrationStatus } from '$lib/utils/chatInterruption';
 	import { pendingVideoGenerationStatus } from '$lib/utils/videoGeneration';
 	import { legacyLearningId } from '$lib/utils/guidedLearning';
 
@@ -31,6 +32,7 @@
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
 	import ErrorDisplay from './Error.svelte';
+	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { staleMeshCompletionError } from '$lib/utils/standaloneMedia';
 	import Citations from './Citations.svelte';
 	import CodeExecutions from './CodeExecutions.svelte';
@@ -63,6 +65,7 @@
 		timestamp: number;
 		role: string;
 		statusHistory?: {
+			deep_search?: boolean;
 			hidden?: boolean;
 			done: boolean;
 			action: string;
@@ -121,6 +124,14 @@
 	let message: MessageType = structuredClone(history.messages[messageId]);
 	const lesson = writable(false);
 	setContext('guided-learning-response', lesson);
+	const interruption = writable({ cancelled: false, deepSearch: false });
+	setContext('response-interruption', interruption);
+	$: cancelled = message.generationInterrupted === true && message.done && !message.error;
+	$: contextLimited = message.finish_reason === 'context_limit' ||
+		(!!message.error && isContextSizeError(message.error === true ? message.content : message.error));
+	$: $interruption = { cancelled, deepSearch: history.messages[message.parentId]?.composerIntegration?.native === 'deep_search'
+		|| !!message.statusHistory?.some((s) => s.deep_search) };
+	$: interruptedStatus = interruptedIntegrationStatus(message, history.messages[message.parentId]);
 	$: lessonStatus = message.statusHistory?.findLast((item) => item.action === 'guided_learning');
 	$: $lesson = !!(history.messages[message.parentId]?.guided_learning || message.model === legacyLearningId || lessonStatus);
 	$: otherStatuses = lessonStatus
@@ -256,7 +267,7 @@
 				)
 	);
 	$: showVisualGenerationProgress = Boolean(
-		latestVisualGenerationStatus && (message?.done !== true || latestVisualGenerationStatus.done === true) &&
+		!cancelled && latestVisualGenerationStatus && (message?.done !== true || latestVisualGenerationStatus.done === true) &&
 			!latestVisualGenerationStatus.error &&
 			!visualGenerationFileReady
 	);
@@ -580,9 +591,9 @@
 			<div>
 				<div class="chat-{message.role} w-full min-w-full markdown-prose">
 					<div>
-						{#if model?.info?.meta?.capabilities?.status_updates ?? true}
+						{#if interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)}
 							<div class="mt-1 pl-3">
-								<StatusHistory statusHistory={otherStatuses?.length ? otherStatuses : pendingVideoStatus ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : []} />
+								<StatusHistory statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : otherStatuses?.length ? otherStatuses : pendingVideoStatus ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : []} />
 							</div>
 						{/if}
 
@@ -756,7 +767,7 @@
 							class="w-full flex flex-col relative {edit ? 'hidden' : ''}"
 							id="response-content-container"
 						>
-							{#if !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((model?.info?.meta?.capabilities?.status_updates ?? true) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
+							{#if !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((model?.info?.meta?.capabilities?.status_updates ?? true) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
 								<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
 							{:else if (message.content ?? '').trim() !== '' && message.error !== true}
 								<!-- always show message contents even if there's an error -->
@@ -803,7 +814,7 @@
 								/>
 							{/if}
 
-							{#if message?.error && !staleMeshCompletionError(message)}
+							{#if !contextLimited && message?.error && !staleMeshCompletionError(message)}
 								<ErrorDisplay
 									content={typeof message.error === 'object' ? message.error.content : message.content}
 								/>
@@ -825,7 +836,13 @@
 						</div>
 
 						<ArtifactCards content={message.content ?? ''} messageId={message.id} done={message.done && !message.error} {history} />
-						{#if message.done && message.finish_reason === 'length'}
+						{#if contextLimited}
+							<p role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+								{message.error !== true && message.content?.trim()
+									? $i18n.t('The response stopped because the available context filled up. Increase the context size or run fewer requests at once.')
+									: $i18n.t('This request exceeds the available context. Shorten it or increase the context size.')}
+							</p>
+						{:else if message.done && message.finish_reason === 'length'}
 							<p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
 								{$i18n.t('The response reached the token limit before finishing.')}
 							</p>

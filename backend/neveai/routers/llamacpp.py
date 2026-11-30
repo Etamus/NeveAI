@@ -388,6 +388,7 @@ class _LoadedModelInfo:
         "filename",
         "loaded_at",
         "n_gpu_layers",
+        "requested_gpu_layers",
         "n_ctx",
         "context_auto",
         "file_size",
@@ -400,6 +401,8 @@ class _LoadedModelInfo:
         "reasoning_control",
         "unload_requested",
         "prioritize_gpu",
+        "chat_profile",
+        "chat_slots",
     )
 
     def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off", context_shift: str = "off", prioritize_gpu: bool = False):
@@ -407,6 +410,7 @@ class _LoadedModelInfo:
         self.filename = filename
         self.loaded_at = int(time.time())
         self.n_gpu_layers = n_gpu_layers
+        self.requested_gpu_layers = n_gpu_layers
         self.n_ctx = n_ctx
         self.context_auto = False
         self.file_size = file_size
@@ -414,6 +418,8 @@ class _LoadedModelInfo:
         self.cache_type = cache_type
         self.context_shift = _normalize_context_shift(context_shift)
         self.reasoning_control = None
+        self.chat_profile = None
+        self.chat_slots = 1
         self.unload_requested = False
         self.prioritize_gpu = prioritize_gpu
         self.token_prediction = _normalize_token_prediction(token_prediction)
@@ -582,8 +588,8 @@ class LocalModelManager:
             if f.suffix.lower() == ".gguf" and f.is_file():
                 model_id = f"local/{f.stem}"
                 file_size = f.stat().st_size
-                is_loaded = model_id in self._loaded and self._is_process_alive(model_id)
                 info = self._loaded.get(model_id)
+                is_loaded = info is not None and not info.unload_requested and self._is_process_alive(model_id)
                 results.append({
                     "id": model_id,
                     "filename": f.name,
@@ -646,6 +652,9 @@ class LocalModelManager:
                 response = await _get_http_client(port).get("/props", timeout=5.0)
                 if response.status_code == 200:
                     props = response.json()
+                    slots = props.get("total_slots")
+                    if type(slots) is int and slots > 0:
+                        info.chat_slots = slots
             except Exception as exc:
                 log.debug("Unable to inspect reasoning properties for %s: %s", model_id, exc)
 
@@ -738,6 +747,9 @@ class LocalModelManager:
         token_prediction: str = "off",
         context_shift: str = "off",
         prioritize_gpu: bool = False,
+        on_load_start=None,
+        *,
+        restore_auto_context: bool = False,
     ) -> dict:
         """Load a .gguf model by starting a new llama-server subprocess."""
         # Clean up stale entries before loading to prevent phantom models
@@ -768,6 +780,7 @@ class LocalModelManager:
         if prioritize_gpu:
             await asyncio.to_thread(require_gpu_device, LLAMACPP_SERVER_DIR)
             n_gpu_layers = -1
+        requested_gpu_layers = n_gpu_layers
         context_shift = _normalize_context_shift(context_shift)
         token_prediction = _normalize_token_prediction(token_prediction)
         speculative_decoding = _normalize_speculative_decoding(speculative_decoding)
@@ -791,7 +804,8 @@ class LocalModelManager:
             if (
                 existing is not None
                 and self._is_process_alive(model_id)
-                and existing.n_gpu_layers == n_gpu_layers
+                and (existing.n_gpu_layers == n_gpu_layers or
+                     n_ctx == 0 and existing.requested_gpu_layers == n_gpu_layers)
                 and (existing.context_auto if n_ctx == 0 else existing.n_ctx == n_ctx and not existing.context_auto)
                 and (existing.mmproj_filename or "") == (mmproj_filename or "")
                 and existing.cache_type == cache_type
@@ -801,6 +815,9 @@ class LocalModelManager:
                 and existing.prioritize_gpu == prioritize_gpu
             ):
                 return existing.load_result()
+
+            if on_load_start is not None:
+                await on_load_start()
 
             # Unload ALL currently loaded models before loading a new one
             # This ensures only one model is active at a time and frees file handles
@@ -813,6 +830,7 @@ class LocalModelManager:
             # If this exact model is already loaded, unload it first (reload scenario)
             if model_id in self._loaded:
                 await self._kill_server(model_id)
+                self._loaded.pop(model_id, None)
 
             # Assign a free port
             port = self._next_free_port()
@@ -829,7 +847,7 @@ class LocalModelManager:
             # Retry smaller contexts only for automatic memory-allocation failures.
             for attempt in range(6):
                 try:
-                    await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, context_shift, auto_context=auto_context, prioritize_gpu=prioritize_gpu)
+                    await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, context_shift, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu)
                     if auto_context:
                         try:
                             props_response = await _get_http_client(port).get("/props")
@@ -884,7 +902,8 @@ class LocalModelManager:
                 context_shift,
                 prioritize_gpu,
             )
-            self._loaded[model_id].context_auto = auto_context
+            self._loaded[model_id].context_auto = auto_context or restore_auto_context
+            self._loaded[model_id].requested_gpu_layers = requested_gpu_layers
             self._loaded[model_id].speculative_method = (
                 "off" if mmproj_path or context_shift != "off" else
                 "mtp" if effective_prediction == "on" else
@@ -900,8 +919,13 @@ class LocalModelManager:
             if model_id not in self._loaded:
                 raise KeyError(f"Model not loaded: {model_id}")
 
-            self._loaded[model_id].unload_requested = True
-            await self._kill_server(model_id)
+            info = self._loaded[model_id]
+            info.unload_requested = True
+            try:
+                await self._kill_server(model_id)
+            except BaseException:
+                info.unload_requested = False
+                raise
             self._loaded.pop(model_id, None)
             log.info(f"Model unloaded: {model_id}")
             return {"id": model_id, "status": "unloaded"}
@@ -910,7 +934,7 @@ class LocalModelManager:
         """Check if a specific model is loaded and its process is alive."""
         if model_id in self._loaded:
             if self._is_process_alive(model_id):
-                return True
+                return not self._loaded[model_id].unload_requested
             else:
                 # Process died — clean up stale entry
                 log.warning(f"is_model_loaded: model '{model_id}' was in _loaded but process is dead, cleaning up")
@@ -923,8 +947,8 @@ class LocalModelManager:
 
     def get_loaded_model_id(self) -> Optional[str]:
         """Get the ID of the first loaded model (for backward compat), or None."""
-        for model_id in self._loaded:
-            if self._is_process_alive(model_id):
+        for model_id, info in self._loaded.items():
+            if not info.unload_requested and self._is_process_alive(model_id):
                 return model_id
         return None
 
@@ -947,6 +971,8 @@ class LocalModelManager:
             standby_info.append({
                 "filename": info.filename,
                 "n_gpu_layers": info.n_gpu_layers,
+                "requested_gpu_layers": info.requested_gpu_layers,
+                "chat_profile": info.chat_profile,
                 "n_ctx": info.n_ctx,
                 "context_auto": info.context_auto,
                 "mmproj_filename": info.mmproj_filename,
@@ -959,10 +985,7 @@ class LocalModelManager:
 
         # Unload all models
         for model_id in list(self._loaded.keys()):
-            try:
-                await self.unload_model(model_id)
-            except Exception as e:
-                log.warning(f"standby: failed to unload {model_id}: {e}")
+            await self.unload_model(model_id)
 
         log.info(f"LLM standby: unloaded {len(standby_info)} model(s)")
         return {"models": standby_info}
@@ -975,23 +998,22 @@ class LocalModelManager:
 
         log.info(f"LLM resume: reloading {len(models)} model(s)")
         for m in models:
-            try:
-                await self.load_model(
-                    filename=m["filename"],
-                    n_gpu_layers=m["n_gpu_layers"],
-                    n_ctx=m["n_ctx"],
-                    mmproj_filename=m.get("mmproj_filename"),
-                    cache_type=m.get("cache_type", "f16"),
-                    speculative_decoding=m.get("speculative_decoding", "off"),
-                    token_prediction=m.get("token_prediction", "off"),
-                    context_shift=m.get("context_shift", "off"),
-                    prioritize_gpu=m.get("prioritize_gpu", False),
-                )
-                model_id = f"local/{Path(m['filename']).stem}"
-                if model_id in self._loaded:
-                    self._loaded[model_id].context_auto = m.get("context_auto", False)
-            except Exception as e:
-                log.error(f"resume: failed to reload {m['filename']}: {e}")
+            result = await self.load_model(
+                filename=m["filename"],
+                n_gpu_layers=m["n_gpu_layers"],
+                n_ctx=m["n_ctx"],
+                restore_auto_context=m.get("context_auto", False),
+                mmproj_filename=m.get("mmproj_filename") or "",
+                cache_type=m.get("cache_type", "f16"),
+                speculative_decoding=m.get("speculative_decoding", "off"),
+                token_prediction=m.get("token_prediction", "off"),
+                context_shift=m.get("context_shift", "off"),
+                prioritize_gpu=m.get("prioritize_gpu", False),
+            )
+            resident = self._loaded[result["id"]]
+            resident.mmproj_filename = m.get("mmproj_filename")
+            resident.requested_gpu_layers = m.get("requested_gpu_layers", m["n_gpu_layers"])
+            resident.chat_profile = m.get("chat_profile")
 
     # -- subprocess management ------------------------------------------
 
@@ -1130,17 +1152,18 @@ class LocalModelManager:
 
     async def _kill_server(self, model_id: str):
         """Kill the llama-server subprocess for a specific model."""
-        proc = self._processes.pop(model_id, None)
-        port = self._ports.pop(model_id, None)
-        self._log_paths.pop(model_id, None)
+        proc = self._processes.get(model_id)
+        port = self._ports.get(model_id)
+        info = self._loaded.get(model_id)
+        if info is not None:
+            info.unload_requested = True
 
         # Close and remove the HTTP client for this port
-        if port and port in _http_clients:
+        if port and (client := _http_clients.pop(port, None)) is not None:
             try:
-                await _http_clients[port].aclose()
+                await client.aclose()
             except Exception:
                 pass
-            del _http_clients[port]
 
         if proc is not None:
             try:
@@ -1185,6 +1208,14 @@ class LocalModelManager:
                     log.info(f"_kill_server: process for {model_id} already dead (pid={proc.pid}, rc={proc.returncode})")
             except Exception as e:
                 log.warning(f"Error killing llama-server for {model_id}: {e}")
+            if proc.poll() is None:
+                if info is not None:
+                    info.unload_requested = False
+                raise RuntimeError(f"llama-server for {model_id} did not stop")
+
+        self._processes.pop(model_id, None)
+        self._ports.pop(model_id, None)
+        self._log_paths.pop(model_id, None)
 
         # Extra safety: verify the port is actually free now
         if port is not None:
@@ -1492,6 +1523,58 @@ class UnloadModelRequest(BaseModel):
     model_id: str
 
 
+def chat_load_plan(model_id, raw):
+    """Accept composer preferences, never a client-selected path or unrelated model."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid local model profile")
+    name = model_id.removeprefix("local/") + ".gguf"
+    def safe_name(value):
+        return isinstance(value, str) and not any(c in value for c in '/\\:\0') and value not in ('.', '..')
+    encoder = raw.get("mmproj_filename") or ""
+    if not model_id.startswith("local/") or not safe_name(name) or not safe_name(encoder):
+        raise ValueError("Invalid local model filename")
+    plan = LoadModelRequest(**{**raw, "filename": name, "mmproj_filename": encoder}).model_dump()
+    return plan, tuple(sorted(plan.items()))
+
+
+def chat_profile_is_ready(model_id, signature):
+    info = model_manager._loaded.get(model_id)
+    return bool(info and info.chat_profile == signature and model_manager.is_model_loaded(model_id))
+
+
+async def prepare_chat_model(model_id, plan, signature, notify=None):
+    from neveai.utils.model_availability import model_session_changed
+    if chat_profile_is_ready(model_id, signature):
+        return False
+    info = model_manager._loaded.get(model_id)
+    if not (MODELS_DIR / plan["filename"]).is_file():
+        candidate = next((m for m in model_manager.scan_models() if m["id"] == model_id), None)
+        if candidate:
+            plan = {**plan, "filename": candidate["filename"]}
+    started = False
+    async def on_start():
+        nonlocal started
+        started = True
+        await notify("start", plan["filename"])
+
+    try:
+        result = await model_manager.load_model(**plan, on_load_start=on_start if notify else None)
+    except (Exception, asyncio.CancelledError) as exc:
+        if started:
+            await notify("error", plan["filename"], error=str(exc))
+        raise
+    if started:
+        await notify("success", plan["filename"], result=result)
+    resident = model_manager._loaded[model_id]
+    resident.chat_profile = signature
+    if resident is not info:
+        model_session_changed()
+        return True
+    return False
+
+
 _VRAM_CACHE_TTL = 0.75
 _vram_cache: dict = {"data": None, "timestamp": 0.0}
 _vram_cache_lock = asyncio.Lock()
@@ -1677,20 +1760,16 @@ async def get_llamacpp_status():
 async def load_model(req: LoadModelRequest, request: Request):
     """Load a .gguf model by starting llama-server with it."""
     try:
-        result = await model_manager.load_model(
-            filename=req.filename,
-            n_gpu_layers=req.n_gpu_layers,
-            n_ctx=req.n_ctx,
-            mmproj_filename=req.mmproj_filename,
-            cache_type=req.cache_type,
-            speculative_decoding=req.speculative_decoding,
-            token_prediction=req.token_prediction,
-            context_shift=req.context_shift,
-            prioritize_gpu=req.prioritize_gpu,
-        )
+        from neveai.utils.chat_hardware import chat_hardware
+        async def check_switch():
+            chat_hardware.check_model_switch(f"local/{Path(req.filename).stem}")
+        async with chat_hardware.hold(check=check_switch):
+            result = await model_manager.load_model(**req.model_dump())
         # Invalidate cached base models so /api/models returns fresh n_ctx
         request.app.state.BASE_MODELS = None
         return result
+    except HTTPException:
+        raise
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except (TimeoutError, RuntimeError) as e:
@@ -1705,7 +1784,9 @@ async def load_model(req: LoadModelRequest, request: Request):
 async def unload_model(req: UnloadModelRequest, request: Request):
     """Unload a model (stop llama-server)."""
     try:
-        result = await model_manager.unload_model(req.model_id)
+        from neveai.utils.chat_hardware import chat_hardware
+        async with chat_hardware.hold():
+            result = await model_manager.unload_model(req.model_id)
         # Invalidate cached base models
         request.app.state.BASE_MODELS = None
         return result
@@ -1774,6 +1855,22 @@ async def local_chat_completion(request: Request):
     """
     body = await request.json()
 
+    from neveai.utils.chat_hardware import chat_hardware, classify, leased_stream
+    model_id = body.get("model", "")
+    chat_hardware.check_model_switch(model_id)
+    ticket = await chat_hardware.acquire(classify(model_id, True, {}, None, body.get("messages") or [], None))
+    try:
+        response = await _local_chat_completion(body)
+        if isinstance(response, StreamingResponse):
+            response = leased_stream(response, chat_hardware, ticket)
+            ticket = None
+        return response
+    finally:
+        if ticket is not None:
+            chat_hardware.release(ticket)
+
+
+async def _local_chat_completion(body):
     model_id = body.get("model", "")
     messages = body.get("messages", [])
     stream = body.get("stream", False)

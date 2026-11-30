@@ -83,6 +83,7 @@ from neveai.utils.access_control import has_connection_access, has_permission
 from neveai.utils.code_interpreter import execute_code_jupyter
 from neveai.utils.payload import apply_system_prompt_to_body
 from neveai.utils.response import normalize_usage
+from neveai.utils.shared_context import SharedContextReading
 from neveai.utils.streaming import run_sync_chat_operation, stream_with_flush_ticks
 from neveai.utils.media_standby import media_model_standby
 from neveai.utils.model_availability import media_gpu_lock as _MEDIA_GENERATION_LOCK, media_job_queued, media_job_released
@@ -100,11 +101,9 @@ logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
 
 
-async def _acquire_media_generation_slot(waiting_callback) -> None:
+async def _acquire_media_generation_slot() -> None:
     media_job_queued()
     try:
-        if _MEDIA_GENERATION_LOCK.locked():
-            await waiting_callback()
         await _MEDIA_GENERATION_LOCK.acquire()
         try:
             await yield_voice()
@@ -2735,25 +2734,7 @@ async def chat_stable_diffusion_handler(
             if mode_dimensions:
                 progress_width, progress_height = mode_dimensions
         await emit_image_progress(0)
-        async def emit_image_waiting() -> None:
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {
-                        "action": "stable_diffusion",
-                        "description": "Aguardando a criação anterior...",
-                        "quality": quality,
-                        "style": style,
-                        "resolution": resolution,
-                        "width": progress_width,
-                        "height": progress_height,
-                        "progress": 0,
-                        "done": False,
-                    },
-                }
-            )
-
-        await _acquire_media_generation_slot(emit_image_waiting)
+        await _acquire_media_generation_slot()
         media_slot_acquired = True
         await emit_image_progress(0)
 
@@ -2828,94 +2809,94 @@ async def chat_stable_diffusion_handler(
                     dimensions_callback=emit_image_dimensions,
                 )
 
-            header, encoded_image = data_uri.split(",", 1)
-            content_type = header[5:].split(";", 1)[0] or "image/png"
-            image_data = base64.b64decode(encoded_image)
-            extension = {
-                "image/png": "png",
-                "image/jpeg": "jpg",
-                "image/webp": "webp",
-            }.get(content_type, "png")
-            filename = f"imagem-neve-{uuid4().hex[:8]}.{extension}"
-            upload = UploadFile(
-                file=io.BytesIO(image_data),
-                filename=filename,
-                headers={"content-type": content_type},
-            )
-            file_item = upload_file_handler(
-                request,
-                file=upload,
-                metadata={
-                    "source": (
-                        "qwen-image-2s" if quality == "qwen_image_2s"
-                        else "neve-image-2.6" if quality == QWEN_IMAGE_21_OFFICIAL_QUALITY
-                        else "z-image-turbo"
-                    ),
-                    "generated": True,
-                    **({"generation": generation_details} if generation_details else {}),
-                    "prompt": image_prompt,
+        header, encoded_image = data_uri.split(",", 1)
+        content_type = header[5:].split(";", 1)[0] or "image/png"
+        image_data = base64.b64decode(encoded_image)
+        extension = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/webp": "webp",
+        }.get(content_type, "png")
+        filename = f"imagem-neve-{uuid4().hex[:8]}.{extension}"
+        upload = UploadFile(
+            file=io.BytesIO(image_data),
+            filename=filename,
+            headers={"content-type": content_type},
+        )
+        file_item = upload_file_handler(
+            request,
+            file=upload,
+            metadata={
+                "source": (
+                    "qwen-image-2s" if quality == "qwen_image_2s"
+                    else "neve-image-2.6" if quality == QWEN_IMAGE_21_OFFICIAL_QUALITY
+                    else "z-image-turbo"
+                ),
+                "generated": True,
+                **({"generation": generation_details} if generation_details else {}),
+                "prompt": image_prompt,
+                "quality": quality,
+                "style": style,
+                "resolution": resolution,
+                "width": progress_width,
+                "height": progress_height,
+            },
+            process=False,
+            user=user,
+        )
+        image_url = str(
+            request.app.url_path_for("get_file_content_by_id", id=file_item.id)
+        )
+
+        await __event_emitter__(
+            {
+                "type": "status",
+                "data": {
+                    "action": "stable_diffusion",
+                    "description": "Imagem editada" if init_image_references else "Imagem criada",
+                    **({"mode_options": selected_mode_options} if selected_mode_options else {}),
                     "quality": quality,
                     "style": style,
                     "resolution": resolution,
                     "width": progress_width,
                     "height": progress_height,
+                    "progress": 100,
+                    "done": True,
                 },
-                process=False,
-                user=user,
-            )
-            image_url = str(
-                request.app.url_path_for("get_file_content_by_id", id=file_item.id)
-            )
+            }
+        )
 
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {
-                        "action": "stable_diffusion",
-                        "description": "Imagem editada" if init_image_references else "Imagem criada",
-                        **({"mode_options": selected_mode_options} if selected_mode_options else {}),
-                        "quality": quality,
-                        "style": style,
-                        "resolution": resolution,
-                        "width": progress_width,
-                        "height": progress_height,
-                        "progress": 100,
-                        "done": True,
-                    },
-                }
-            )
+        await __event_emitter__(
+            {
+                "type": "files",
+                "data": {
+                    "files": [
+                        {
+                            "id": file_item.id,
+                            "type": "image",
+                            "url": image_url,
+                            "name": filename,
+                            "content_type": content_type,
+                            "size": len(image_data),
+                        }
+                    ]
+                },
+            }
+        )
 
-            await __event_emitter__(
-                {
-                    "type": "files",
-                    "data": {
-                        "files": [
-                            {
-                                "id": file_item.id,
-                                "type": "image",
-                                "url": image_url,
-                                "name": filename,
-                                "content_type": content_type,
-                                "size": len(image_data),
-                            }
-                        ]
-                    },
-                }
-            )
+        # Emit completion directly â€” skip LLM entirely
+        await __event_emitter__(
+            {
+                "type": "chat:completion",
+                "data": {
+                    "done": True,
+                    "content": "",
+                },
+            }
+        )
 
-            # Emit completion directly â€” skip LLM entirely
-            await __event_emitter__(
-                {
-                    "type": "chat:completion",
-                    "data": {
-                        "done": True,
-                        "content": "",
-                    },
-                }
-            )
-
-            # Signal to skip LLM call
-            metadata["skip_llm"] = True
+        # Signal to skip LLM call
+        metadata["skip_llm"] = True
 
     except asyncio.CancelledError:
         raise
@@ -3000,12 +2981,9 @@ async def chat_music_generation_handler(
         ):
             raise RuntimeError("Você não tem permissão para gerar músicas.")
 
-        await _acquire_media_generation_slot(
-            lambda: emit_progress("Aguardando a criação anterior...")
-        )
+        await _acquire_media_generation_slot()
         media_slot_acquired = True
 
-        from neveai.routers.llamacpp import model_manager
         from neveai.routers.music_generation import ace_step_runtime, infer_music_audio_plan
 
         await emit_progress("Interpretando o pedido...")
@@ -3022,90 +3000,80 @@ async def chat_music_generation_handler(
             audio_plan=audio_plan,
         )
 
-        llm_standby_info = None
-        try:
-            llm_standby_info = await model_manager.standby()
-        except Exception as exc:
-            log.warning("Music handler: failed to put LLM in standby: %s", exc)
+        generated = await ace_step_runtime.generate(
+            prompt,
+            emit_progress,
+            music_plan=music_plan,
+            audio_plan=audio_plan,
+            audio_attachments=audio_attachments,
+        )
+        audio_data = generated["audio"]
+        content_type = generated.get("content_type") or "audio/mpeg"
+        extension = {
+            "audio/mpeg": "mp3",
+            "audio/mp3": "mp3",
+            "audio/wav": "wav",
+            "audio/x-wav": "wav",
+            "audio/flac": "flac",
+            "audio/ogg": "ogg",
+        }.get(content_type, "mp3")
+        filename = f"musica-neve-{uuid4().hex[:8]}.{extension}"
+        upload = UploadFile(
+            file=io.BytesIO(audio_data),
+            filename=filename,
+            headers={"content-type": content_type},
+        )
+        file_item = upload_file_handler(
+            request,
+            file=upload,
+            metadata={
+                "source": "ace-step-1.5-turbo",
+                "prompt": generated.get("prompt") or prompt,
+                "lyrics": generated.get("lyrics") or "",
+                "music": generated.get("metadata") or {},
+                "music_task": generated.get("task_type") or "text2music",
+            },
+            process=False,
+            user=user,
+        )
+        audio_url = str(
+            request.app.url_path_for("get_file_content_by_id", id=file_item.id)
+        )
 
-        try:
-            generated = await ace_step_runtime.generate(
-                prompt,
-                emit_progress,
-                music_plan=music_plan,
-                audio_plan=audio_plan,
-                audio_attachments=audio_attachments,
-            )
-            audio_data = generated["audio"]
-            content_type = generated.get("content_type") or "audio/mpeg"
-            extension = {
-                "audio/mpeg": "mp3",
-                "audio/mp3": "mp3",
-                "audio/wav": "wav",
-                "audio/x-wav": "wav",
-                "audio/flac": "flac",
-                "audio/ogg": "ogg",
-            }.get(content_type, "mp3")
-            filename = f"musica-neve-{uuid4().hex[:8]}.{extension}"
-            upload = UploadFile(
-                file=io.BytesIO(audio_data),
-                filename=filename,
-                headers={"content-type": content_type},
-            )
-            file_item = upload_file_handler(
-                request,
-                file=upload,
-                metadata={
-                    "source": "ace-step-1.5-turbo",
-                    "prompt": generated.get("prompt") or prompt,
-                    "lyrics": generated.get("lyrics") or "",
-                    "music": generated.get("metadata") or {},
-                    "music_task": generated.get("task_type") or "text2music",
+        await __event_emitter__(
+            {
+                "type": "status",
+                "data": {
+                    "action": "music_generation",
+                    "description": "Música criada",
+                    "done": True,
                 },
-                process=False,
-                user=user,
-            )
-            audio_url = str(
-                request.app.url_path_for("get_file_content_by_id", id=file_item.id)
-            )
-
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {
-                        "action": "music_generation",
-                        "description": "Música criada",
-                        "done": True,
-                    },
-                }
-            )
-            await __event_emitter__(
-                {
-                    "type": "files",
-                    "data": {
-                        "files": [
-                            {
-                                "id": file_item.id,
-                                "type": "audio",
-                                "url": audio_url,
-                                "name": filename,
-                                "content_type": content_type,
-                                "size": len(audio_data),
-                            }
-                        ]
-                    },
-                }
-            )
-            await __event_emitter__(
-                {
-                    "type": "chat:completion",
-                    "data": {"done": True, "content": ""},
-                }
-            )
-            metadata["skip_llm"] = True
-        finally:
-            if llm_standby_info:
-                log.info("LLM mantido em standby após geração de música.")
+            }
+        )
+        await __event_emitter__(
+            {
+                "type": "files",
+                "data": {
+                    "files": [
+                        {
+                            "id": file_item.id,
+                            "type": "audio",
+                            "url": audio_url,
+                            "name": filename,
+                            "content_type": content_type,
+                            "size": len(audio_data),
+                        }
+                    ]
+                },
+            }
+        )
+        await __event_emitter__(
+            {
+                "type": "chat:completion",
+                "data": {"done": True, "content": ""},
+            }
+        )
+        metadata["skip_llm"] = True
 
     except asyncio.CancelledError:
         metadata["skip_llm"] = True
@@ -3177,7 +3145,7 @@ async def chat_model3d_handler(request, form_data, extra_params, user):
         if len(references) != 1:
             raise ValueError("Anexe uma imagem para criar o modelo 3D.")
         await progress(0)
-        await _acquire_media_generation_slot(lambda: status("Aguardando a criacao anterior..."))
+        await _acquire_media_generation_slot()
         acquired = True
         await mesh_runtime.prepare(progress)
         with tempfile.TemporaryDirectory(prefix="job-", dir=ROOT) as directory:
@@ -3301,8 +3269,6 @@ async def chat_video_generation_handler(
         )
 
     await emit_progress("Preparando a criação de vídeo...", 0)
-    runtime = None
-    cancelled = False
     media_slot_acquired = False
     try:
         _validate_media_attachments(
@@ -3318,9 +3284,7 @@ async def chat_video_generation_handler(
         ):
             raise RuntimeError("Voce nao tem permissao para gerar videos.")
 
-        await _acquire_media_generation_slot(
-            lambda: emit_progress("Aguardando a criação anterior...", 0)
-        )
+        await _acquire_media_generation_slot()
         media_slot_acquired = True
 
         from neveai.routers.llamacpp import model_manager
@@ -3438,7 +3402,6 @@ async def chat_video_generation_handler(
         )
         metadata["skip_llm"] = True
     except asyncio.CancelledError:
-        cancelled = True
         metadata["skip_llm"] = True
         raise
     except Exception as exc:
@@ -3466,15 +3429,6 @@ async def chat_video_generation_handler(
             {"type": "chat:completion", "data": {"done": True, "content": ""}}
         )
     finally:
-        # Covers cancellation during preparation/startup as well as failures
-        # before the inner generation cleanup is reached.
-        if runtime is not None:
-            try:
-                await asyncio.shield(runtime.stop())
-            except Exception as exc:
-                log.warning("Video handler: failed to stop worker: %s", exc)
-        if cancelled:
-            log.info("MiniMax H3 generation cancelled and resources released.")
         _release_media_generation_slot(media_slot_acquired)
 
     return form_data
@@ -3860,6 +3814,10 @@ async def chat_web_search_handler(
             )
             search_done = True
 
+    except asyncio.CancelledError:
+        # Do not turn an interrupted search into a successful empty result in finally.
+        search_done = True
+        raise
     except Exception as e:
         log.exception(e)
         await event_emitter(
@@ -3993,6 +3951,7 @@ FILE_GENERATION_OUTPUT_FORMATS = (
     "yml",
     "xml",
     "srt",
+    "vtt",
     "sql",
     "rtf",
     "docx",
@@ -4046,6 +4005,7 @@ FILE_GENERATION_FORMAT_GUIDANCE = {
         "Return plain subtitle text using the .srt extension. Apply subtitle timestamp and cue-number "
         "removal exactly when requested, without converting the result to code, SQL, JSON, or another format."
     ),
+    "vtt": "Return a UTF-8 WEBVTT document with a header, blank line, and timed caption blocks.",
     "zip": (
         "Return every required file with a safe relative path. Do not omit support files needed "
         "for the requested result."
@@ -4092,8 +4052,29 @@ def _get_file_generation_format_guidance(output_format: str) -> str:
     )
 
 
+def _sqlite_record_payload(record, user):
+    from neveai.utils.generated_files import GeneratedFileError, is_sqlite_document
+    from neveai.utils.sqlite_documents import read_sqlite_context
+
+    if not record or (user.role != "admin" and record.user_id != user.id):
+        raise GeneratedFileError("Banco SQLite indisponivel para este usuario.")
+    suffix = Path(record.filename).suffix.lower()
+    if not is_sqlite_document(record.filename):
+        raise GeneratedFileError("O anexo nao corresponde a um banco SQLite.")
+    return read_sqlite_context(record.path, suffix), record.filename, {}
+
+
 def _read_native_file_generation_content(path: str, fallback: str) -> str:
+    from neveai.utils.document_markup import is_markup_document, read_markup
+    from neveai.utils.generated_files import is_sqlite_document
+
     file_path = Path(str(path or ""))
+    if is_markup_document(file_path):
+        return read_markup(file_path, file_path.suffix.lower()[1:])
+    if is_sqlite_document(file_path):
+        from neveai.utils.sqlite_documents import read_sqlite_context
+
+        return read_sqlite_context(file_path, file_path.suffix)
     if not file_path.is_file():
         return fallback
 
@@ -4130,6 +4111,10 @@ def _read_native_file_generation_content(path: str, fallback: str) -> str:
                         if chars > 4_000_000:
                             raise GeneratedFileError("O documento excede 4 milhões de caracteres; divida-o antes de continuar.")
                         lines.append(line)
+            if not lines:
+                from neveai.utils.macro_workbooks import workbook_display_messages
+
+                return "\n".join(workbook_display_messages(file_path))
             return "\n".join(lines)
         if extension == ".xlsx":
             from openpyxl import load_workbook
@@ -4203,10 +4188,6 @@ def _read_native_file_generation_content(path: str, fallback: str) -> str:
             from neveai.utils.pdf_document_text import read_pdf_document
             return json.dumps(read_pdf_document(str(file_path)), ensure_ascii=False)
 
-        if extension == ".rtf":
-            from neveai.utils.generated_files import read_rtf_text
-            return read_rtf_text(file_path.read_bytes().decode("latin-1"))
-
         if extension in {
             ".txt",
             ".md",
@@ -4227,7 +4208,6 @@ def _read_native_file_generation_content(path: str, fallback: str) -> str:
             ".xml",
             ".sql",
             ".srt",
-            ".rtf",
         }:
             from neveai.utils.document_text import decode_document_text
             return decode_document_text(file_path.read_bytes(), extension.lstrip("."))[0].strip()
@@ -4235,7 +4215,7 @@ def _read_native_file_generation_content(path: str, fallback: str) -> str:
         from neveai.utils.generated_files import GeneratedFileError
         if isinstance(error, GeneratedFileError):
             raise
-        if extension in {".pdf", ".docx", ".xlsx", ".xlsb", ".xlsm", ".pptx", ".rtf"}:
+        if extension in {".pdf", ".docx", ".xlsx", ".xlsb", ".xlsm", ".pptx"}:
             raise GeneratedFileError("Nao foi possivel ler o documento original com seguranca; verifique o arquivo ou envie uma copia valida.") from error
         log.warning("Unable to read native file-generation source %s: %s", file_path, error)
 
@@ -4329,7 +4309,8 @@ def _format_native_file_generation_source(name: str, content: str) -> str:
 def _get_file_generation_source_payloads(
     files: list[dict], user: UserModel, *, macro_metadata_only: bool = False
 ) -> list[dict]:
-    from neveai.utils.generated_files import GeneratedFileError
+    from neveai.utils.document_markup import is_markup_document, markup_record_payload
+    from neveai.utils.generated_files import GeneratedFileError, is_sqlite_document
     if len(files or []) > 50:
         raise GeneratedFileError("Ferramentas aceita ate 50 documentos por pedido; divida os anexos.")
     payloads = []
@@ -4337,6 +4318,25 @@ def _get_file_generation_source_payloads(
         if not isinstance(item, dict) or item.get("source_type") == "github_repository":
             continue
         file_object = Files.get_file_by_id(str(item.get("id") or (item.get("file") or {}).get("id") or ""))
+        if file_object and Path(str(file_object.filename)).suffix.lower() in {".doc", ".xls", ".ppt"}:
+            import hashlib
+            from neveai.utils.legacy_office import read_legacy, source_bytes
+            if user.role != "admin" and file_object.user_id != user.id:
+                raise GeneratedFileError("Arquivo legado indisponivel para este usuario.")
+            legacy_data = source_bytes(file_object.path)
+            content = "" if macro_metadata_only else "\n".join(
+                text for _, text in read_legacy(file_object.path, Path(file_object.filename).suffix.lower()[1:]))
+            payloads.append({"id": str(file_object.id), "name": file_object.filename, "content": content,
+                             "legacy_digest": hashlib.sha256(legacy_data).hexdigest(), "metadata": {}})
+            continue
+        if file_object and is_markup_document(file_object.filename):
+            content, name, metadata = markup_record_payload(file_object, user)
+            payloads.append({"id": str(file_object.id), "name": name, "content": content, "metadata": metadata})
+            continue
+        if file_object and is_sqlite_document(file_object.filename):
+            content, name, metadata = _sqlite_record_payload(file_object, user)
+            payloads.append({"id": str(file_object.id), "name": name, "content": content, "metadata": metadata})
+            continue
         if macro_metadata_only and file_object and Path(str(file_object.filename or "")).suffix.lower() in {".xlsm", ".xlsb"}:
             if user.role != "admin" and file_object.user_id != user.id:
                 raise GeneratedFileError("Pasta VBA indisponivel para este usuario.")
@@ -4402,7 +4402,7 @@ def _prepare_file_generation_source_payloads(
     for source in source_payloads:
         suffix = Path(str(source.get("name") or "")).suffix.casefold()
         content = str(source.get("content") or "")
-        if plan.get("strip_source_metadata") and suffix in {".srt", ".vtt"}:
+        if plan.get("strip_source_metadata") and suffix == ".srt":
             content = _strip_subtitle_source_metadata(content)
         content = _format_native_file_generation_source(
             str(source.get("name") or ""), content
@@ -4587,7 +4587,7 @@ def _build_file_generation_fallback_plan(
         "should_generate_file": True,
         "edit_mode": "patch" if source_payloads and "edit" in transformations and not any(item in transformations for item in ("summarize", "rewrite", "translate", "merge", "reorganize", "select", "convert")) else "rebuild",
         "operation": operation,
-        "preserve_all_unique_content": not source_analysis and "summarize" not in semantic_transformations,
+        "preserve_all_unique_content": not source_analysis and not {"summarize", "select"}.intersection(semantic_transformations),
         "include_citations": False,
         "allow_new_content": False,
         "strip_source_metadata": False,
@@ -4701,6 +4701,19 @@ async def _confirmed_document_offer(request, body, user, models, exchange, file)
 
 async def _route_document_turn(request, body, user, models, prompt, files):
     """Permission to use Ferramentas is not a request to produce a file this turn."""
+    if len(files or []) == 1:
+        from neveai.utils.legacy_office import FORMATS as LEGACY_FORMATS, conversion_instruction
+        from neveai.utils.document_edits import DocumentEditError
+        ext = Path(str(files[0].get("name") or files[0].get("filename") or "")).suffix.lower()[1:]
+        if ext in LEGACY_FORMATS:
+            try:
+                conversion_instruction(prompt, ext)
+                return "use_file"
+            except DocumentEditError:
+                pass
+    from neveai.utils.document_edit_intent import explicit_source_edit
+    if files and explicit_source_edit(prompt):
+        return "use_file"
     modes = ("chat", "independent_chat", "read", "new_file", "use_file", "confirm_offer")
     def excerpt(value, limit):
         value = str(value or "")
@@ -4857,6 +4870,10 @@ async def _plan_attachment_file_generation(
     source_payloads = await asyncio.to_thread(_get_file_generation_source_payloads, files, user, **source_options)
 
     vba_plan = macro_plan(prompt, source_payloads, len(files or []))
+    from neveai.utils.legacy_office import legacy_plan
+    verified_legacy_plan = legacy_plan(prompt, source_payloads, len(files or []))
+    if verified_legacy_plan:
+        return verified_legacy_plan
     if vba_plan:
         return vba_plan
     if files and not source_payloads:
@@ -6746,6 +6763,9 @@ async def _generate_attachment_deliverable_adaptive(
 def _get_accessible_file_content(
     item: dict, user: UserModel
 ) -> Optional[tuple[str, str, dict]]:
+    from neveai.utils.document_markup import is_markup_document, markup_record_payload
+    from neveai.utils.generated_files import is_sqlite_document
+
     if item.get("type") != "file":
         return None
 
@@ -6754,6 +6774,11 @@ def _get_accessible_file_content(
     content = inline_data.get("content")
     name = item.get("name") or inline_file.get("filename")
     metadata = inline_data.get("metadata") or {}
+
+    if is_markup_document(name):
+        return markup_record_payload(Files.get_file_by_id(item.get("id")), user)
+    if is_sqlite_document(name):
+        return _sqlite_record_payload(Files.get_file_by_id(item.get("id")), user)
 
     if not isinstance(content, str) or not content.strip():
         file_id = item.get("id")
@@ -6767,6 +6792,10 @@ def _get_accessible_file_content(
             return None
 
         file_data = file_object.data or {}
+        if is_markup_document(file_object.filename):
+            return markup_record_payload(file_object, user)
+        if is_sqlite_document(file_object.filename):
+            return _sqlite_record_payload(file_object, user)
         content = file_data.get("content")
         name = name or file_object.filename
         metadata = file_data.get("metadata") or file_object.meta or {}
@@ -6978,6 +7007,22 @@ async def chat_completion_files_handler(
     sources = []
 
     if files := body.get("metadata", {}).get("files", None):
+        from neveai.utils.document_markup import is_markup_document
+        from neveai.utils.generated_files import is_sqlite_document
+
+        # These formats must never use old raw-text indexes or inline file bodies.
+        native_files = [item for item in files if item.get("type") == "file" and
+                        any(check(item.get("name") or (item.get("file") or {}).get("filename"))
+                            for check in (is_sqlite_document, is_markup_document))]
+        if native_files:
+            query = get_last_user_message(body["messages"]) or ""
+            native = await asyncio.to_thread(_build_file_fallback_sources, native_files, [query], user, 6)
+            remaining = [item for item in files if item not in native_files]
+            if remaining:
+                other_body = {**body, "metadata": {**body["metadata"], "files": remaining}}
+                _, flags = await chat_completion_files_handler(request, other_body, extra_params, user)
+                native.extend(flags.get("sources") or [])
+            return body, {"sources": native}
         github_repositories_only = all(
             item.get("source_type") == "github_repository" for item in files
         )
@@ -7635,12 +7680,17 @@ def _document_dialogue(messages, constraint=None, *, has_sources=False):
                    "repeat an earlier clarification or promise future work. For a change of subject, just "
                    "answer the new question.")
     if has_sources:
+        instruction += (" Files mode has a local editor that can modify a copy of the supplied document "
+                        "and return it for download. Do not claim the assistant lacks file-editing access. ")
         instruction += (" An attachment is already available on this branch. Do not ask the user to upload "
-                        "it again or paste its code or contents. Distinguish actual source evidence from guesses.")
+                        "it again or paste its code or contents. Distinguish actual source evidence from guesses. "
+                        "For a literal lookup, copy the requested value directly from the evidence, preserving "
+                        "every character. When only that value is requested, do not copy neighboring values.")
     if constraint:
         instruction += (" The local editor could not apply the requested edit. Use this limitation as background, "
                         "not a script to repeat. Offer a useful next step or ask one specific question if needed; "
-                        "do not invent source details. Limitation: " + str(constraint)[:500])
+                        "do not invent source details or diagnose the original as corrupted merely because "
+                        "a proposed output failed validation. Limitation: " + str(constraint)[:500])
     return add_or_update_system_message(instruction, messages, append=True)
 
 
@@ -8650,7 +8700,40 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             file_generation_files = []
             metadata["file_generation_inputs"] = []
     file_generation_intent = document_turn in {"new_file", "use_file"}
-    if deferred_file_generation_tools and file_generation_intent:
+    literal = None
+    if (document_turn in {"read", "use_file"} and not confirmed_file and event_emitter
+            and len(current_turn_files) == len(file_generation_files) == 1
+            and current_turn_files[0].get("id") == file_generation_files[0].get("id")):
+        from neveai.utils.document_literal_lookup import lookup
+
+        async def select_literal(model_id, messages, schema):
+            response = await generate_chat_completion(request, form_data={
+                "model": model_id, "messages": messages, "stream": False, "temperature": 0,
+                "max_tokens": 128, "reasoning_mode": "quick", "no_think": True,
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": "literal_selection", "strict": True, "schema": schema}},
+                "metadata": {"task": str(TASKS.FUNCTION_CALLING)},
+            }, user=user)
+            return json.loads(_get_json_response_content(response))
+
+        literal = await lookup(prompt, document_turn, current_turn_files, user.id, form_data["model"],
+                               Files.get_file_by_id, select_literal)
+        if literal is not None and not literal.txt:
+            await event_emitter({"type": "replace", "data": {"content": literal.content}})
+            await event_emitter({"type": "chat:completion", "data": {"content": literal.content, "done": True}})
+            metadata["skip_llm"] = True
+            return form_data, metadata, events
+        if literal is not None:
+            from neveai.tools.builtin import _resolve_generated_file_format
+            try:
+                name, fmt = _resolve_generated_file_format("Extracao.txt", "txt", metadata)
+            except GeneratedFileError:
+                fmt = None
+            if fmt == "txt":
+                file_generation_plan = {"operation": "extract", "filename": name, "output_format": fmt}
+            else:
+                literal = None
+    if deferred_file_generation_tools and file_generation_intent and literal is None:
         try:
             file_generation_plan = await _plan_attachment_file_generation(
                 request,
@@ -8672,7 +8755,10 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             file_generation_plan = {"error": _file_plan_error(error, static_sap_reply)}
         if file_generation_plan is None:
             file_generation_intent = False
-            document_turn = "read" if confirmed_file else "chat"
+            if document_turn == "use_file" and file_generation_files and not clarification_note:
+                clarification_note = ("The user requested an edited file. No executable plan was produced. "
+                                      "Ask only for the missing target or change; the local editor is available.")
+            document_turn = "read" if confirmed_file or clarification_note else "chat"
     if document_turn == "independent_chat":
         # Do not prime a standalone answer with an abandoned edit. This is inference-only; keep the saved branch.
         if previous_turn_files and not current_turn_files:
@@ -8721,8 +8807,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     ).get("file_context", True)
 
     inline_paste_sources = []
-    if file_generation_required and static_sap_reply:
-        pass  # The reviewed repair needs only the original bytes, never RAG or research.
+    if file_generation_required and (static_sap_reply or literal is not None):
+        pass  # Already grounded in the owned original; no RAG or research.
     elif file_context_enabled and file_generation_required:
         research_sources = await _get_file_generation_research_sources(
             request, form_data, extra_params, user
@@ -8758,6 +8844,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     if deferred_file_generation_tools and file_generation_intent:
         pending_file_count = len(metadata.get("pending_generated_files", []))
         file_generation_failure = "Nao foi possivel preparar o arquivo solicitado."
+        diagnosed_file_failure = False
         if static_sap_reply:
             file_generation_failure = "A ferramenta nao retornou uma copia VBA verificada."
         file_generation_notice = ""
@@ -8815,6 +8902,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     )
                 original_edit = None
                 source_payloads = file_generation_plan.get("source_payloads") or []
+                if file_generation_plan.get("legacy_source"):
+                    if len(source_payloads) != 1 or output_format != file_generation_plan["output_format"]:
+                        raise GeneratedFileError("Destino legado nao autorizado.")
+                    original_edit = {"source_file_id": source_payloads[0]["id"],
+                                     "source_sha256": source_payloads[0]["legacy_digest"],
+                                     "edits": '{"legacy_conversion":true}'}
                 if output_format in {"xlsm", "xlsb"} and not vba_action:
                     raise GeneratedFileError("A geracao de VBA exige um pedido explicito de macro.")
                 module_draft = None
@@ -8876,6 +8969,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 structural_result = (json.dumps(module_draft, ensure_ascii=False), []) if module_draft is not None else ("", [str(source_payloads[0]["id"])]) if original_edit else _get_structural_file_generation_result(
                     file_generation_plan, output_format
                 )
+                if literal is not None and output_format == "txt":
+                    structural_result = literal.content, [current_turn_files[0]["id"]]
                 if structural_result is not None:
                     generated_content, sources_used = structural_result
                     generation_reasoning = ""
@@ -8978,8 +9073,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                             coverage_issues,
                         )
                 if coverage_issues:
-                    raise RuntimeError(
-                        "The generated file did not preserve all required source content"
+                    raise GeneratedFileError(
+                        "O rascunho não passou na verificação de conteúdo. Nenhum arquivo foi publicado."
                     )
 
                 metadata["file_generation_validation_warnings"] = file_generation_plan.get("validation_warnings", [])
@@ -9030,7 +9125,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             log.exception(e)
             from neveai.utils.generated_files import GeneratedFileError
             if isinstance(e, GeneratedFileError):
-                file_generation_failure = "Nao foi possivel preparar o arquivo: " + str(e)[:400]
+                diagnosed_file_failure = True
+                file_generation_failure = "Não foi possível preparar o arquivo: " + str(e)[:400]
             elif static_sap_reply:
                 file_generation_failure = "Nao foi possivel verificar a copia VBA. Confira o acesso ao original e sua integridade."
         finally:
@@ -9058,6 +9154,14 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             await _finish_static_sap_repair(metadata, event_emitter, generated_file_ready, file_generation_failure)
             return form_data, metadata, events
 
+        if diagnosed_file_failure and file_generation_required and not generated_file_ready:
+            # A real executor error is authoritative. A second model answer has
+            # no new evidence and can misreport a fidelity failure as lost access.
+            await event_emitter({"type": "replace", "data": {"content": file_generation_failure}})
+            await event_emitter({"type": "chat:completion", "data": {"content": file_generation_failure, "done": True}})
+            metadata["skip_llm"] = True
+            return form_data, metadata, events
+
         if generated_file_ready:
             # The deliverable already contains the attachment content. Sending every
             # source to the final response model again makes it repeat the work and can
@@ -9080,7 +9184,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             )
         elif file_generation_required:
             sources = []
-            form_data["messages"] = _document_dialogue(form_data["messages"], file_generation_failure, has_sources=bool(confirmed_file))
+            form_data["messages"] = _document_dialogue(form_data["messages"], file_generation_failure, has_sources=bool(file_generation_files))
             if confirmed_file:
                 form_data["messages"] = add_or_update_system_message(
                     "The user already accepted the edit. Report why no verified copy was produced and any "
@@ -9985,6 +10089,7 @@ async def streaming_chat_response_handler(response, ctx):
 
             usage = None
             finish_reason = None
+            shared_reading = SharedContextReading()
 
             reasoning_tags_param = metadata.get("params", {}).get("reasoning_tags")
             DETECT_REASONING_TAGS = reasoning_tags_param is not False
@@ -10176,6 +10281,9 @@ async def streaming_chat_response_handler(response, ctx):
                                         if raw_usage:
                                             await flush_pending_delta_data()
                                             usage = normalize_usage(raw_usage)
+                                            shared_reading.update(user.id, metadata.get("chat_id"), data.get("model"), usage)
+                                            if shared_reading.last_shared:
+                                                usage["last_shared_tokens"] = shared_reading.last_shared
                                             # The later text flush must not replace normalized metrics with raw timings.
                                             data["usage"] = usage
                                             await event_emitter(
@@ -10183,6 +10291,7 @@ async def streaming_chat_response_handler(response, ctx):
                                                     "type": "chat:completion",
                                                     "data": {
                                                         "usage": usage,
+                                                        "model": data.get("model"),
                                                     },
                                                 }
                                             )
@@ -10191,6 +10300,14 @@ async def streaming_chat_response_handler(response, ctx):
                                             error = data.get("error", {})
                                             if error:
                                                 await flush_pending_delta_data()
+                                                # llama.cpp can exhaust the shared KV cache after partial output.
+                                                # Carry this terminal reason in the final event AND the saved reply.
+                                                detail = error if isinstance(error, dict) else {"message": error}
+                                                if (detail.get("type") == "exceed_context_size_error"
+                                                        or "context size has been exceeded" in str(detail.get("message", "")).lower()
+                                                        or "exceeds the available context size" in str(detail.get("message", "")).lower()):
+                                                    finish_reason = "context_limit"
+                                                    break
                                                 await event_emitter(
                                                     {
                                                         "type": "chat:completion",
@@ -10631,6 +10748,9 @@ async def streaming_chat_response_handler(response, ctx):
                                     log.debug(f"Error: {e}")
                                     continue
                     finally:
+                        shared_reading.close()
+                        if shared_reading.last_shared and usage:
+                            usage = {**usage, "last_shared_tokens": shared_reading.last_shared}
                         await stream.aclose()
                     await flush_pending_delta_data()
 
@@ -10699,6 +10819,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                 while (
                     len(tool_calls) > 0
+                    and finish_reason != "context_limit"
                     and tool_call_retries < CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES
                 ):
 
@@ -11037,7 +11158,7 @@ async def streaming_chat_response_handler(response, ctx):
                         log.debug(e)
                         break
 
-                if DETECT_CODE_INTERPRETER:
+                if DETECT_CODE_INTERPRETER and finish_reason != "context_limit":
                     MAX_RETRIES = 5
                     retries = 0
 
@@ -11243,6 +11364,7 @@ async def streaming_chat_response_handler(response, ctx):
                     "content": serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata)),
                     "output": output,
                     "title": title,
+                    **({"usage": usage} if usage and usage.get("last_shared_tokens") else {}),
                     **({"finish_reason": finish_reason} if finish_reason is not None else {}),
                 }
 
@@ -11272,22 +11394,17 @@ async def streaming_chat_response_handler(response, ctx):
                     }
                 )
 
-                if finish_reason not in ("length", "error"):
+                if finish_reason not in ("length", "error", "context_limit"):
                     await finish_guided_learning(metadata, event_emitter)
                 await background_tasks_handler(ctx)
             except asyncio.CancelledError:
                 log.warning("Task was cancelled!")
-                await event_emitter({"type": "chat:tasks:cancel"})
-
+                partial = serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata))
                 await run_sync_chat_operation(
-                    Chats.upsert_message_to_chat_by_id_and_message_id,
-                    metadata["chat_id"],
-                    metadata["message_id"],
-                    {
-                        "content": serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata)),
-                        "output": output,
-                    },
+                    Chats.set_message_interrupted, metadata["chat_id"], metadata["message_id"],
+                    True, {"content": partial, "output": output},
                 )
+                await event_emitter({"type": "chat:tasks:cancel", "data": {"interrupted": True, "content": partial}})
             except Exception:
                 # A failed upstream must retain partial output, not a successful final frame.
                 await run_sync_chat_operation(
@@ -11316,9 +11433,13 @@ async def streaming_chat_response_handler(response, ctx):
                 if event:
                     yield wrap_item(json.dumps(event))
 
-            async for data in original_generator:
-                if data:
-                    yield data
+            try:
+                async for data in original_generator:
+                    if data:
+                        yield data
+            finally:
+                if close := getattr(original_generator, "aclose", None):
+                    await close()
 
         return StreamingResponse(
             stream_wrapper(response.body_iterator, events),

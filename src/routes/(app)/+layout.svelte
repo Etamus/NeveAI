@@ -32,6 +32,7 @@
 	import LocalModelRuntimeToast from '$lib/components/chat/LocalModelRuntimeToast.svelte';
 	import {
 		LOCAL_MODEL_RUNTIME_EVENT,
+		MODEL_SWITCH_BUSY,
 		type LocalModelRuntimeEventDetail
 	} from '$lib/apis/llamacpp';
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -113,6 +114,11 @@
 		const detail = (event as CustomEvent<LocalModelRuntimeEventDetail>).detail;
 		if (!detail) return;
 		clearTimeout(modelRuntimeToastTimer);
+		if (detail.phase === 'error' && detail.error === MODEL_SWITCH_BUSY) {
+			modelRuntimeToast = null;
+			toast.error($i18n.t(MODEL_SWITCH_BUSY));
+			return;
+		}
 		modelRuntimeToast = detail;
 		if (detail.phase !== 'start') {
 			modelRuntimeToastTimer = setTimeout(

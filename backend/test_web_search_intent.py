@@ -256,4 +256,13 @@ def test_handler_preserves_files_sources_and_status_contract():
             assert search.queries == [expected_query]
             assert result["files"] == [upload]
             assert any("could not be read" in message["content"] for message in result["messages"])
+        events.reset_mock()
+        scope["asyncio"] = asyncio
+        scope["process_web_search"].side_effect = asyncio.CancelledError()
+        form = {"model": "selected", "messages": [{"role": "user", "content": "Dolar hoje"}]}
+        with pytest.raises(asyncio.CancelledError):
+            await scope["chat_web_search_handler"](
+                request, form, {"__event_emitter__": events, "__features__": {}}, None)
+        statuses = [call.args[0]["data"] for call in events.await_args_list]
+        assert statuses and all(status["done"] is False for status in statuses)
     asyncio.run(run())

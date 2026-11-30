@@ -42,6 +42,23 @@ describe('streaming text paint-only fade', () => {
 		expect(registry.size).toBe(0); expect(rules).toHaveLength(0); expect(frames.size).toBe(0);
 		expect(node.firstChild).toBe(child); action.destroy!();
 	});
+	it('paints the restored snapshot immediately but still animates newly appended text', async () => {
+		(node as any).closest = (s: string) => s.includes('[data-restoring-history]') ? {} : null;
+		const action = await create(); await flush();
+		expect(registry.size).toBe(0);
+		child.textContent += ' more';
+		action.update!({text:child.textContent,done:false}); await flush();
+		expect(registry.size).toBe(1);
+		action.destroy!();
+	});
+	it('bounds simultaneous CSS highlights even when mounting hundreds of streaming spans', async () => {
+		const { streamingTextFade } = await import('./streamingTextFade');
+		const actions = Array.from({length:500}, () => streamingTextFade(node,{text:'First',done:false}));
+		await flush(); expect(registry.size).toBeGreaterThan(0); expect(registry.size).toBeLessThanOrEqual(16);
+		expect(frames.size).toBe(registry.size);
+		actions.forEach(action=>action.destroy!()); expect(registry.size).toBe(0);
+		const action = await create(); await flush(); expect(registry.size).toBe(1); action.destroy!();
+	});
 	it('animates paint and removes both range and CSS rule at the end', async () => {
 		const action = await create(); await flush();
 		expect(registry.size).toBe(1); expect(rules).toHaveLength(1);
@@ -102,7 +119,7 @@ describe('streaming text paint-only fade', () => {
 			addEventListener: vi.fn((name, handler) => listeners.set(name, handler)),
 			removeEventListener: vi.fn((name) => listeners.delete(name))
 		};
-		(node as any).closest = () => viewport;
+		(node as any).closest = (s: string) => s === '#messages-container' ? viewport : null;
 		const action = await create(); await flush();
 		expect(registry.size).toBe(1);
 		listeners.get('wheel')!({ deltaY: 180 });

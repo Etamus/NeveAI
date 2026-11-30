@@ -10,10 +10,10 @@
 	import { createSelectionActionStream, formatSelectionActionResponse } from '$lib/utils/selectionActionResponse';
 	import { removeReasoningControlTokens } from '$lib/utils';
 
-	import ChatBubble from '$lib/components/icons/ChatBubble.svelte';
-	import LightBulb from '$lib/components/icons/LightBulb.svelte';
 	import Markdown from '../Messages/Markdown.svelte';
 	import Skeleton from '../Messages/Skeleton.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import AddFile from '$lib/components/icons/AddFile.svelte';
 	import { chatId, models, socket } from '$lib/stores';
 
 	export let id = '';
@@ -31,6 +31,7 @@
 	let floatingInputValue = '';
 
 	let content = '';
+	let chatContent = '';
 	let responseContent = null;
 	let responseReasoning = '';
 	$: responseMarkdown = formatSelectionActionResponse(responseContent ?? '', responseReasoning, responseDone);
@@ -45,25 +46,10 @@
 		return { destroy: () => node.remove() };
 	};
 
-	$: if (actions.length === 0) {
-		actions = DEFAULT_ACTIONS;
-	}
-
-	const DEFAULT_ACTIONS = [
-		{
-			id: 'ask',
-			label: $i18n.t('Ask'),
-			icon: ChatBubble,
-			input: true,
-			prompt: `{{SELECTED_CONTENT}}\n\n\n{{INPUT_CONTENT}}`
-		},
-		{
-			id: 'explain',
-			label: $i18n.t('Explain'),
-			icon: LightBulb,
-			prompt: `{{SELECTED_CONTENT}}\n\n\n${$i18n.t('Explain')}`
-		}
-	];
+	$: availableActions = actions.filter((action) => action.id !== 'explain');
+	$: toolbarActions = availableActions.length ? availableActions : [{
+		id: 'ask', label: 'Ask Neve', prompt: '{{SELECTED_CONTENT}}\n\n\n{{INPUT_CONTENT}}'
+	}];
 
 	const autoScroll = async () => {
 		if (responseContainer) {
@@ -83,12 +69,13 @@
 			.map((line) => `> ${line}`)
 			.join('\n');
 
-		let selectedAction = actions.find((action) => action.id === actionId);
+		let selectedAction = toolbarActions.find((action) => action.id === actionId);
 		if (!selectedAction) {
 			toast.error($i18n.t('Action not found'));
 			return;
 		}
 		if (selectedAction.prompt?.includes('{{INPUT_CONTENT}}') && !floatingInputValue.trim()) return;
+		const question = floatingInputValue.trim();
 
 		let prompt = selectedAction?.prompt ?? '';
 		let toolIds = [];
@@ -120,6 +107,9 @@
 		prompt = prompt.replace('{{SELECTED_CONTENT}}', selectedContent);
 
 		content = prompt;
+		chatContent = actionId === 'ask' && selectedAction.prompt === '{{SELECTED_CONTENT}}\n\n\n{{INPUT_CONTENT}}'
+			? `⤷ ${selectedText.trim()}\n${question}`
+			: content;
 		responseContent = '';
 		responseReasoning = '';
 		responseDone = false;
@@ -164,7 +154,7 @@
 
 			stream: true
 		}, undefined, requestController);
-			if (!res?.ok || !res.body) throw new Error($i18n.t('An error occurred while fetching the explanation'));
+			if (!res?.ok || !res.body) throw new Error($i18n.t('An error occurred while fetching the answer'));
 			const stream = createSelectionActionStream(res.body);
 			for await (const update of stream) {
 				if (version !== requestVersion || requestController.signal.aborted) break;
@@ -176,7 +166,7 @@
 				if (update.done) break;
 			}
 			if (version === requestVersion && !requestController.signal.aborted) {
-				if (!responseMarkdown.trim()) throw new Error($i18n.t('An error occurred while fetching the explanation'));
+				if (!responseMarkdown.trim()) throw new Error($i18n.t('An error occurred while fetching the answer'));
 				const follow = !responseContainer || responseContainer.scrollHeight - responseContainer.clientHeight <= responseContainer.scrollTop + 50;
 				responseDone = true;
 				await tick();
@@ -184,7 +174,7 @@
 			}
 		} catch (error) {
 			if (version === requestVersion && !requestController.signal.aborted) {
-				responseError = error?.message ?? $i18n.t('An error occurred while fetching the explanation');
+				responseError = error?.message ?? $i18n.t('An error occurred while fetching the answer');
 				toast.error(responseError);
 			}
 		} finally {
@@ -196,7 +186,7 @@
 		const messages = [
 			{
 				role: 'user',
-				content: content
+				content: chatContent
 			},
 			{
 				role: 'assistant',
@@ -247,12 +237,12 @@
 	{#if responseContent === null}
 		{#if !floatingInput}
 			<div
-				class="flex flex-row shrink-0 p-0.5 bg-white dark:bg-gray-850 dark:text-gray-100 text-medium rounded-lg shadow-xl border border-gray-100 dark:border-gray-800"
+				class="flex flex-row shrink-0 overflow-hidden bg-white dark:bg-gray-850 dark:text-gray-100 text-medium rounded-lg shadow-xl border border-gray-100 dark:border-gray-800"
 			>
-				{#each actions as action}
+				{#each toolbarActions as action}
 					<button
 						aria-label={getSelectionActionLabel(action, (key) => $i18n.t(key))}
-						class="px-1.5 py-[1px] hover:bg-gray-50 dark:hover:bg-gray-800 rounded-md flex items-center gap-1 min-w-fit transition"
+						class="px-2 py-[3px] hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center min-w-fit transition"
 						on:click={async () => {
 							selectedText = window.getSelection().toString();
 							selectedAction = action;
@@ -273,22 +263,19 @@
 							}
 						}}
 					>
-						{#if action.icon}
-							<svelte:component this={action.icon} className="size-3 shrink-0" />
-						{/if}
 						<div class="shrink-0">{getSelectionActionLabel(action, (key) => $i18n.t(key))}</div>
 					</button>
 				{/each}
 			</div>
 		{:else}
 			<div
-				class="py-1 flex dark:text-gray-100 bg-white dark:bg-gray-850 border border-gray-100 dark:border-gray-800 w-72 max-w-full rounded-xl shadow-xl"
+				class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pl-3 pr-[calc(0.375rem-1px)] py-[calc(0.375rem-1px)] dark:text-gray-100 bg-white dark:bg-gray-850 border border-gray-100 dark:border-gray-800 w-72 max-w-full rounded-xl shadow-xl"
 			>
 				<input
 					type="text"
 					id="floating-message-input"
 					autocomplete="off"
-					class="ml-5 bg-transparent outline-hidden w-full flex-1 text-sm"
+					class="h-7 min-w-0 w-full m-0 p-0 leading-5 placeholder:opacity-75 bg-transparent outline-hidden text-sm"
 					placeholder={$i18n.t('Ask a question')}
 					aria-label={$i18n.t('Ask a question')}
 					bind:value={floatingInputValue}
@@ -299,13 +286,12 @@
 					}}
 				/>
 
-				<div class="ml-1 mr-1">
 					<button
 						aria-label={$i18n.t('Submit question')}
 						disabled={!floatingInputValue.trim()}
 						class="{floatingInputValue !== ''
 							? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
-							: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full p-1.5 m-0.5 self-center"
+							: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} grid size-7 place-items-center transition rounded-full p-0"
 						on:click={() => {
 							actionHandler(selectedAction?.id);
 						}}
@@ -313,34 +299,36 @@
 						<svg
 							xmlns="http://www.w3.org/2000/svg"
 							viewBox="0 0 16 16"
-							fill="currentColor"
-							class="size-4"
+							fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+							aria-hidden="true" class="block size-4"
 						>
 							<path
-								fill-rule="evenodd"
-								d="M8 14a.75.75 0 0 1-.75-.75V4.56L4.03 7.78a.75.75 0 0 1-1.06-1.06l4.5-4.5a.75.75 0 0 1 1.06 0l4.5 4.5a.75.75 0 0 1-1.06 1.06L8.75 4.56v8.69A.75.75 0 0 1 8 14Z"
-								clip-rule="evenodd"
+								d="M8 13.25V2.75m-4.5 4.5L8 2.75l4.5 4.5"
 							/>
 						</svg>
 					</button>
-				</div>
 			</div>
 		{/if}
 	{:else}
 		<div
-			class="bg-white dark:bg-gray-850 dark:text-gray-100 rounded-2xl overflow-hidden p-1 shadow-xl w-80 max-w-full border border-gray-100 dark:border-gray-800"
+			class="bg-white dark:bg-gray-850 dark:text-gray-100 rounded-2xl overflow-hidden px-2 pt-1.5 pb-2 shadow-xl w-80 max-w-full border border-gray-100 dark:border-gray-800"
 		>
-			<div
-				class="text-medium max-h-28 overflow-y-auto overscroll-contain px-2.5 pt-2 w-full"
-			>
-				<div class="font-medium">
+			<div class="grid min-h-8 grid-cols-[minmax(0,1fr)_2rem] items-start">
+				<div class="text-medium max-h-28 min-w-0 overflow-y-auto overscroll-contain px-2.5 pt-2 font-medium">
 					<Markdown id={`${id}-float-prompt`} {content} />
 				</div>
+				{#if responseDone && !responseError && responseMarkdown.trim()}
+					<Tooltip content={$i18n.t('Add')} touch={false}>
+						<button type="button" aria-label={$i18n.t('Add')} class="grid size-8 place-items-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800" on:click={addHandler}>
+							<AddFile />
+						</button>
+					</Tooltip>
+				{/if}
 			</div>
 
 			<div class="text-medium w-full min-h-0">
 				<div
-					class="max-h-[min(20rem,45dvh)] overflow-y-auto overscroll-contain w-full markdown-prose-xs px-2.5 py-3 rounded-xl"
+					class="max-h-[min(20rem,45dvh)] overflow-y-auto overscroll-contain w-full markdown-prose-xs px-2.5 pt-3 pb-0.5 rounded-xl"
 					style="scrollbar-gutter: stable;"
 					data-selection-response
 					bind:this={responseContainer}
@@ -353,18 +341,13 @@
 						<Markdown id={`${id}-float-response`} content={removeReasoningControlTokens(responseMarkdown)} done={responseDone} model={$models.find((m) => m.id === responseModel)} />
 					{/if}
 
-					{#if responseDone && !responseError && responseMarkdown.trim()}
-						<div class="flex justify-end pt-3 text-sm font-medium">
-							<button
-								class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-lg"
-								on:click={addHandler}
-							>
-								{$i18n.t('Add')}
-							</button>
-						</div>
-					{/if}
 				</div>
 			</div>
 		</div>
 	{/if}
 </div>
+
+<style>
+	#floating-message-input { padding-bottom: 0.25rem; }
+	[data-selection-response] > :global(:last-child) { margin-bottom: 0; }
+</style>

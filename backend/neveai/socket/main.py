@@ -346,6 +346,13 @@ def get_event_emitter(request_info, update_db=True):
         chat_id = request_info["chat_id"]
         message_id = request_info["message_id"]
 
+        # Persist genuine stops before notifying clients that may immediately reopen the chat.
+        # The error-cleanup notification uses the same event type without this flag.
+        if (update_db and chat_id and message_id and not chat_id.startswith("local:")
+                and event_data.get("type") == "chat:tasks:cancel"
+                and (event_data.get("data") or {}).get("interrupted") is True):
+            await asyncio.to_thread(Chats.set_message_interrupted, chat_id, message_id, True)
+
         await sio.emit(
             "events",
             {

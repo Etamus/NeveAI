@@ -40,6 +40,7 @@ DimensionsCallback = Callable[[int, int], Awaitable[None]]
 ROOT = CACHE_DIR / "image_quality_generation"
 PE_DIR = ROOT / "pe"
 from neveai.utils.pinned_media_asset import ensure_pinned_asset
+from neveai.utils.media_standby import _finish_before_cancelling
 
 QUALITY_SOURCES = (
     ("thomasdaniel87/Qwen-Image-2.1-Uncensored-Quantized", "5250839e6c58438fb2df8a4a76a9caf16c6360d5"),
@@ -400,6 +401,9 @@ class NeveImage21Runtime:
             log.debug("%s worker: %s", self.NAME, decoded)
 
     async def _stop(self) -> None:
+        await _finish_before_cancelling(self._stop_worker())
+
+    async def _stop_worker(self) -> None:
         process, self._process = self._process, None
         self._port = None
         if process is not None and process.returncode is None:

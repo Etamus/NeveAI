@@ -6,6 +6,10 @@ type Fade = { name: string; range: Range; rule: CSSStyleRule; start: number; fro
 
 let stylesheet: CSSStyleSheet | null | undefined;
 let nextId = 0;
+// Never schedule a frame/style recalculation per word for a whole restored block.
+// Extra ranges remain fully opaque; only the live typing tail needs the effect.
+const MAX_ACTIVE_FADES = 16;
+let activeFades = 0;
 
 type ScrollGroup = { until: number; finish: Set<() => void>; wheel: (event: WheelEvent) => void };
 const scrollGroups = new WeakMap<HTMLElement, ScrollGroup>();
@@ -53,7 +57,8 @@ export function streamingTextFade(node: HTMLElement, initial: FadeState) {
 	if (!supported) return {};
 	const sheet = getStylesheet();
 	if (!sheet) return {};
-	let previous = '';
+	// Opening history or expanding reasoning paints existing text, not fresh tokens.
+	let previous = node.closest?.('[data-restoring-history], .reasoning-text') ? initial.text : '';
 	let frame: number | undefined;
 	let fades: Fade[] = [];
 	let revision = 0;
@@ -61,6 +66,7 @@ export function streamingTextFade(node: HTMLElement, initial: FadeState) {
 	let scroll: ReturnType<typeof observeStreamingScroll> | undefined;
 
 	const remove = (fade: Fade) => {
+		activeFades--;
 		CSS.highlights.delete(fade.name);
 		const index = Array.from(sheet.cssRules).indexOf(fade.rule);
 		if (index !== -1) sheet.deleteRule(index);
@@ -123,7 +129,7 @@ export function streamingTextFade(node: HTMLElement, initial: FadeState) {
 			fade.range.setEnd(child, fade.to);
 		}
 		previous = text;
-		if (from === text.length) return;
+		if (from === text.length || activeFades >= MAX_ACTIVE_FADES) return;
 		const name = `neve-stream-${nextId++}`;
 		const range = document.createRange();
 		range.setStart(child, from);
@@ -131,6 +137,7 @@ export function streamingTextFade(node: HTMLElement, initial: FadeState) {
 		const index = sheet.insertRule(`::highlight(${name}) { color: transparent; }`, sheet.cssRules.length);
 		const rule = sheet.cssRules[index] as CSSStyleRule;
 		CSS.highlights.set(name, new Highlight(range));
+		activeFades++;
 		fades.push({ name, range, rule, from, to: text.length, start: performance.now() });
 		if (frame === undefined) frame = requestAnimationFrame(animate);
 	};

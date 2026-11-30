@@ -151,41 +151,56 @@ def _target(snapshot, old):
         part != MAIN
         or paragraph.getparent().tag != NS + "body"
         or not item["editable"]
-        or len(nodes) != 1
-        or nodes[0].getparent().getparent() is not paragraph
-        or [c.tag for c in paragraph if c.tag != NS + "pPr"] != [NS + "r"]
+        or [c for c in paragraph if c.tag != NS + "pPr"] != [n.getparent() for n in nodes]
     ):
         raise DocumentEditError(
             "Selecione texto de um paragrafo simples do corpo do DOCX."
         )
-    run = nodes[0].getparent()
-    if (
-        [c.tag for c in run] not in ([NS + "t"], [NS + "rPr", NS + "t"])
-        or run.attrib
-        or len(nodes[0])
-        or set(nodes[0].attrib) - {SPACE}
-    ):
-        raise DocumentEditError(
-            "O trecho possui marcacao Word nao suportada para revisao."
-        )
+    for node in nodes:
+        run = node.getparent()
+        if (
+            run.tag != NS + "r"
+            or [c.tag for c in run] not in ([NS + "t"], [NS + "rPr", NS + "t"])
+            or len(node) or set(node.attrib) - {SPACE}
+        ):
+            raise DocumentEditError(
+                "O trecho possui marcacao Word nao suportada para revisao."
+            )
     return int(item["id"].rsplit(":p", 1)[1]), item["text"]
 
 
-def _verified_runs(paragraph, original_run, full_text, old, new):
-    left, _, right = full_text.partition(old)
-    specs = (
-        ([("r", left)] if left else [])
-        + [("del", old), ("ins", new)]
-        + ([("r", right)] if right else [])
-    )
+def _verified_runs(paragraph, original_runs, full_text, old, new):
+    if isinstance(original_runs, etree._Element):
+        original_runs = [original_runs]
+    start = full_text.index(old)
+    end = start + len(old)
+    before, removed, after = [], [], []
+    offset = 0
+    for run in original_runs:
+        value = run[-1].text or ""
+        stop = offset + len(value)
+        if stop <= start:
+            before.append((run, value))
+        elif offset >= end:
+            after.append((run, value))
+        else:
+            lo, hi = max(0, start-offset), min(len(value), end-offset)
+            if lo:
+                before.append((run, value[:lo]))
+            removed.append((run, value[lo:hi]))
+            if hi < len(value):
+                after.append((run, value[hi:]))
+        offset = stop
+    specs = ([("r", [pair]) for pair in before]
+             + [("del", removed), ("ins", [(removed[0][0], new)])]
+             + [("r", [pair]) for pair in after])
     runs = [c for c in paragraph if c.tag != NS + "pPr"]
     if len(runs) != len(specs):
         raise DocumentEditError(_INVALID)
     ids = set()
-    for node, (kind, value) in zip(runs, specs):
+    for node, (kind, fragments) in zip(runs, specs):
         if node.tag != NS + kind or node.tail and node.tail.strip():
             raise DocumentEditError(_INVALID)
-        run = node
         if kind != "r":
             rid = node.get(NS + "id", "")
             if (
@@ -196,27 +211,27 @@ def _verified_runs(paragraph, original_run, full_text, old, new):
                 or not re.fullmatch(
                     r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", node.get(NS + "date", "")
                 )
-                or len(node) != 1
+                or len(node) != len(fragments)
                 or node.text
                 or node[0].tail
             ):
                 raise DocumentEditError(_INVALID)
             ids.add(rid)
-            run = node[0]
-        # Compare the entire run, including styling and any nested content.
-        expected = deepcopy(original_run)
-        expected[-1].tag = NS + ("delText" if kind == "del" else "t")
-        expected[-1].text = value
-        if not len(run):
-            raise DocumentEditError(_INVALID)
-        if run[-1].get(SPACE) == "preserve":
-            expected[-1].set(SPACE, "preserve")
-        if value != value.strip() and run[-1].get(SPACE) != "preserve":
-            raise DocumentEditError(_INVALID)
-        if etree.tostring(run, method="c14n", exclusive=True) != etree.tostring(
-            expected, method="c14n", exclusive=True
-        ):
-            raise DocumentEditError(_INVALID)
+        for run, (original, value) in zip([node] if kind == "r" else node, fragments):
+            # Compare all attributes (including Word's session IDs), text and styling.
+            expected = deepcopy(original)
+            expected[-1].tag = NS + ("delText" if kind == "del" else "t")
+            expected[-1].text = value
+            if not len(run):
+                raise DocumentEditError(_INVALID)
+            if run[-1].get(SPACE) == "preserve":
+                expected[-1].set(SPACE, "preserve")
+            if value != value.strip() and run[-1].get(SPACE) != "preserve":
+                raise DocumentEditError(_INVALID)
+            if etree.tostring(run, method="c14n", exclusive=True) != etree.tostring(
+                expected, method="c14n", exclusive=True
+            ):
+                raise DocumentEditError(_INVALID)
     return runs, ids
 
 
@@ -260,15 +275,15 @@ def apply_tracked_replacement(snapshot, operands):
         original = _xml(snapshot.parts[MAIN])
         revised = _xml(_office_parts(candidate)[MAIN])
         p = list(original.iter(NS + "p"))[index]
-        run = p.find(NS + "r")
+        source_runs = p.findall(NS + "r")
         nodes, ids = _verified_runs(
-            list(revised.iter(NS + "p"))[index], run, full_text, old, new
+            list(revised.iter(NS + "p"))[index], source_runs, full_text, old, new
         )
         if any(node.get(NS + "id") in ids for node in original.iter()):
             raise DocumentEditError(_INVALID)
         # The SDK also serializes settings, styles, and unrelated paragraphs.
         # Import only its verified revision sequence into the original tree.
-        p[p.index(run) : p.index(run) + 1] = [deepcopy(node) for node in nodes]
+        p[p.index(source_runs[0]) : p.index(source_runs[-1]) + 1] = [deepcopy(node) for node in nodes]
         body = etree.tostring(
             original.getroottree(),
             encoding="UTF-8",

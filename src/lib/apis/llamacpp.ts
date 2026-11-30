@@ -49,6 +49,7 @@ export interface LocalModelRuntimeEventDetail {
 }
 
 export const LOCAL_MODEL_RUNTIME_EVENT = 'neveai:local-model-runtime';
+export const MODEL_SWITCH_BUSY = 'Wait for the current generation to finish before loading another model.';
 
 let latestLocalModelRuntimeEvent: LocalModelRuntimeEventDetail | null = null;
 
@@ -57,7 +58,7 @@ const createLocalModelOperationId = () =>
 		? crypto.randomUUID()
 		: `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-const emitLocalModelRuntimeEvent = (
+export const emitLocalModelRuntimeEvent = (
 	detail: Omit<LocalModelRuntimeEventDetail, 'timestamp'>
 ) => {
 	latestLocalModelRuntimeEvent = { ...detail, timestamp: Date.now() };
