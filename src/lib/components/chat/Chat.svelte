@@ -57,6 +57,7 @@
 	import { getModelById } from '$lib/apis/models';
 	import { createOpenAITextStream } from '$lib/apis/streaming';
 	import { getMmProjFiles, MODEL_SWITCH_BUSY } from '$lib/apis/llamacpp';
+	import { modelAvailability } from '$lib/stores/modelAvailability';
 	import { findMatchingMmproj } from '$lib/utils/mmproj';
 	import { getMessageAnchorScrollTop, getMessageScrollAnchor } from '$lib/utils/messageScrollAnchor';
 	import { prepareUserMessageImageLayout } from '$lib/utils/userMessageImageLayout';
@@ -175,8 +176,9 @@
 	let musicGenerationEnabled = false;
 	let videoGenerationEnabled = false;
 	let model3dEnabled = false;
-	import { normalizeModel3dQuality, type Model3dQuality } from '$lib/utils/model3dQuality';
-	let model3dQuality: Model3dQuality = 'standard';
+	import { getModel3dQualityPreference, normalizeModel3dQuality, type Model3dQuality } from '$lib/utils/model3dQuality';
+	import { labelModel3dViews, model3dViewError, validModel3dViews } from '$lib/utils/model3dViews';
+	let model3dQuality: Model3dQuality = getModel3dQualityPreference();
 	import { normalizeVideoGenerationModel, normalizeVideoResolution, normalizeVideoDuration, snapshotVideoRequestFeatures, getVideoGenerationFeatures, type VideoGenerationModel, type VideoResolution, type VideoDuration } from '$lib/utils/videoGeneration';
 	let videoGenerationModel: VideoGenerationModel = 'vdn_h3';
 	let videoGenerationResolution: VideoResolution = '352p';
@@ -445,7 +447,7 @@
 					musicGenerationEnabled = input.musicGenerationEnabled ?? false;
 					videoGenerationEnabled = input.videoGenerationEnabled ?? false;
 					model3dEnabled = input.model3dEnabled ?? false;
-					model3dQuality = normalizeModel3dQuality(input.model3dQuality);
+					model3dQuality = getModel3dQualityPreference(input.model3dQuality);
 					videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel') ?? input.videoGenerationModel);
 					normalizeExclusiveFeatureToggles();
 					thinkingExtendedEnabled = input.thinkingExtendedEnabled ?? thinkingExtendedEnabled;
@@ -1933,7 +1935,7 @@
 						musicGenerationEnabled = input.musicGenerationEnabled ?? false;
 						videoGenerationEnabled = input.videoGenerationEnabled ?? false;
 						model3dEnabled = input.model3dEnabled ?? false;
-						model3dQuality = normalizeModel3dQuality(input.model3dQuality);
+						model3dQuality = getModel3dQualityPreference(input.model3dQuality);
 						videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel') ?? input.videoGenerationModel);
 						normalizeExclusiveFeatureToggles();
 						thinkingExtendedEnabled = input.thinkingExtendedEnabled ?? thinkingExtendedEnabled;
@@ -4025,10 +4027,6 @@
 			: 'off';
 	};
 
-	const normalizeLocalContextShift = (contextShift?: string | null) => {
-		return contextShift === 'on' ? 'on' : 'off';
-	};
-
 
 
 	const resolveLocalModelSelection = (modelId: string) => {
@@ -4054,15 +4052,14 @@
 		const prefs = getLocalModelLoadPreferences();
 		const info = selection.model.llamacpp ?? {};
 		const prediction = normalizeLocalTokenPrediction(prefs.tokenPrediction);
-		const shift = normalizeLocalContextShift(prefs.contextShift);
 		return {
 			n_gpu_layers: info.n_gpu_layers ?? -1, n_ctx: prefs.context === 'auto' ? 0 : prefs.context,
 			mmproj_filename: prefs.vision === 'yes'
 				? findMatchingMmproj(info.filename ?? selection.modelId, await getMmProjFiles(localStorage.token)) ?? '' : '',
 			cache_type: normalizeLocalCacheType(prefs.cache),
-			speculative_decoding: shift === 'on' || prediction !== 'off' ? 'off' : normalizeLocalSpeculativeDecoding(prefs.speculative),
-			token_prediction: shift === 'on' ? 'off' : prediction,
-			context_shift: shift, prioritize_gpu: prefs.prioritizeGpu
+			speculative_decoding: prediction !== 'off' ? 'off' : normalizeLocalSpeculativeDecoding(prefs.speculative),
+			token_prediction: prediction,
+			prioritize_gpu: prefs.prioritizeGpu
 		};
 	};
 
@@ -4090,10 +4087,10 @@
 			const response = await fetch(`${NEVEAI_BASE_URL}/api/chat/prepare-local`, {
 				method: 'POST', signal: controller.signal,
 				headers: { 'Content-Type': 'application/json', ...(localStorage.token && { authorization: `Bearer ${localStorage.token}` }) },
-				body: JSON.stringify({ model: modelId, local_load_profile: profile })
+				body: JSON.stringify({ model: modelId, local_load_profile: profile, defer_if_queued: true })
 			});
 			const result = await response.json();
-			if (!response.ok || result.ready !== true) throw new Error(result.detail || $i18n.t('Falha ao carregar modelo'));
+			if (!response.ok || !(result.ready === true || result.deferred === true)) throw new Error(result.detail || $i18n.t('Falha ao carregar modelo'));
 			return !controller.signal.aborted;
 		} catch (error) {
 			if (!controller.signal.aborted) {
@@ -4142,11 +4139,12 @@
 			imageModeDisplay = undefined;
 		}
 		if (requestFeatures.model3d_generation) {
-			if (files.length !== 1 || !files.some((file) => file?.type === 'image' || file?.content_type?.startsWith('image/'))) {
-				toast.error($i18n.t('Attach one image to create a 3D model.'));
+			if (!validModel3dViews(files)) {
+				toast.error($i18n.t(model3dViewError));
 				return;
 			}
 			if (!userPrompt.trim()) userPrompt = $i18n.t('Create 3D model');
+			files = labelModel3dViews(files);
 		}
 		const _selectedModels = selectedModels.map((modelId) =>
 			$models.map((m) => m.id).includes(modelId) ? modelId : ''
@@ -4162,6 +4160,10 @@
 					? 'Escreva uma mensagem para enviar o anexo.'
 					: $i18n.t('Please enter a prompt')
 			);
+			return;
+		}
+		if ($modelAvailability.known && $modelAvailability.standalone_media_active && !standaloneMedia(requestFeatures)) {
+			toast.error($i18n.t(MODEL_SWITCH_BUSY));
 			return;
 		}
 		if ((!selectedModels.length || selectedModels.includes('')) && !standaloneMedia(requestFeatures)) {
@@ -4270,7 +4272,7 @@
 			content: userPrompt,
 			...(requestFeatures.guided_learning ? { guided_learning: true } : {}),
 			...(imageModeDisplay ? { image_mode_display: imageModeDisplay } : {}),
-			...(standaloneMedia(requestFeatures) && !selectedModels.some(Boolean) ? {standalone_media_features:structuredClone(requestFeatures)} : {}),
+			...(requestFeatures.model3d_generation || (standaloneMedia(requestFeatures) && !selectedModels.some(Boolean)) ? {standalone_media_features:structuredClone(requestFeatures)} : {}),
 			...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures) } : {}),
 			files: _files.length > 0 ? _files : undefined,
 			timestamp: Math.floor(Date.now() / 1000), // Unix epoch
@@ -4350,7 +4352,7 @@
 					childrenIds: [],
 					role: 'assistant',
 					content: '',
-					...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures) } : {}),
+					...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures), pending_video_admission: true } : {}),
 					token_usage_eligible: !(requestFeatures.stable_diffusion || requestFeatures.video_generation || requestFeatures?.model3d_generation),
 					done: false,
 					model: model.id,
@@ -4803,7 +4805,7 @@
 									...imageFiles.map((file) => ({
 										type: 'image_url',
 										image_url: {
-											url: file.url
+											url: effectiveRequestFeatures.model3d_generation ? file.url || file.id : file.url
 										}
 									}))
 								]
@@ -5164,7 +5166,7 @@
 				}
 
 				const videoRequestFeatures = getVideoGenerationFeatures(message) ?? getVideoGenerationFeatures(userMessage);
-				const generatedAction = message?.statusHistory?.some((status: any) => status.action === 'model3d_generation')
+				const generatedAction = userMessage.standalone_media_features?.model3d_generation || message?.statusHistory?.some((status: any) => status.action === 'model3d_generation')
 					? 'model3d_generation' : videoRequestFeatures || message?.statusHistory?.some(
 					(status: any) => status.action === 'video_generation'
 				)
@@ -5174,6 +5176,10 @@
 						: message?.statusHistory?.some((status: any) => status.action === 'stable_diffusion')
 							? 'stable_diffusion'
 							: null;
+				if (generatedAction === 'model3d_generation' && !validModel3dViews(userMessage.files)) {
+					toast.error($i18n.t(model3dViewError));
+					return;
+				}
 				const previousMediaState = {
 					stableDiffusionEnabled,
 					musicGenerationEnabled,
@@ -5220,7 +5226,7 @@
 					}
 				}
 
-				const mediaRequestFeatures = userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } : media?.id===modelId ? structuredClone(userMessage.standalone_media_features) :
+				const mediaRequestFeatures = userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } : (media?.id===modelId || userMessage.standalone_media_features?.model3d_generation) ? structuredClone(userMessage.standalone_media_features) :
 					generatedAction === 'model3d_generation' || generatedAction === 'video_generation' || (generatedAction === 'stable_diffusion' && stableDiffusionQuality === 'qwen_image_2s')
 						? structuredClone(getFeatures()) : null;
 				if (mediaRequestFeatures && generatedAction === 'model3d_generation') {

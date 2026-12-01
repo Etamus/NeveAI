@@ -35,7 +35,7 @@ async def main():
         model = 'local/Qwen3.5 9B MTP UDQ4_K_XL'
         loaded = False
         try:
-            response = await client.post('/llamacpp/models/load', json=dict(filename='Qwen3.5 9B MTP UDQ4_K_XL.gguf', n_gpu_layers=99, n_ctx=8192, cache_type='q8_0', context_shift='off', speculative_decoding='off', token_prediction='off'))
+            response = await client.post('/llamacpp/models/load', json=dict(filename='Qwen3.5 9B MTP UDQ4_K_XL.gguf', n_gpu_layers=99, n_ctx=8192, cache_type='q8_0', speculative_decoding='off', token_prediction='off'))
             response.raise_for_status()
             loaded = True
             for question, expected in [

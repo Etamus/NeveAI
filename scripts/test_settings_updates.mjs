@@ -128,6 +128,8 @@ try {
   assert.equal(await page.locator('[data-update-phase]').innerText(),'Baixando pacote');
   const phaseBox=await page.locator('[data-update-phase]').boundingBox();
   const trackBox=await page.getByRole('progressbar').locator('.h-1').boundingBox();
+  const headingBox=await page.locator('#tab-updates h3').boundingBox();
+  assert(Math.abs((trackBox.y-headingBox.y-headingBox.height)-(phaseBox.y-trackBox.y-trackBox.height))<1);
   assert(phaseBox.y>trackBox.y+trackBox.height);
   const downloadHeader=await page.locator('#tab-updates header').boundingBox();
   const progressPadding=await page.getByRole('progressbar').evaluate(node=>parseFloat(getComputedStyle(node).paddingTop));

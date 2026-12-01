@@ -3,7 +3,7 @@
 	import { toast } from 'svelte-sonner';
 	import { tick, getContext, onMount } from 'svelte';
 
-	import { settings } from '$lib/stores';
+	import { config, settings, temporaryChatEnabled } from '$lib/stores';
 	import { user as _user } from '$lib/stores';
 	import { copyToClipboard as _copyToClipboard } from '$lib/utils';
 	import AttachmentRemoveButton from '$lib/components/common/AttachmentRemoveButton.svelte';
@@ -19,6 +19,12 @@
 	import Image from '$lib/components/common/Image.svelte';
 	import { userMessageAttachmentUrl, userMessageImageSize } from '$lib/utils/userMessageImageLayout';
 	import { imageModeDisplayLabel } from '$lib/utils/imageModes';
+	import Model3dViewSlots from '../MessageInput/Model3dViewSlots.svelte';
+	import { labelModel3dViews, model3dViewError, savedModel3dFeatures, validModel3dViews } from '$lib/utils/model3dViews';
+	import { uploadFile } from '$lib/apis/files';
+	import { convertHeicToJpeg } from '$lib/utils';
+	import { imageCompressionBounds } from '$lib/utils/imageCompressionBounds';
+	import { prepareImageUpload } from '$lib/utils/prepareImageUpload';
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
@@ -57,13 +63,16 @@
 
 	let edit = false;
 	let editedContent = '';
-	let editedFiles = [];
+	let editedFiles: any[] = [];
+	let meshEditBusy = false;
+	let meshEditor: Model3dViewSlots;
 
 	let messageEditTextAreaElement: HTMLTextAreaElement;
 	let editScrollContainer: HTMLDivElement;
 
 	let message = structuredClone(history.messages[messageId]);
 	$: imageModeLabel = imageModeDisplayLabel(message);
+	$: meshFeatures = savedModel3dFeatures(message, (message.childrenIds ?? []).map(id => history.messages[id]));
 	$: if (history.messages) {
 		const source = history.messages[messageId];
 		if (source) {
@@ -86,6 +95,7 @@
 		edit = true;
 		editedContent = message?.content ?? '';
 		editedFiles = (message.files ?? []).map(file => ({ ...file }));
+		if (meshFeatures) editedFiles = labelModel3dViews(editedFiles);
 
 		await tick();
 
@@ -102,17 +112,50 @@
 	};
 
 	const editMessageConfirmHandler = async (submit = true) => {
+		if (meshEditBusy) return;
+		if (meshFeatures && !validModel3dViews(editedFiles)) {
+			toast.error($i18n.t(model3dViewError));
+			return;
+		}
 		if (!editedContent && (editedFiles ?? []).length === 0) {
 			toast.error($i18n.t('Please enter a message or attach a file.'));
 			return;
 		}
 
-		editMessage(message.id, { content: editedContent, files: editedFiles }, submit);
+		editMessage(message.id, { content: editedContent, files: editedFiles, meshFeatures }, submit);
 
 		edit = false;
 		editedContent = '';
 		editedFiles = [];
 	};
+
+	async function uploadEditedViews(selected: File[]) {
+		const {width, height} = imageCompressionBounds($settings, $config);
+		for (const source of selected) {
+			if ($config?.file?.max_count != null && editedFiles.length >= $config.file.max_count)
+				throw new Error($i18n.t('You can only chat with a maximum of {{maxCount}} file(s) at a time.', {maxCount: $config.file.max_count}));
+			if (!source.size) throw new Error($i18n.t('You cannot upload an empty file.'));
+			if ($config?.file?.max_size != null && source.size > $config.file.max_size * 1024 * 1024)
+				throw new Error($i18n.t('File size should not exceed {{maxSize}} MB.', {maxSize: $config.file.max_size}));
+			const converted = source.type === 'image/heic' ? await convertHeicToJpeg(source) : source;
+			const blob = Array.isArray(converted) ? converted[0] : converted;
+			const file = await prepareImageUpload(blob instanceof File ? blob : new File([blob], source.name, {type: blob.type}), width, height);
+			if ($temporaryChatEnabled || chatId?.startsWith('local:')) {
+				const url = await new Promise<string>((resolve, reject) => {
+					const reader = new FileReader();
+					reader.onload = () => resolve(String(reader.result));
+					reader.onerror = () => reject(reader.error);
+					reader.readAsDataURL(file);
+				});
+				editedFiles = [...editedFiles, {type: 'image', url}];
+			} else {
+				const uploaded = await uploadFile(localStorage.token, file, null, false);
+				if (!uploaded?.id || uploaded.error) throw new Error(uploaded?.error || $i18n.t('Não foi possível carregar a imagem.'));
+				editedFiles = [...editedFiles, {type: 'file', id: uploaded.id, url: uploaded.id, name: file.name,
+					content_type: file.type, size: file.size, status: 'uploaded'}];
+			}
+		}
+	}
 
 	const cancelEditMessage = () => {
 		edit = false;
@@ -235,8 +278,13 @@
 			{/if}
 
 			{#if edit === true}
-				<div class=" w-full bg-gray-50 dark:bg-gray-800 rounded-[1.25rem] px-5 py-3 mb-2">
-					{#if (editedFiles ?? []).length > 0}
+				<div class=" w-full bg-gray-50 dark:bg-gray-800 rounded-[1.25rem] px-5 py-3 mb-2" on:paste={event => {
+					const pasted = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
+					if (meshEditor && pasted.length) { event.preventDefault(); event.stopPropagation(); void meshEditor.append(pasted); }
+				}}>
+					{#if meshFeatures}
+						<Model3dViewSlots bind:this={meshEditor} bind:files={editedFiles} bind:busy={meshEditBusy} uploadFiles={uploadEditedViews} />
+					{:else if (editedFiles ?? []).length > 0}
 						<div data-edit-attachments class="composer-attachment-strip attachment-strip flex min-w-0 max-w-full items-start gap-2 overflow-x-auto overflow-y-hidden mb-1" use:attachmentScroller>
 							{#each editedFiles as file, fileIdx (file)}
 								{#if isImageAttachment(file)}
@@ -308,6 +356,7 @@
 						<div class="flex space-x-1.5 items-center">
 							<button
 								id="close-edit-message-button"
+								disabled={meshEditBusy}
 							class="px-4 py-1.5 text-xs font-medium text-black dark:text-white bg-gray-100 dark:bg-white/10 hover:bg-gray-200 dark:hover:bg-white/5 transition rounded-lg inline-flex items-center"
 								on:click={() => {
 									cancelEditMessage();
@@ -318,6 +367,7 @@
 
 							<button
 								id="confirm-edit-message-button"
+								disabled={meshEditBusy || (!!meshFeatures && !validModel3dViews(editedFiles))}
 						class="px-4 py-1.5 text-xs font-medium bg-black text-white dark:bg-white dark:text-black hover:opacity-90 transition rounded-lg inline-flex items-center"
 								on:click={() => {
 									editMessageConfirmHandler();

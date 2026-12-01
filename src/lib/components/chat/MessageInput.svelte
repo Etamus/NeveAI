@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { registerInlineImageDisplay } from '$lib/utils/inlineImageDisplay';
-	import { getLastChatUsage, getChatContextWindow, getUsagePromptTokens, getUsageTotalTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond } from '$lib/utils/chatUsage';
+	import { isWaitingForHardware, getLastChatUsage, getChatContextWindow, getUsagePromptTokens, getUsageTotalTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond } from '$lib/utils/chatUsage';
 	import { liveTokenUsage, sharedTokenUsage } from '$lib/utils/liveTokenUsage';
 	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { createTokenTotalSampler } from '$lib/utils/tokenTotalSampler';
@@ -25,6 +25,8 @@
 	import VideoEditSlots from './MessageInput/VideoEditSlots.svelte';
 	import type { EditAsset } from '$lib/utils/videoEdit';
 	import ImageSwapSlots from './MessageInput/ImageSwapSlots.svelte';
+	import Model3dViewSlots from './MessageInput/Model3dViewSlots.svelte';
+	import { validModel3dViews } from '$lib/utils/model3dViews';
 	import { imageModeDefaults, imageModeFiles, imageModeSourceKey, imageModeIsSwap, imageModeHasEditor, imageModeFileError, imageModeSubmissionError, imageModeSubmission, type ImageModeOptions } from '$lib/utils/imageModes';
 	import { preloadImageModeThumbnails } from '$lib/utils/imageModeThumbnails';
 	import {attachmentScroller} from '$lib/utils/attachmentScroll';
@@ -81,7 +83,7 @@
 	import ReasoningDropdown from './MessageInput/ReasoningDropdown.svelte';
 	import VideoSettingsDropdown from './MessageInput/VideoSettingsDropdown.svelte';
 	import GenerationQualitySelector from './MessageInput/GenerationQualitySelector.svelte';
-	import { model3dProfiles, normalizeModel3dQuality, type Model3dQuality } from '$lib/utils/model3dQuality';
+	import { model3dProfiles, setModel3dQualityPreference, type Model3dQuality } from '$lib/utils/model3dQuality';
 	import { getReasoningLevel, getReasoningState, setReasoningLevel, usesReasoningEffort, type ReasoningLevel } from '$lib/utils/reasoningModes';
 	import FileItem from '../common/FileItem.svelte';
 	import AttachmentRemoveButton from '../common/AttachmentRemoveButton.svelte';
@@ -153,8 +155,10 @@
 	$: restoreActive = activeImageMode === 'restore';
 	$: imagePromptHidden = model3dEnabled || restoreActive || activeImageMode === 'outpaint';
 	$: imageSubmissionError = imageModeSubmissionError({...stableDiffusionModeOptions, mode:activeImageMode}, files);
-	$: attachmentsPending = uploadPending || pendingImageAttachments > 0 || files.some(file => file?.status === 'uploading');
-	$: canSubmitMessage = !attachmentsPending && !(videoGenerationEnabled && videoEditorMode === 'edit') && (model3dEnabled ? files.length === 1 && hasImageAttachment : (prompt.trim().length > 0 || files.some((file) => file?.pastedText === true) ||
+	let meshSlotsBusy = false;
+	let meshSlots: Model3dViewSlots;
+	$: attachmentsPending = uploadPending || (model3dEnabled && meshSlotsBusy) || pendingImageAttachments > 0 || files.some(file => file?.status === 'uploading');
+	$: canSubmitMessage = !attachmentsPending && !(videoGenerationEnabled && videoEditorMode === 'edit') && (model3dEnabled ? validModel3dViews(files) : (prompt.trim().length > 0 || files.some((file) => file?.pastedText === true) ||
 		((restoreActive || imageModeIsSwap(activeImageMode) || activeImageMode === 'outpaint') && !imageModeFileError(activeImageMode, files) && imageModeFiles(files).length > 0)) &&
 		(activeImageMode !== 'inpaint' || !!stableDiffusionModeOptions.mask) && !imageSubmissionError);
 	$: hasImageAttachment = files.some(
@@ -485,19 +489,20 @@
 	$: meterModel = history?.messages?.[history.currentId]?.model || atSelectedModel?.id || selectedModels[0];
 	$: meterReply = history?.messages?.[history.currentId];
 	$: liveReading = meterReply?.role === 'assistant' && !meterReply.done
-		? sharedTokenUsage($liveTokenUsage, meterModel, $chatId, history.currentId) : null;
+		? sharedTokenUsage($liveTokenUsage, meterModel, $chatId, history.currentId, chatContextWindow) : null;
 	$: sharedUsage = generating || taskIds?.length || liveReading?.own ? liveReading : null;
-	let displayedTotals = { own: 0, shared: 0, liveShared: 0 };
+	let displayedTotals = { own: 0, liveShared: 0 };
 	const totalSampler = createTokenTotalSampler(totals => { displayedTotals = totals; });
 	// A previous reply's count is only a placeholder until this reply reports usage.
-	$: meterSampleKey = lastUsage && lastUsage !== meterReply?.usage ? history?.currentId + ':previous-usage' : history?.currentId;
-	$: totalSampler.update(meterSampleKey, {
-		own: getUsageTotalTokens(lastUsage),
-		shared: Math.max(sharedUsage?.others ?? 0, sharedUsage?.lastShared ?? 0, Number(meterReply?.usage?.last_shared_tokens) || 0),
-		liveShared: sharedUsage?.others ?? 0
-	}, responseInProgress && !meterReply?.done);
+	$: meterCapacity = chatContextWindow ?? sharedUsage?.capacity;
+	$: meterSampleKey = JSON.stringify([$chatId, history?.currentId, meterModel, meterCapacity]);
+	$: {
+		const own = meterReply?.role === 'assistant' && !meterReply.done && lastUsage !== meterReply.usage ? 0 : getUsageTotalTokens(lastUsage);
+		const others = sharedUsage?.others ?? 0;
+		totalSampler.update(meterSampleKey, { own, liveShared: others }, responseInProgress && !meterReply?.done, meterCapacity);
+	}
 	$: remainingFormat = new Intl.NumberFormat($i18n.language || undefined, {
-		style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1
+		style: 'percent', maximumFractionDigits: 0
 	});
 	onDestroy(() => totalSampler.destroy());
 
@@ -1360,7 +1365,9 @@
 		}
 	};
 
-	const inputFilesHandler = async (inputFiles) => {
+	const inputFilesHandler = (inputFiles) => model3dEnabled && meshSlots
+		? meshSlots.append(Array.from(inputFiles)) : processInputFiles(inputFiles);
+	const processInputFiles = async (inputFiles) => {
 		if (videoEditActive) {
 			await importVideoEditAttachment(Array.from(inputFiles));
 			return;
@@ -1587,7 +1594,8 @@
 
 	const pasteImageOverComposer = (event: ClipboardEvent) => {
 		if (dictation || event.defaultPrevented || (!model3dEnabled && activeImageMode === 'normal') ||
-			!composerSurface?.matches(':hover') || (responseInProgress && !model3dEnabled) || uploadPending) return;
+			(!composerSurface?.matches(':hover') && !(model3dEnabled && composerSurface?.contains(document.activeElement))) ||
+			(responseInProgress && !model3dEnabled) || uploadPending || (model3dEnabled && attachmentsPending)) return;
 		if (event.target instanceof Element &&
 			event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="dialog"]')) return;
 		if (document.querySelector('[role="dialog"][aria-modal="true"]:not([aria-hidden="true"])')) return;
@@ -1599,7 +1607,7 @@
 
 	const onDragOver = (e: DragEvent) => {
 		e.preventDefault();
-		if (showVideoEditor) {
+		if (showVideoEditor || (e.target instanceof Element && e.target.closest('[data-model3d-views]'))) {
 			dragged = false;
 			return;
 		}
@@ -2034,22 +2042,25 @@
 {/snippet}
 
 {#snippet usageIndicator()}
-{#if history?.currentId && (lastUsage || chatContextWindow || sharedUsage) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+{#if history?.currentId && !isWaitingForHardware(meterReply) && (lastUsage || chatContextWindow || sharedUsage) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
 	{@const ownTokens = displayedTotals.own}
 	{@const contextWindow = chatContextWindow ?? sharedUsage?.capacity}
 	{@const tip = history.messages?.[history.currentId]}
 	{@const finished = tip?.role === 'assistant' && tip.done}
+	{@const colorUsedTokens = tip?.role === 'assistant' && !finished && !tip.error}
 	{@const exhausted = finished && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
-	{@const sharedTokens = displayedTotals.shared}
-	{@const usageRatio = exhausted ? 1 : contextWindow ? Math.min((ownTokens + sharedTokens) / contextWindow, 1) : 0}
-	{@const splitLiveUsage = !finished && displayedTotals.liveShared > 0}
-	{@const blueShare = splitLiveUsage ? displayedTotals.liveShared / (ownTokens + sharedTokens) : 0}
+	{@const activeShared = finished ? 0 : displayedTotals.liveShared}
+	{@const occupiedEstimate = ownTokens + activeShared}
+	{@const uncertain = !exhausted && !!contextWindow && occupiedEstimate > contextWindow}
+	{@const usageRatio = exhausted ? 1 : contextWindow && !uncertain ? occupiedEstimate / contextWindow : 0}
+	{@const splitLiveUsage = activeShared > 0}
+	{@const blueShare = splitLiveUsage ? activeShared / occupiedEstimate : 0}
 	{@const solidRatio = usageRatio * (1 - blueShare)}
 	{@const ringRadius = 9}
 	{@const circumference = 2 * Math.PI * ringRadius}
 	{@const strokeOffset = circumference * (1 - solidRatio)}
-	{@const pressure = splitLiveUsage && contextWindow
-		? (ownTokens + sharedTokens - displayedTotals.liveShared) / Math.max(1, contextWindow - displayedTotals.liveShared) : usageRatio}
+	{@const pressure = splitLiveUsage && contextWindow && !uncertain
+		? ownTokens / Math.max(1, contextWindow - activeShared) : usageRatio}
 	{@const warningColor = pressure > 0.9 ? '#ef4444' : pressure > 0.7 ? '#f59e0b' : undefined}
 	{@const tokensPerSecond = getUsageTokensPerSecond(lastUsage)}
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -2080,7 +2091,7 @@
 				{#if splitLiveUsage && usageRatio > 0}
 					<circle data-token-shared-arc cx="11" cy="11" r={ringRadius} fill="none" stroke="currentColor"
 						class="text-blue-600 dark:text-blue-400" stroke-width="2"
-						stroke-dasharray={circumference} stroke-dashoffset={circumference * (1 - usageRatio)}
+						stroke-dasharray="{circumference * usageRatio * blueShare} {circumference}" stroke-dashoffset={-circumference * usageRatio * (1 - blueShare)}
 						transform="rotate(-90 11 11)" />
 				{/if}
 				{#if solidRatio > 0 || !splitLiveUsage}
@@ -2111,10 +2122,10 @@
 			>
 				<div class="flex items-center justify-between">
 					<span>{$i18n.t('Remaining usage')}</span>
-					<span class="font-semibold tabular-nums">{contextWindow ? remainingFormat.format(1 - usageRatio) : '--'}</span>
+					<span class="font-semibold tabular-nums">{!contextWindow || uncertain ? '--' : remainingFormat.format(1 - usageRatio)}</span>
 				</div>
 				<div class="flex h-2 w-full my-2 overflow-hidden rounded-full bg-gray-200 dark:bg-white/15" aria-hidden="true">
-					<div class="h-full overflow-hidden rounded-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" style:background-color={warningColor} style="width: {usageRatio * 100}%">
+					<div class="relative h-full overflow-hidden rounded-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" style:background-color={warningColor} style="width: {usageRatio * 100}%">
 						{#if splitLiveUsage}
 							<div data-token-shared-segment class="ml-auto h-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {blueShare * 100}%" />
 						{/if}
@@ -2122,12 +2133,12 @@
 				</div>
 				<div class="relative top-[3px] flex items-center justify-between">
 					<span>{$i18n.t('Context')}</span>
-					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatTokens(ownTokens)} / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
+					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100"><span class={colorUsedTokens ? 'text-gray-500 dark:text-gray-400' : undefined} style:color={colorUsedTokens ? warningColor : undefined}>{contextWindow && ownTokens > contextWindow ? '--' : formatTokens(ownTokens)}</span> / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
 				</div>
-				{#each sharedTokens ? [sharedTokens] : [] as tokens ('shared')}
+				{#each activeShared ? [activeShared] : [] as tokens ('shared')}
 					<div class="relative top-[3px] flex items-center justify-between pt-2.5" transition:slide={{duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180}}>
 						<span>{$i18n.t('Shared')}</span>
-						<span class="font-semibold tabular-nums {splitLiveUsage ? 'text-blue-600 dark:text-blue-400' : 'text-gray-800 dark:text-gray-100'}">{formatTokens(tokens)}</span>
+						<span class="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{formatTokens(tokens)}</span>
 					</div>
 				{/each}
 				<div class="mt-4 space-y-2.5 border-t border-gray-200 pt-4 dark:border-white/10">
@@ -2407,8 +2418,10 @@
 											if (videoEditAttachment) videoEditor.removeStagedAsset(videoEditAttachment.id);
 											videoEditAttachment = undefined;
 										}} />
-								{:else if model3dEnabled || imageSwapActive || restoreActive || imageModeHasEditor(activeImageMode)}
-									<ImageSwapSlots bind:files mode={model3dEnabled ? 'model3d' : stableDiffusionModeOptions.mode as 'outfit'|'body'|'restore'|'inpaint'|'outpaint'} options={model3dEnabled ? imageModeDefaults() : stableDiffusionModeOptions} onEdit={openImageModeEditor} uploadFiles={inputFilesHandler} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
+								{:else if model3dEnabled}
+									<Model3dViewSlots bind:this={meshSlots} bind:files bind:busy={meshSlotsBusy} uploadFiles={processInputFiles} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
+								{:else if imageSwapActive || restoreActive || imageModeHasEditor(activeImageMode)}
+									<ImageSwapSlots bind:files mode={stableDiffusionModeOptions.mode as 'outfit'|'body'|'restore'|'inpaint'|'outpaint'} options={stableDiffusionModeOptions} onEdit={openImageModeEditor} uploadFiles={inputFilesHandler} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
 								{:else if files.length > 0}
 									<div
 										class="composer-attachment-strip attachment-strip mx-2 mt-2.5 mb-1 px-1 pt-1 pb-1 flex min-w-0 max-w-full items-start flex-nowrap gap-2 overflow-x-auto overflow-y-hidden"
@@ -3050,7 +3063,7 @@
 													<XMark className="hidden size-4 group-hover:block" />
 													<span class="chip-label whitespace-nowrap">{$i18n.t('Create 3D model')}</span>
 												</button>
-												<GenerationQualitySelector slider id="mesh-quality-dropdown-container" label="Generation quality" options={model3dProfiles} value={model3dQuality} bind:open={showMeshQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => model3dQuality = normalizeModel3dQuality(id)} />
+												<GenerationQualitySelector slider id="mesh-quality-dropdown-container" label="Generation quality" options={model3dProfiles} value={model3dQuality} bind:open={showMeshQualityDropdown} ongoing={!!history?.currentId} position={viewportDropdown} closeOthers={closeComposerDropdowns} choose={(id) => model3dQuality = setModel3dQualityPreference(id)} />
 											{/if}
 											{#if videoGenerationEnabled}
 												<button

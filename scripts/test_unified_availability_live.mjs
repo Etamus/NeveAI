@@ -12,7 +12,7 @@ try {
  page.on('pageerror',error=>errors.push(error.message));
  const loaded=await(await page.request.get('http://localhost:8080/llamacpp/models/loaded')).json();
  if(!loaded.models.length){
-  const response=await page.request.post('http://localhost:8080/llamacpp/models/load',{timeout:180000,data:{filename:'Qwen3.5 9B MTP UDQ4_K_XL.gguf',n_gpu_layers:-1,n_ctx:8192,cache_type:'q8_0',context_shift:'off',speculative_decoding:'off',token_prediction:'off'}});
+  const response=await page.request.post('http://localhost:8080/llamacpp/models/load',{timeout:180000,data:{filename:'Qwen3.5 9B MTP UDQ4_K_XL.gguf',n_gpu_layers:-1,n_ctx:8192,cache_type:'q8_0',speculative_decoding:'off',token_prediction:'off'}});
   assert(response.ok(),await response.text());
  }else assert.equal(loaded.models[0].id,'local/Qwen3.5 9B MTP UDQ4_K_XL','Do not replace an unexpected user model');
  await page.goto('http://localhost:8080',{waitUntil:'networkidle',timeout:90000});

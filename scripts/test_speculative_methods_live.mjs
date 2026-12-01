@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium} from '../logs/ui-image-26/node_modules/playwright/index.mjs';
 
 const base='http://127.0.0.1:8080', model='local/Qwen3.5-9B-UD-Q4_K_XL';
-const original={filename:'Qwen3.5-9B-UD-Q4_K_XL.gguf',n_ctx:16384,mmproj_filename:'',cache_type:'q8_0',n_gpu_layers:-1,prioritize_gpu:true,speculative_decoding:'off',token_prediction:'off',context_shift:'off'};
+const original={filename:'Qwen3.5-9B-UD-Q4_K_XL.gguf',n_ctx:16384,mmproj_filename:'',cache_type:'q8_0',n_gpu_layers:-1,prioritize_gpu:true,speculative_decoding:'off',token_prediction:'off'};
 async function api(path,body){const r=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const text=await r.text();assert(r.ok,text);return JSON.parse(text);}
 assert.deepEqual((await api('/api/tasks')).tasks,[]);
 const records=[];
@@ -34,7 +34,7 @@ print(json.dumps(out))`],{encoding:'utf8'}));
   console.log('PASS',name,expected,reusedMs.toFixed(1),'ms reuse');
  }
  browser=await chromium.launch();const page=await browser.newPage({viewport:{width:1440,height:1000}}),chatRecords=[],loadRequests=[],errors=[];
- await page.addInitScript(()=>{for(const [key,value] of Object.entries({llamacpp_load_context:'16384',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'true',llamacpp_context_shift:'off',llamacpp_speculative_method:'auto',llamacpp_speculative_enabled:'true'}))localStorage.setItem(key,value)});
+ await page.addInitScript(()=>{for(const [key,value] of Object.entries({llamacpp_load_context:'16384',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'true',llamacpp_speculative_method:'auto',llamacpp_speculative_enabled:'true'}))localStorage.setItem(key,value)});
  page.on('pageerror',e=>errors.push(e.message));
  page.on('websocket',socket=>socket.on('framereceived',({payload})=>{
   if(typeof payload!=='string'||!payload.startsWith('42['))return;

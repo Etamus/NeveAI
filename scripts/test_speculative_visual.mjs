@@ -66,10 +66,9 @@ try{
    assert(await page.locator('.effort-dots span').evaluateAll(nodes=>nodes.every(e=>getComputedStyle(e).animationName==='none')));
    await speed.click();await page.keyboard.press('Escape');
    await settings();await method.click();assert.equal(await method.innerText(),'Ngram');
-   await page.locator('#load-setting-contextShift').click();await page.keyboard.press('Escape');
-   await reasoning();assert(await speed.isDisabled());assert.equal(await page.locator('.effort-fluid').count(),0);
+   await page.keyboard.press('Escape');await reasoning();assert(await speed.isEnabled());
    await page.locator('#reasoning-reset-control').click();await page.keyboard.press('Escape');
-   await settings();assert.equal(await method.innerText(),'Ngram');await page.locator('#load-setting-contextShift').click();
+   await settings();assert.equal(await method.innerText(),'Ngram');
    await page.keyboard.press('Escape');await reasoning();assert.equal(await speed.getAttribute('data-mode'),'normal');
    assert(!await speed.isDisabled());
   }else{

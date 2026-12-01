@@ -30,11 +30,13 @@ try {
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		let requests = 0;
+		let transcriptionGate = Promise.resolve();
 		await page.route('**/api/v1/audio/dictation', async route => {
 			requests++;
 			const form = route.request().postDataBuffer();
 			assert(form.length > 1000);
 			assert(form.includes('filename="dictation.webm"'));
+			await transcriptionGate;
 			await route.fulfill({ json: { text: 'Transcribed <tag> *literally*.' } });
 		});
 		await page.goto(origin, { waitUntil: 'domcontentloaded' });
@@ -44,6 +46,24 @@ try {
 		const confirm = panel.getByRole('button', { name: /^(Confirm|Confirmar)$/ });
 		const cancel = panel.getByRole('button', { name: /^(Cancel|Cancelar)$/ });
 		const composer = page.locator('#message-input-container');
+		async function confirmWithPendingTranscription() {
+			let release;
+			transcriptionGate = new Promise(resolve => { release = resolve; });
+			const bounds = await confirm.boundingBox();
+			try {
+				await confirm.click();
+				const spinner = confirm.locator('.orbiting-spheres');
+				await spinner.waitFor();
+				assert(await confirm.isDisabled());
+				assert.equal(await confirm.getAttribute('aria-busy'), 'true');
+				assert.deepEqual(await confirm.boundingBox(), bounds);
+				assert(await confirm.evaluate(button => {
+					const dot = button.querySelector('.orbiting-dot');
+					return dot.offsetWidth > 0 && getComputedStyle(dot).backgroundColor === getComputedStyle(button).color
+						&& getComputedStyle(dot).backgroundColor !== getComputedStyle(button).backgroundColor;
+				}), 'spinner must use the contrasting foreground of Confirm');
+			} finally { release(); }
+		}
 		await dictate.waitFor();
 		assert(await composer.evaluate(el => el.classList.contains('flex-row')));
 		const dictateRect = await dictate.boundingBox();
@@ -95,7 +115,7 @@ try {
 			canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean)
 		));
 		await page.screenshot({ path: `logs/composer-dictation-compact-${width}.png` });
-		await confirm.click();
+		await confirmWithPendingTranscription();
 		await panel.waitFor({ state: 'detached' });
 		await checkTracks();
 		assert.equal((await input.innerText()).trim(), 'Transcribed <tag> *literally*.');
@@ -105,7 +125,7 @@ try {
 		await record();
 		await page.waitForTimeout(600);
 		await page.screenshot({ path: `logs/composer-dictation-expanded-${width}.png` });
-		await confirm.click();
+		await confirmWithPendingTranscription();
 		await panel.waitFor({ state: 'detached' });
 		await checkTracks();
 		assert.match(await input.innerText(), /First line\s+Second line Transcribed <tag> \*literally\*\./);

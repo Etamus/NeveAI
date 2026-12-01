@@ -1,29 +1,26 @@
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
-	import { DropdownMenu } from 'bits-ui';
+
 	import { toast } from 'svelte-sonner';
-	import CheckCircle from '$lib/components/icons/CheckCircle.svelte';
-	import Trash from '$lib/components/icons/Trash.svelte';
-	import Upload from '$lib/components/icons/Upload.svelte';
+	import { FingerprintPattern } from '@lucide/svelte';
+
 	import type { I18nStore } from '$lib/i18n';
 	import Modal from '$lib/components/common/Modal.svelte';
-	import OrbitingSpheres from '$lib/components/common/OrbitingSpheres.svelte';
+
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import VoiceMode from '$lib/components/icons/VoiceMode.svelte';
+
+	import HaruOrb from './HaruOrb.svelte';
 	import captureModule from '$lib/workers/haruCapture.js?url';
 
 	export let show = true;
 	const i18n = getContext<I18nStore>('i18n');
 	let phase: 'connecting' | 'active' | 'ended' | 'error' = 'connecting';
 	let status = 'Preparing Neve...';
-	const languagePreference = 'neveai.voice.language';
-	const languages = [
-		{ value: 'pt', label: 'Portuguese' },
-		{ value: 'en', label: 'English' }
-	] as const;
-	let language: 'pt' | 'en' = 'pt';
-	const roundControlClass = 'grid size-11 shrink-0 place-items-center rounded-full bg-gray-100 hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-800 dark:hover:bg-gray-700';
-	const headerControlClass = 'grid size-8 shrink-0 place-items-center rounded-lg p-0 text-gray-500 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800';
+	const roundControlClass = 'voice-button grid shrink-0 place-items-center rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-200 dark:hover:bg-white/15';
+	let elapsed = 0;
+	const formatTime = (s: number) => [Math.floor(s/60), s%60].map(n=>String(n).padStart(2,'0')).join(':');
+	let micLevels = [0,0,0,0,0];
+	let outputLevel = 0;
 	let muted = false;
 	let disposed = false;
 	let microphoneReady = false;
@@ -42,7 +39,6 @@
 	let heardSeconds = 0;
 	let outputMeter: AnalyserNode;
 	const outputSamples = new Float32Array(1024);
-	let waveform: number[] | null = null;
 	let waveformFrame = 0;
 	let waveformUntil = 0;
 	let lastPaint = 0;
@@ -103,14 +99,6 @@
 		}
 	}
 
-	function changeLanguage(value: string) {
-		if ((value !== 'pt' && value !== 'en') || language === value) return;
-		void restartConversation(async () => {
-			language = value;
-			localStorage.setItem(languagePreference, value);
-		});
-	}
-
 	function stopRuntime() {
 		return new Promise<void>((resolve, reject) => {
 			const timeout = setTimeout(() => {
@@ -135,18 +123,20 @@
 		playbackEnd = 0;
 		waveformUntil = 0;
 		sentSeconds = 0;
+		elapsed = 0;
 		heardSeconds = 0;
 		socket.send(JSON.stringify({
-			sample_rate: audio.sampleRate, language
+			sample_rate: audio.sampleRate, language: $i18n.language?.toLowerCase().startsWith('en') ? 'en' : 'pt'
 		}));
 	}
 
 	function releaseGraph() {
 		clearTimeout(captureWatchdog);
 		recoverCapture = undefined;
+		micLevels = [0,0,0,0,0];
 		cancelAnimationFrame(waveformFrame);
 		waveformFrame = 0;
-		waveform = null;
+		outputLevel = 0;
 		if (worklet) {
 			worklet.port.onmessage = null;
 			worklet.onprocessorerror = null;
@@ -219,24 +209,15 @@
 	function paintWaveform(now: number) {
 		waveformFrame = 0;
 		if (audio.currentTime > waveformUntil || phase !== 'active') {
-			waveform = null;
+			outputLevel = 0;
 			return;
 		}
 		if (now - lastPaint >= 30) {
 			lastPaint = now;
 			outputMeter.getFloatTimeDomainData(outputSamples);
-			const levels = [];
-			let total = 0;
-			const width = Math.floor(outputSamples.length / 5);
-			for (let bar = 0; bar < 5; bar++) {
-				let energy = 0;
-				for (let i = bar * width; i < (bar + 1) * width; i++) energy += outputSamples[i] ** 2;
-				const rms = Math.sqrt(energy / width);
-				total += rms;
-				const scale = Math.min(1.55, 0.5 + 29 * rms);
-				levels.push(scale);
-			}
-			waveform = total > 0.0015 ? levels : null;
+			let energy = 0;
+			for (const sample of outputSamples) energy += sample * sample;
+			outputLevel = Math.min(1, 6 * Math.sqrt(energy / outputSamples.length));
 		}
 		waveformFrame = requestAnimationFrame(paintWaveform);
 	}
@@ -281,6 +262,17 @@
 			}
 			sentSeconds += frame.byteLength / (2 * audio.sampleRate);
 			socket.send(frame);
+			elapsed = Math.floor(sentSeconds);
+			if (!muted) {
+				// Each column is one capture interval, so syllables travel across the meter.
+				const pcm = new Int16Array(frame);
+				let energy = 0;
+				for (let i = 0; i < pcm.length; i += 4) energy += (pcm[i] / 32768) ** 2;
+				const rms = Math.sqrt(energy / Math.max(1, Math.ceil(pcm.length / 4)));
+				const db = 20 * Math.log10(Math.max(.00001, rms));
+				const amplitude = Math.min(1, Math.max(0, (db + 50) / 36));
+				micLevels = [...micLevels.slice(1), amplitude];
+			}
 		};
 		const attachFallback = () => {
 			clearTimeout(captureWatchdog);
@@ -394,7 +386,7 @@
 					try { attachCapture(workletReady); }
 					catch { fail('Microphone access was not available.'); return; }
 					phase = 'active';
-					status = 'Go ahead...';
+					status = 'Go ahead';
 					if (recoverCapture) {
 						clearTimeout(captureWatchdog);
 						captureWatchdog = setTimeout(() => recoverCapture?.(), 900);
@@ -408,31 +400,25 @@
 
 	function toggleMute() {
 		muted = !muted;
+		if (muted) micLevels = [0,0,0,0,0];
 		worklet?.port.postMessage(muted);
 	}
 
 	onMount(() => {
-		language = localStorage.getItem(languagePreference) === 'en' ? 'en' : 'pt';
 		void start();
 		return () => { disposed = true; profileRequest.abort(); cleanup(true); };
 	});
 </script>
 
-{#snippet languageIcon()}
-	<svg class="block size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-		stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-		<path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2v3m15 17-5-10-5 10m2-4h6" />
-	</svg>
-{/snippet}
 
 {#snippet endControl()}
 	<Tooltip content={$i18n.t('End voice mode')}>
 		<button type="button" aria-label={$i18n.t('End voice mode')}
-			class="grid size-11 shrink-0 place-items-center rounded-full bg-red-600 text-white hover:bg-red-700"
+			class="voice-button grid shrink-0 place-items-center rounded-full bg-red-500/10 text-red-500 hover:bg-red-500/20"
 			on:click={() => show = false}>
 			<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
 				stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-				<path d="m7 7 10 10M17 7 7 17" />
+				<path d="m4 4 16 16M20 4 4 20" />
 			</svg>
 		</button>
 	</Tooltip>
@@ -442,7 +428,7 @@
 	<Tooltip content={$i18n.t(muted ? 'Unmute microphone' : 'Mute microphone')}>
 		<button type="button" aria-label={$i18n.t(muted ? 'Unmute microphone' : 'Mute microphone')}
 			aria-pressed={muted} class={roundControlClass} on:click={toggleMute}>
-			<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+			<svg class="size-[1.35rem]" viewBox="2 1 20 22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
 				<rect x="9" y="3" width="6" height="12" rx="3" />
 				<path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
 				{#if muted}<path d="M3 3l18 18" />{/if}
@@ -452,72 +438,12 @@
 {/snippet}
 
 {#if microphoneReady}
-<Modal bind:show size="w-[27.5rem]" animated={false}>
-	<div class="flex flex-col items-center gap-6 px-3 pb-12 pt-2">
-		<h2 class="sr-only">{$i18n.t('Voice mode')}</h2>
-		<div class="flex min-h-10 w-full items-center justify-between gap-2">
-			<div class="size-8 shrink-0">
-				{#if phase !== 'connecting' && !profileOperation}
-					<DropdownMenu.Root portal={null} preventScroll={false}>
-						<DropdownMenu.Trigger aria-label={$i18n.t('Voice language')} class={headerControlClass}>
-							{@render languageIcon()}
-						</DropdownMenu.Trigger>
-						<DropdownMenu.Content align="start" side="bottom" sideOffset={6} strategy="fixed"
-							class="z-[10002] min-w-36 rounded-md border border-gray-100 bg-white p-1 text-sm text-gray-700 shadow-md dark:border-gray-800 dark:bg-gray-850 dark:text-gray-200">
-							<DropdownMenu.RadioGroup value={language} onValueChange={changeLanguage}>
-								{#each languages as option (option.value)}
-									<DropdownMenu.RadioItem value={option.value}
-										class="flex cursor-pointer items-center justify-between gap-3 rounded-sm px-3 py-1.5 outline-none data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800">
-										{$i18n.t(option.label)}
-										<span class="size-3.5 shrink-0">{#if language === option.value}<CheckCircle className="size-3.5" />{/if}</span>
-									</DropdownMenu.RadioItem>
-								{/each}
-							</DropdownMenu.RadioGroup>
-						</DropdownMenu.Content>
-					</DropdownMenu.Root>
-				{/if}
-			</div>
-			<div class="flex shrink-0 items-center gap-1">
-				<input bind:this={importInput} type="file" accept=".wav,.mp3,.flac,.ogg" hidden
-					on:change={(event) => {
-						const file = event.currentTarget.files?.[0];
-						if (file) void changeVoice('POST', file);
-					}} />
-				{#if customVoice && phase !== 'connecting'}
-					<Tooltip content={$i18n.t('Remove voice')}>
-						<button type="button" aria-label={$i18n.t('Remove voice')} disabled={!!profileOperation || phase === 'connecting'}
-							class="grid size-8 place-items-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800"
-							on:click={() => changeVoice('DELETE')}><Trash className="size-4" /></button>
-					</Tooltip>
-				{/if}
-				{#if phase === 'connecting' || profileOperation === 'POST'}
-					<span class="size-8 shrink-0" aria-hidden="true"></span>
-				{:else}
-				<Tooltip content={$i18n.t(customVoice ? 'Replace voice' : 'Import voice')}>
-					<button type="button" aria-label={$i18n.t(customVoice ? 'Replace voice' : 'Import voice')} disabled={!!profileOperation || phase === 'connecting'}
-						class={headerControlClass}
-						on:click={() => importInput.click()}>
-						{#if profileOperation}<OrbitingSpheres className="size-5" />{:else}<Upload className="block size-5" />{/if}
-					</button>
-				</Tooltip>
-				{/if}
-			</div>
-		</div>
-		<div data-haru-waveform class="-mt-1.5 mb-4 grid size-26 place-items-center rounded-full bg-gray-100 dark:bg-gray-800">
-			{#if phase === 'connecting'}<OrbitingSpheres />{:else}<VoiceMode className="size-[3.5rem]" levels={waveform} />{/if}
-		</div>
-		{#if profileNotice}
-			<p role="alert" class="max-w-full text-center text-xs text-red-500">{$i18n.t(profileNotice)}</p>
-		{/if}
-		<div class="grid w-full max-w-[18.5rem] grid-cols-[3.5rem_minmax(0,1fr)_3.5rem] grid-rows-[minmax(1.75rem,auto)_2.75rem] items-center gap-x-1"
-			class:gap-y-4={phase === 'error' && status === 'Voice mode gives priority to chat and media generation.'}>
-			<div class="row-start-2 {phase !== 'active' ? 'col-start-2 justify-self-center' : 'col-start-1 justify-self-start'}" class:translate-y-1={phase === 'connecting' || profileOperation === 'POST'}>
-				{@render endControl()}
-			</div>
-			<div class="flex min-w-0 flex-col items-center justify-center text-center {phase !== 'active' ? 'col-span-3 col-start-1 row-start-1' : 'col-start-2 row-start-2 gap-2 max-[375px]:gap-0.5'}">
-				{#if phase === 'active'}
-					<span class="inline-flex w-max items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
-						{#if customVoice}
+<Modal bind:show size="w-[35rem]" animated={false}>
+	<section class="call" aria-label={$i18n.t('Voice mode')}>
+		<header class="call-header">
+			<span class="timer bg-black/5 text-gray-700 dark:bg-white/5 dark:text-gray-200" role="timer">{formatTime(elapsed)} / 15:00</span>
+			<div class="profile text-gray-500 dark:text-gray-400">
+				<span class="inline-flex items-center gap-1.5">{#if customVoice}
 							<!-- People by Giovana, CC BY: https://www.svgrepo.com/svg/521200/people -->
 							<svg class="block size-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 18C3 15.3945 4.66081 13.1768 6.98156 12.348C7.61232 12.1227 8.29183 12 9 12C9.70817 12 10.3877 12.1227 11.0184 12.348C11.3611 12.4703 11.6893 12.623 12 12.8027C12.3107 12.623 12.6389 12.4703 12.9816 12.348C13.6123 12.1227 14.2918 12 15 12C15.7082 12 16.3877 12.1227 17.0184 12.348C19.3392 13.1768 21 15.3945 21 18V21H15.75V19.5H19.5V18C19.5 15.5147 17.4853 13.5 15 13.5C14.4029 13.5 13.833 13.6163 13.3116 13.8275C14.3568 14.9073 15 16.3785 15 18V21H3V18ZM9 11.25C8.31104 11.25 7.66548 11.0642 7.11068 10.74C5.9977 10.0896 5.25 8.88211 5.25 7.5C5.25 5.42893 6.92893 3.75 9 3.75C10.2267 3.75 11.3158 4.33901 12 5.24963C12.6842 4.33901 13.7733 3.75 15 3.75C17.0711 3.75 18.75 5.42893 18.75 7.5C18.75 8.88211 18.0023 10.0896 16.8893 10.74C16.3345 11.0642 15.689 11.25 15 11.25C14.311 11.25 13.6655 11.0642 13.1107 10.74C12.6776 10.4869 12.2999 10.1495 12 9.75036C11.7001 10.1496 11.3224 10.4869 10.8893 10.74C10.3345 11.0642 9.68896 11.25 9 11.25ZM13.5 18V19.5H4.5V18C4.5 15.5147 6.51472 13.5 9 13.5C11.4853 13.5 13.5 15.5147 13.5 18ZM11.25 7.5C11.25 8.74264 10.2426 9.75 9 9.75C7.75736 9.75 6.75 8.74264 6.75 7.5C6.75 6.25736 7.75736 5.25 9 5.25C10.2426 5.25 11.25 6.25736 11.25 7.5ZM15 5.25C13.7574 5.25 12.75 6.25736 12.75 7.5C12.75 8.74264 13.7574 9.75 15 9.75C16.2426 9.75 17.25 8.74264 17.25 7.5C17.25 6.25736 16.2426 5.25 15 5.25Z"/></svg>
 							{$i18n.t('voice-profile-cloned')}
@@ -525,18 +451,70 @@
 							<!-- Speaker 2, CC0: https://www.svgrepo.com/svg/506329/speaker-2 -->
 							<svg class="block size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 6C20.5 7.5 21 10 21 12C21 14 20.5 16.5 19 18M16 8.99998C16.5 9.49998 17 10.5 17 12C17 13.5 16.5 14.5 16 15M3 10.5V13.5C3 14.6046 3.5 15.5 5.5 16C7.5 16.5 9 21 12 21C14 21 14 3 12 3C9 3 7.5 7.5 5.5 8C3.5 8.5 3 9.39543 3 10.5Z"/></svg>
 							{$i18n.t('voice-profile-default')}
-						{/if}
-					</span>
-				{/if}
-					<p role="status" class="max-w-60 break-words {phase === 'active' && profileOperation !== 'POST' ? 'text-[0.9375rem]' : 'text-sm'} text-gray-600 dark:text-gray-300"
-					class:-translate-y-2={phase === 'connecting' || phase === 'ended'}>{$i18n.t(profileOperation === 'POST' ? 'Cloning voice...' : phase === 'active' && muted ? 'Muted.' : status)}</p>
+						{/if}</span>
 			</div>
-			{#if phase === 'active'}
-				<div class="col-start-3 row-start-2 justify-self-end">
-					{@render muteControl()}
+		</header>
+		<div class="orb-stage"><HaruOrb level={outputLevel} /></div>
+		<footer class="controls">
+			<div class="actions">
+				{@render endControl()}
+				<input bind:this={importInput} type="file" accept=".wav,.mp3,.flac,.ogg" hidden
+					on:change={event => { const f=event.currentTarget.files?.[0]; if (f) void changeVoice('POST', f); }} />
+				{#if phase !== 'connecting' && !profileOperation}
+					<Tooltip content={$i18n.t(customVoice ? 'Reset voice' : 'Clone voice')}>
+						<button type="button" aria-label={$i18n.t(customVoice ? 'Reset voice' : 'Clone voice')} class={roundControlClass}
+							on:click={() => customVoice ? changeVoice('DELETE') : importInput.click()}>
+							{#if customVoice}
+								<svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M9 11v5M12 9v9M15 11v5"/>
+								</svg>
+							{:else}
+								<FingerprintPattern class="size-5" aria-hidden="true" />
+							{/if}
+						</button>
+					</Tooltip>
+				{/if}
+			</div>
+			<div class="feedback" class:preparing={phase === 'connecting'}>
+				<div class="dots" class:connecting={phase === 'connecting'} aria-hidden="true">
+					{#each micLevels as level, i}<i style:--i={i} style:--mic={level}></i>{/each}
 				</div>
-			{/if}
-		</div>
-	</div>
+				<p role="status">{$i18n.t(profileOperation === 'POST' ? 'Cloning voice...' : phase === 'active' && muted ? 'Muted.' : status)}</p>
+			</div>
+			<div class="mic">{#if phase === 'connecting' || phase === 'active'}{@render muteControl()}{/if}</div>
+		</footer>
+		{#if profileNotice}<p role="alert" class="notice text-red-500">{$i18n.t(profileNotice)}</p>{/if}
+	</section>
 </Modal>
 {/if}
+
+<style>
+	.call { position:relative; height:min(30rem,calc(100dvh - 2rem)); border-radius:inherit; overflow:hidden;
+		display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+	.call-header { display:grid; justify-items:center; align-content:start; gap:.35rem; padding-top:.85rem; }
+	.timer { padding:.35rem .72rem; border-radius:99px; font-size:.875rem; font-variant-numeric:tabular-nums; }
+	.profile { position:relative; display:flex; align-items:center; height:1.5rem; font-size:.8125rem; }
+	.orb-stage { grid-row:2; min-height:0; pointer-events:none; display:flex; align-items:center; justify-content:center; }
+	.controls { --button-inset:4px; grid-row:3; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr); align-items:end;
+		padding:0 1.35rem 1.1rem; gap:.5rem; }
+	.actions,.mic { display:flex; align-items:center; gap:.45rem; position:relative; bottom:var(--button-inset); }
+	.actions { inset-inline-start:var(--button-inset); }
+	.mic { inset-inline-end:var(--button-inset); justify-content:flex-end; }
+	.call :global(.voice-button) { width:3.45rem; height:3.45rem; border:.13rem solid transparent; background-clip:padding-box; }
+	.call :global(.voice-button svg) { transform:scale(.92); }
+	.feedback { color:inherit; display:grid; align-content:end; justify-items:center; gap:.28rem; min-height:2.6rem; text-align:center; transform:translateY(-10px); }
+	.feedback p { font-size:.875rem; opacity:.75; line-height:1.3; overflow-wrap:anywhere; }
+	.dots { display:flex; height:1.3rem; align-items:center; gap:3px; }
+	.dots i { width:4px; height:calc(4px + var(--mic)*16px); background:currentColor; border-radius:2px; transition:height 65ms ease-out; }
+	.connecting i { animation:connect 1.15s ease-in-out infinite; animation-delay:calc(var(--i)*.14s); }
+	@keyframes connect { 0%,72%,100% {opacity:.22} 30% {opacity:1} }
+	.notice { position:absolute; bottom:5.5rem; inset-inline:5%; text-align:center; font-size:.8125rem; }
+	@media(max-width:540px) {
+		.controls { padding:0 .8rem 1rem; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:.25rem; }
+		.actions { gap:.25rem; } .call :global(.voice-button) { width:2.4rem;height:2.4rem; }
+		.feedback { justify-self:center; }
+		.feedback.preparing p { width:max-content; max-width:65vw; }
+	}
+	@media(prefers-reduced-motion:reduce) { .connecting i { animation:none; opacity:.6; } }
+	@media(max-width:350px) { .controls { --button-inset:2px; padding-inline:.35rem; } .actions { gap:.15rem; } }
+</style>

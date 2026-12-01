@@ -15,7 +15,7 @@ const files = [
  'src/lib/components/chat/DownloadNeveModelsModal.svelte'
 ];
 const fixture = new URL('../src/routes/__mobile_model_controls/', import.meta.url);
-const models = Array.from({length: 3}, (_, i) => ({id: `local/fixture-${i}`, filename: `Example model ${i} with a longer name.gguf`, file_size: 123456, file_size_human: '4.0 GB', is_loaded: i === 0, n_ctx: 8192, cache_type: 'q8_0', context_shift: 'off', token_prediction: 'off', speculative_decoding: 'off'}));
+const models = Array.from({length: 3}, (_, i) => ({id: `local/fixture-${i}`, filename: `Example model ${i} with a longer name.gguf`, file_size: 123456, file_size_human: '4.0 GB', is_loaded: i === 0, n_ctx: 8192, cache_type: 'q8_0', token_prediction: 'off', speculative_decoding: 'off'}));
 const catalog = [
  ['neve-echo-s', 'Neve Echo S'], ['neve-echo', 'Neve Echo'], ['neve-sense', 'Neve Sense'],
  ['neve-strata-s', 'Neve Strata S'], ['neve-strata-x', 'Neve Strata'], ['neve-muse', 'Neve Muse'], ['neve-cascade-x', 'Neve Cascade']

@@ -9,7 +9,7 @@ const dir=new URL('../src/routes/__mobile_refinements/',import.meta.url),file=ne
 const results=[];let server,browser;
 const output=process.env.REFINEMENT_DIR??'logs/mobile-20261028';
 const fixtureCount=Number(process.env.REFINEMENT_MODEL_COUNT??2);
-const models=Array.from({length:fixtureCount},(_,i)=>({id:'local/fixture-'+i,filename:'Example model '+i+'.gguf',file_size:123456,file_size_human:'4.0 GB',is_loaded:i===0,n_ctx:8192,cache_type:'q8_0',context_shift:'off',token_prediction:'off',speculative_decoding:'off'}));
+const models=Array.from({length:fixtureCount},(_,i)=>({id:'local/fixture-'+i,filename:'Example model '+i+'.gguf',file_size:123456,file_size_human:'4.0 GB',is_loaded:i===0,n_ctx:8192,cache_type:'q8_0',token_prediction:'off',speculative_decoding:'off'}));
 const wave=Buffer.alloc(44+16000);wave.write('RIFF');wave.writeUInt32LE(wave.length-8,4);wave.write('WAVEfmt ',8);wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write('data',36);wave.writeUInt32LE(16000,40);
 await fs.mkdir(output,{recursive:true});await fs.mkdir(dir,{recursive:true});await fs.copyFile(new URL('./fixtures/mobile-refinements.svelte',import.meta.url),file,constants.COPYFILE_EXCL);
 try{

@@ -9,7 +9,6 @@
 	import Restore from '$lib/components/icons/Restore.svelte';
 	import Bolt from '$lib/components/icons/SpeedBolt.svelte';
 	import {
-		getLocalModelLoadPreferences,
 		isSpeculativeSpeedEnabled,
 		initializeSpeculativePreferences,
 		setSpeculativeSpeedEnabled,
@@ -29,11 +28,8 @@
 	$: levelLabel = level === 0 ? firstLevelLabel : `${$i18n.t('Raciocínio')} ${$i18n.t(REASONING_LEVELS[level])}`;
 	let accelerationMode: 'normal' | 'speculative' = 'normal';
 	$: accelerationLabel = $i18n.t(accelerationMode === 'normal' ? 'Normal' : 'Speculative');
-	let predictionLocked = false;
 	function syncPrediction() {
-		const preferences = getLocalModelLoadPreferences();
 		accelerationMode = isSpeculativeSpeedEnabled() ? 'speculative' : 'normal';
-		predictionLocked = preferences.contextShift === 'on';
 	}
 	onMount(() => {
 		initializeSpeculativePreferences();
@@ -49,7 +45,7 @@
 		onLevelChange(value as ReasoningLevel);
 	}
 	function resetDefinitions() {
-		setSpeculativeSpeedEnabled(false, { reset: true });
+		setSpeculativeSpeedEnabled(false);
 		chooseLevel(0);
 	}
 </script>
@@ -82,7 +78,7 @@
 			show = !show;
 		}}
 	>
-		{#if accelerationMode !== 'normal' && !predictionLocked}
+		{#if accelerationMode !== 'normal'}
 			<span class="flex shrink-0" data-acceleration-icon aria-hidden="true"><Bolt className="size-3.5" filled={true} /></span>
 		{/if}
 		<span class="text-gray-700 dark:text-gray-200">
@@ -132,7 +128,6 @@
 						type="button"
 						class="reasoning-tool reasoning-speed-tool"
 						class:accelerated={accelerationMode !== 'normal'}
-						disabled={predictionLocked}
 						aria-label={`${$i18n.t('Velocidade')}: ${accelerationLabel}`}
 						aria-pressed={accelerationMode !== 'normal'}
 						data-mode={accelerationMode}
@@ -157,7 +152,7 @@
 					{/if}
 				</div>
 				<SteppedSlider {level} max={3} label={$i18n.t('Raciocínio')} valueText={levelLabel}
-					animated={accelerationMode === 'speculative' && !predictionLocked} choose={chooseLevel} />
+					animated={accelerationMode === 'speculative'} choose={chooseLevel} />
 			</div>
 		</div>
 	{/if}

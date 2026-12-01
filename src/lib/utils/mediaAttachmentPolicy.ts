@@ -1,3 +1,5 @@
+import { model3dSides } from './model3dViews';
+
 export type MediaAttachmentPolicy = {
 	kind: 'image' | 'music';
 	maxCount: number;
@@ -14,7 +16,7 @@ export const getMediaAttachmentPolicy = (
 	imageMode = 'normal',
 	model3dEnabled = false
 ): MediaAttachmentPolicy | null => {
-	if (model3dEnabled) return { kind: 'image', maxCount: 1, accept: 'image/*' };
+	if (model3dEnabled) return { kind: 'image', maxCount: model3dSides.length, accept: 'image/*' };
 	if (videoEnabled) return { kind: 'image', maxCount: 2, accept: 'image/*' };
 	if (imageEnabled) {
 		const maxCount = imageQuality === 'qwen_image_2s' && ['restore', 'inpaint', 'outpaint'].includes(imageMode) ? 1 :

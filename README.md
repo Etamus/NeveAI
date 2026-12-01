@@ -6,11 +6,11 @@
 
 ---
 
-<img width="1911" height="1002" alt="{EDCD70FE-72AB-41CE-B5DB-7055EC07B751}" src="https://github.com/user-attachments/assets/bcba34fd-4966-4274-ad83-137e9fb6e68c" />
+<img width="1916" height="1007" alt="{B0AFC781-1648-4864-8EB7-65C86BC1B067}" src="https://github.com/user-attachments/assets/1ccb35cd-d0e1-4cb0-8e1d-30b7e7f6a42d" />
 
 ---
 
-<img width="1639" height="533" alt="{41FF4EB0-A18D-441F-B35C-887D69396E7D}" src="https://github.com/user-attachments/assets/c66b5397-2750-4342-aadb-e1fd6856bfaf" />
+<img width="1636" height="541" alt="{1083FDA6-8B81-403B-AA36-B0FE5477BA76}" src="https://github.com/user-attachments/assets/0c51ef6d-e9d8-4a6a-8a10-fd2d0ca9d058" />
 
 ---
 
@@ -23,7 +23,7 @@
 | Banco de dados | SQLite via SQLAlchemy + Alembic |
 | Inferência local | llama.cpp (binários baixados pelo instalador) |
 | Porta padrão | 8080 |
-| OS | Windows (principal); Linux/macOS somente com adaptações |
+| OS | Windows (principal); macOS |
 
 ---
 
@@ -55,14 +55,11 @@ O instalador realiza automaticamente as seguintes ações:
 6. **Cria as pastas necessárias** (`models/`, `mmproj/`, `backend/data/`, `logs/`)
 7. **Cria o arquivo `.env`** com configurações padrão (se ainda não existir)
 
-O Modo de voz inclui o perfil padrão em `backend/neveai/voice_assets/neve.voice.gguf`.
-O instalador valida que o perfil está no pacote. O NeveDuplex e seu runtime são baixados no primeiro uso do modo de voz; não é necessário distribuir nem importar o WAV de referência.
-
 ---
 
 ## Atualizando a NeveAI
 
-Abra **Configurações > Atualizações** e selecione NeveAI, llama.cpp ou ambos.
+Abra **Configurações > Atualizações**:
 
 1. **Atualizar agora** baixa e verifica os pacotes oficiais, mostrando o progresso sem fechar a interface.
 2. Ao terminar o download, o card oferece **Reiniciar**. Nenhum arquivo da instalação é trocado antes desse clique.
@@ -141,7 +138,7 @@ NeveAI/
 │       └── components/
 │           ├── chat/         # Interface de chat, modelos, mensagens
 │           ├── layout/       # Sidebar, navbar, modais globais
-│           ├── workspace/    # Editor de modelos, prompts, knowledge
+│           ├── workspace/    # Editor de modelos
 │           ├── admin/        # Painel administrativo
 │           └── common/       # Componentes reutilizáveis
 │
@@ -159,7 +156,7 @@ NeveAI/
 │       └── data/             # uploads/, vector_db/, cache/, neve.db [runtime]
 │
 ├── build/                    # Saída do npm run build [gerado, não commitado]
-├── models/                   # Arquivos .gguf (usuário baixa os seus)
+├── models/                   # Arquivos .gguf
 ├── mmproj/                   # Projeções multimodais .gguf
 ├── llamacpp-server/
 │   └── bin/                  # Binários llama.cpp [baixados pelo instalar]
@@ -172,10 +169,10 @@ NeveAI/
 
 ### Chat & Modelos
 - Streaming de respostas em tempo real via WebSocket
-- **Modo Rápido / Raciocínio** — alternável com descrição no dropdown
-- **Contador de tokens** com alerta visual por faixa de uso
-- Auto-carga de modelo ao enviar mensagem (modal de seleção de contexto)
-- Auto-detecção de mmproj compatível (sem configuração manual)
+- **Modo Instantâneo / Raciocínio** — alternável com indicativo no dropdown
+- **Indicador de tokens** com alerta visual por faixa de uso
+- Auto-carga de modelo ao enviar mensagem
+- Auto-detecção de mmproj compatível
 - Histórico de conversas com pastas e arquivamento
 - Edição e regeneração de mensagens individuais
 
@@ -187,15 +184,7 @@ NeveAI/
 
 ### Entrada
 - Upload de arquivos: PDF, DOCX, PPTX, imagens, áudios, vídeos, códigos, planilhas
-- Modo de voz local com NeveDuplex: o botão de voz aparece quando a barra está vazia.
-  O NeveDuplex inicia a conversa com uma abertura espontânea.
-
-Importar ou remover uma voz no modal reinicia a conversa em andamento com o
-perfil selecionado. O upload é convertido em um perfil local privado; o áudio
-enviado não é mantido. Remover o perfil importado volta à voz padrão.
-
-A voz padrão vem de `backend/neveai/voice_assets/neve.voice.gguf`, distribuído
-com o projeto.
+- Modo de voz local com NeveDuplex
 
 ### RAG (Retrieval-Augmented Generation)
 - Base de conhecimento vetorial com ChromaDB
@@ -207,10 +196,11 @@ com o projeto.
 - **Busca na web** via SearXNG (sem chave de API)
 - **Execução de código Python** via Pyodide (WebAssembly, no browser)
 - **Geração e edição de imagens local** com Neve Image 2 (ComfyUI isolado em 8 passos) e Neve Image 2.6 (maior qualidade de edição)
-- **Criar modelo** com Neve3D, gerando um modelo pronto para uso em impressoras 3D e com visualização e ajustes direto da interface
+- **Criar modelo** com Neve3D, gerando um modelo pronto para uso em impressoras 3D, com visualização e ajustes direto da interface
+  Para usar várias vistas, comece pela **Frente**. **Direita** e **Esquerda** indicam para onde você move a câmera a partir da frente, não os lados anatômicos do objeto. Fotografe a cerca de 90° de cada lado e a 180° para **Trás**, mantendo altura, distância e enquadramento.
 - **Geração de músicas local** via Neve-Step 1.5 Turbo local, com orientação de estilo, letras em português e player integrado
-- **Geração de vídeos local** com Neve Video 1.5 (texto ou imagem de referência) e Neve Studio (editor de vídeo).
-- **Aprender:** Um tutor local para conversar, direcionado a ensinar sobre temas diversos.
+- **Geração de vídeos local** com Neve Video 1.5 (texto ou imagem de referência) e Neve Studio (editor de vídeo)
+- **Aprender:** Um tutor local para conversar, direcionado a ensinar sobre temas diversos
 - **Ferramentas para documentos** com geração assistida pela LLM e OfficeCLI para saídas DOCX, XLSX e PPTX, mantendo o pipeline interno como fallback
 - **MCP (Model Context Protocol)** v1.26 para ferramentas externas
 

@@ -124,7 +124,7 @@
 		aria-label={$i18n.t('Updates')}
 	>
 		<header
-			class="flex min-h-[40px] items-center justify-between gap-3 px-4 py-3"
+			class="flex items-center justify-between gap-3 px-4 {progressing ? 'pt-3 pb-1' : 'min-h-[40px] py-3'}"
 		>
 			<div class="min-w-0">
 			<h3 class="relative min-w-0 text-sm font-medium leading-5">

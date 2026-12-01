@@ -167,7 +167,6 @@ def test_stop_3d_then_submit_same_text_profile(manager, monkeypatch, tmp_path, p
     monkeypatch.setattr(mesh, "mesh_runtime", runtime)
     monkeypatch.setattr(mesh, "ROOT", tmp_path)
     monkeypatch.setattr(mesh, "prepare_image", Mock(return_value=True))
-    monkeypatch.setattr(middleware, "_collect_stable_diffusion_image_references", lambda *a, **kw: ["fixture"])
     monkeypatch.setattr(middleware, "_acquire_media_generation_slot", AsyncMock())
     unlock = Mock()
     monkeypatch.setattr(middleware, "_release_media_generation_slot", unlock)
@@ -181,7 +180,8 @@ def test_stop_3d_then_submit_same_text_profile(manager, monkeypatch, tmp_path, p
         getattr(runtime, phase).side_effect = wait
         config = SimpleNamespace(ENABLE_STABLE_DIFFUSION=True)
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config)))
-        task = asyncio.create_task(middleware.chat_model3d_handler(request, {"messages": []},
+        turn = {"role": "user", "files": [{"type": "image", "id": "fixture"}]}
+        task = asyncio.create_task(middleware.chat_model3d_handler(request, {"messages": [turn]},
             {"__metadata__": {}, "__event_emitter__": AsyncMock()}, SimpleNamespace(id="user", role="admin")))
         await reached.wait()
         task.cancel()

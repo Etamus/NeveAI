@@ -1,3 +1,8 @@
+export const isWaitingForHardware = (message: any): boolean => {
+	const status = message?.statusHistory?.at(-1);
+	return !message?.done && !message?.error && status?.action === 'hardware_wait' && status.done === false;
+};
+
 const isVisualMediaResponse = (message: any, history: any): boolean => {
 	if (message?.token_usage_eligible === false) return true;
 	if (message?.video_generation_features?.video_generation === true) return true;

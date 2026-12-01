@@ -89,7 +89,7 @@ try {
 			replyFrames++;
 		}
 	});
-	await page.getByText(/^(Pode falar|Go ahead)\.\.\.$/).waitFor({ timeout: 35000 });
+	await page.getByText(/^(Pode falar|Go ahead)$/).waitFor({ timeout: 35000 });
 	const playback = page.locator('[data-haru-waveform] svg.speaking');
 	const spokenInput = page.evaluate(() => window.speakFixture());
 	await playback.waitFor({timeout: Math.ceil(lead * 1000) - 200});
@@ -102,7 +102,7 @@ try {
 	assert(openingFrames >= 5, 'Expected sustained audio in the opening');
 	const playbackTiming = await page.evaluate(() => window.haruPlaybackTiming);
 	assert(playbackTiming.length >= 5, 'Expected audible buffers scheduled on the output graph');
-	assert(await page.getByText(/^(Pode falar|Go ahead)\.\.\.$/).isVisible());
+	assert(await page.getByText(/^(Pode falar|Go ahead)$/).isVisible());
 	await page.getByRole('button', { name: /^(End voice mode|Encerrar)$/i }).click();
 	console.log(`PASS (${native ? 'WebView2 Fixed' : 'browser'}): ${openingFrames} audible packets before speech, ${replyFrames} after speech, and playback analyser detected output`);
 	console.log(JSON.stringify({

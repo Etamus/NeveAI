@@ -19,15 +19,14 @@ it('counts only the latest reading per active reply of the same local model', ()
 	capture('api','a','remote/m',900);
 	vi.advanceTimersByTime(500);
 	const summary = () => sharedTokenUsage(get(store),'local/m','one','a');
-	expect(summary()).toEqual({own:200,others:600,capacity:8192,lastShared:600});
+	expect(summary()).toEqual({own:200,others:600,capacity:8192});
 	store.capture({chat_id:'two',message_id:'b',data:{type:'chat:tasks:cancel'}});
 	expect(summary()?.others).toBe(500);
-	expect(summary()?.lastShared).toBe(600);
 	store.capture({chat_id:'two',message_id:'a',data:{type:'chat:completion',data:{done:true,model:'local/m',usage:{total_tokens:800,context_window:8192}}}});
-	expect(summary()).toMatchObject({others:0,lastShared:900});
+	expect(summary()).toBeNull();
 	capture('one','a','local/m',300);
 	vi.advanceTimersByTime(500);
-	expect(summary()?.lastShared).toBe(900);
+	expect(summary()).toBeNull();
 	expect(sharedTokenUsage(get(store),'local/m','one','new-reply')).toBeNull();
 	store.capture({chat_id:'one',message_id:'a',data:{type:'chat:completion',data:{done:true}}});
 	capture('one','new-reply','local/m',10);

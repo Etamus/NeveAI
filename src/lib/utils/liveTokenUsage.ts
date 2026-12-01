@@ -1,26 +1,17 @@
 import { writable } from 'svelte/store';
 import { getUsageContextWindow, getUsageTotalTokens } from './chatUsage';
 
-type Reading = { chat: string; message: string; model: string; tokens: number; capacity: number; lastShared: number };
-type Stream = { reading: Reading; peers: Map<string, number>; observed: number };
-
-function observe(stream: Stream, peerKey: string, tokens: number) {
-	const previous = stream.peers.get(peerKey) ?? 0;
-	if (tokens <= previous) return;
-	stream.peers.set(peerKey, tokens);
-	stream.observed += tokens - previous;
-	if (stream.observed > stream.reading.lastShared) stream.reading = {...stream.reading, lastShared: stream.observed};
-}
+type Reading = { chat: string; message: string; model: string; tokens: number; capacity: number };
 
 // Keep only numeric readings, not messages. Coalesce all concurrent streams into one UI update.
 export function createLiveTokenUsage() {
-	const replies = new Map<string, Stream>();
+	const replies = new Map<string, Reading>();
 	const store = writable<Reading[]>([]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	function publish() {
 		clearTimeout(timer);
 		timer = undefined;
-		store.set(Array.from(replies.values(), stream => stream.reading));
+		store.set(Array.from(replies.values()));
 	}
 	function capture(event: any, allowReading = true) {
 		const {type, data} = event?.data ?? {};
@@ -31,32 +22,15 @@ export function createLiveTokenUsage() {
 		if (!event.chat_id || !event.message_id) return;
 		const key = JSON.stringify([event.chat_id,event.message_id]);
 		if (end) {
-			const peer = replies.get(key);
-			if (peer) {
-				replies.delete(key);
-				const count = Math.max(getUsageTotalTokens(data?.usage), peer.reading.tokens);
-				for (const reply of replies.values()) {
-					if (reply.reading.model === peer.reading.model && reply.reading.chat !== peer.reading.chat) observe(reply, key, count);
-				}
-				publish();
-			}
+			if (replies.delete(key)) publish();
 			return;
 		}
 		const tokens = getUsageTotalTokens(data.usage);
 		const capacity = getUsageContextWindow(data.usage);
-		if (!capacity || !tokens) return;
+		if (!capacity || !tokens || tokens > capacity) return;
 		const previous = replies.get(key);
-		const isNew = !previous || previous.reading.model !== data.model;
-		const lastShared = Math.max(Number(data.usage.last_shared_tokens) || 0, isNew ? 0 : previous.reading.lastShared);
-		const reading = {chat:event.chat_id,message:event.message_id,model:data.model,tokens,capacity,lastShared};
-		const stream = isNew ? {reading, peers:new Map<string, number>(), observed:0} : previous;
-		stream.reading = reading;
-		replies.set(key, stream);
-		for (const [peerKey, peer] of replies) {
-			if (peer.reading.model !== reading.model || peer.reading.chat === reading.chat) continue;
-			observe(stream, peerKey, peer.reading.tokens);
-			observe(peer, key, reading.tokens);
-		}
+		const isNew = !previous || previous.model !== data.model || previous.capacity !== capacity;
+		replies.set(key, {chat:event.chat_id,message:event.message_id,model:data.model,tokens,capacity});
 		if (isNew) publish();
 		else timer ??= setTimeout(publish, 500);
 	}
@@ -65,16 +39,16 @@ export function createLiveTokenUsage() {
 
 export const liveTokenUsage = createLiveTokenUsage();
 
-export function sharedTokenUsage(readings: Reading[], model: string, chat: string, message: string) {
-	let own = 0, others = 0, capacity = 0, lastShared = 0;
+export function sharedTokenUsage(readings: Reading[], model: string, chat: string, message: string, window?: number | null) {
+	let own = 0, others = 0;
+	const capacity = window || readings.find(r => r.model === model && r.chat === chat && r.message === message)?.capacity
+		|| readings.find(r => r.model === model)?.capacity;
 	for (const reading of readings) {
-		if (reading.model !== model) continue;
-		capacity = reading.capacity;
+		if (reading.model !== model || reading.capacity !== capacity) continue;
 		if (reading.chat !== chat) others += reading.tokens;
 		else if (reading.message === message) {
 			own = reading.tokens;
-			lastShared = reading.lastShared;
 		}
 	}
-	return others || lastShared ? {own, others, capacity, lastShared} : null;
+	return others ? {own, others, capacity} : null;
 }

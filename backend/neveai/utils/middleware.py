@@ -3110,11 +3110,50 @@ async def chat_music_generation_handler(
     return form_data
 
 
+def _model3d_references(messages, parent, view_order):
+    current = messages[-1] if messages and messages[-1].get("role") == "user" else {}
+    parent = parent if isinstance(parent, dict) else {}
+    if current.get("id") and parent.get("id") and current["id"] != parent["id"]:
+        current = {}
+    files = parent.get("files") or current.get("files") or []
+    cameras = view_order
+    if files:
+        if any(not _is_chat_image_file(item) for item in files):
+            raise ValueError("Criar 3D aceita apenas imagens anexadas.")
+        refs = [item.get("url") or item.get("id") for item in files]
+        slots = files
+    else:
+        slots = []
+        for turn in (parent, current):
+            content = turn.get("content")
+            if isinstance(content, list):
+                slots = [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
+                if slots:
+                    break
+        refs = []
+        for part in slots:
+            image_url = part.get("image_url")
+            refs.append(image_url.get("url") if isinstance(image_url, dict) else None)
+    if not 1 <= len(refs) <= len(view_order):
+        raise ValueError(f"Anexe de uma a {len(view_order)} imagens para criar o modelo 3D.")
+    if not all(isinstance(ref, str) and ref.strip() for ref in refs):
+        raise ValueError("Uma das imagens anexadas nao tem referencia.")
+    if any("model3d_view" in item for item in slots):
+        cameras = [item.get("model3d_view") for item in slots]
+        if any(camera not in view_order for camera in cameras) or len(set(cameras)) != len(cameras):
+            raise ValueError("Identifique cada vista uma unica vez: front, back, right, left.")
+    from neveai.routers.stable_diffusion import _file_id_from_image_reference
+    identities = [_file_id_from_image_reference(ref) or ref for ref in refs]
+    if len(set(identities)) != len(refs):
+        raise ValueError("Anexe imagens distintas para cada vista.")
+    return list(zip(cameras, refs))
+
+
 async def chat_model3d_handler(request, form_data, extra_params, user):
     import secrets
     import tempfile
     from neveai.routers.llamacpp import model_manager
-    from neveai.routers.model3d_generation import ROOT, mesh_runtime, prepare_image
+    from neveai.routers.model3d_generation import ROOT, VIEW_ORDER, mesh_runtime, prepare_image
     from neveai.utils.image_memory import is_image_memory_error, monotonic_progress
 
     metadata = extra_params["__metadata__"]
@@ -3140,32 +3179,35 @@ async def chat_model3d_handler(request, form_data, extra_params, user):
         if user.role != "admin" or not request.app.state.config.ENABLE_STABLE_DIFFUSION:
             raise ValueError("Criar 3D nao esta disponivel para esta conta.")
         messages, parent = form_data.get("messages", []), metadata.get("parent_message")
-        references = _collect_stable_diffusion_image_references(messages, parent, limit=2)
-        _validate_media_attachments(messages, parent, "image", max_images=1, references=references)
-        if len(references) != 1:
-            raise ValueError("Anexe uma imagem para criar o modelo 3D.")
+        references = _model3d_references(messages, parent, VIEW_ORDER)
         await progress(0)
         await _acquire_media_generation_slot()
         acquired = True
-        await mesh_runtime.prepare(progress)
+        ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="job-", dir=ROOT) as directory:
             job = Path(directory)
-            alpha = await asyncio.to_thread(prepare_image, references[0], user.id, job / "reference.png")
+            views = []
+            for i, (camera, ref) in enumerate(references):
+                name = f"reference-{camera}.png" if i else "reference.png"
+                views.append((camera, name, await asyncio.to_thread(prepare_image, ref, user.id, job / name)))
+            await mesh_runtime.prepare(progress, multiview=len(views) > 1)
             async with media_model_standby(model_manager, mesh_runtime._stop):
                 seed = secrets.randbits(63) if quality == "high" else None
+                options = dict(quality=quality, seed=seed, first_camera=views[0][0], additional_views=views[1:])
                 try:
-                    output = await mesh_runtime.generate(job, alpha, progress, quality=quality, seed=seed)
+                    output = await mesh_runtime.generate(job, views[0][2], progress, **options)
                 except RuntimeError as exc:
                     if not is_image_memory_error(exc):
                         raise
                     compact = True
-                    output = await mesh_runtime.generate(job, alpha, progress, compact=True, quality=quality, seed=seed)
+                    output = await mesh_runtime.generate(job, views[0][2], progress, compact=True, **options)
             filename = f"modelo-neve-{uuid4().hex[:8]}.glb"
             def persist():
                 with output.open("rb") as content:
                     return upload_file_handler(
                         request, file=UploadFile(content, filename=filename, headers={"content-type": "model/gltf-binary"}),
-                        metadata={"source": "neve-model3d", "generated": True, "quality": quality, "compact": compact},
+                        metadata={"source": "neve-model3d", "generated": True, "quality": quality, "compact": compact,
+                                  **({"model3d_views": [v[0] for v in views]} if len(views) > 1 else {})},
                         process=False, user=user)
             file_item = await asyncio.to_thread(persist)
         url = str(request.app.url_path_for("get_file_content_by_id", id=file_item.id))
@@ -7922,6 +7964,15 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # -> Chat Code Interpreter (Form Data Update) -> (Default) Chat Tools Function Calling
     # -> Chat Files
 
+    # Mesh inputs are ordered, user-owned camera views. Dispatch before history
+    # reconstruction and URL-to-base64 conversion for vision-language models.
+    if (metadata.get("standalone_media") == "model3d_generation"
+            or (metadata.get("features") or {}).get("model3d_generation") is True):
+        metadata["skip_llm"] = True
+        extra = {"__metadata__": metadata, "__event_emitter__": get_event_emitter(metadata),
+                 "__features__": form_data.pop("features", {})}
+        return await chat_model3d_handler(request, form_data, extra, user), metadata, []
+
     form_data = apply_params_to_form_data(form_data, model)
     metadata["reasoning_mode"] = form_data.get("reasoning_mode")
     metadata["reasoning_extended"] = form_data.get("reasoning_extended", False)
@@ -8041,8 +8092,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     }
     # Initialize events to store additional event to be sent to the client
     if integration := metadata.get("standalone_media"):
-        handler = {"stable_diffusion": chat_stable_diffusion_handler, "video_generation": chat_video_generation_handler,
-                   "model3d_generation": chat_model3d_handler}[integration]
+        handler = {"stable_diffusion": chat_stable_diffusion_handler, "video_generation": chat_video_generation_handler}[integration]
         extra_params["__features__"] = form_data.pop("features", {})
         metadata["skip_llm"] = True
         return await handler(request, form_data, extra_params, user), metadata, []
@@ -8062,11 +8112,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     events = []
     sources = []
-    if (metadata.get("features") or {}).get("model3d_generation") is True:
-        form_data.pop("features", None)
-        form_data = await chat_model3d_handler(request, form_data, extra_params, user)
-        return form_data, metadata, events
-
     # Folder "Project" handling
     # Check if the request has chat_id and is inside of a folder
     # Uses lightweight column query â€” only fetches folder_id, not the full chat JSON blob
@@ -10282,8 +10327,8 @@ async def streaming_chat_response_handler(response, ctx):
                                             await flush_pending_delta_data()
                                             usage = normalize_usage(raw_usage)
                                             shared_reading.update(user.id, metadata.get("chat_id"), data.get("model"), usage)
-                                            if shared_reading.last_shared:
-                                                usage["last_shared_tokens"] = shared_reading.last_shared
+                                            if shared_reading.peak:
+                                                usage["peak_context_tokens"] = shared_reading.peak
                                             # The later text flush must not replace normalized metrics with raw timings.
                                             data["usage"] = usage
                                             await event_emitter(
@@ -10749,8 +10794,8 @@ async def streaming_chat_response_handler(response, ctx):
                                     continue
                     finally:
                         shared_reading.close()
-                        if shared_reading.last_shared and usage:
-                            usage = {**usage, "last_shared_tokens": shared_reading.last_shared}
+                        if shared_reading.peak and usage:
+                            usage = {**usage, "peak_context_tokens": shared_reading.peak}
                         await stream.aclose()
                     await flush_pending_delta_data()
 
@@ -11364,7 +11409,7 @@ async def streaming_chat_response_handler(response, ctx):
                     "content": serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata)),
                     "output": output,
                     "title": title,
-                    **({"usage": usage} if usage and usage.get("last_shared_tokens") else {}),
+                    **({"usage": usage} if usage and usage.get("peak_context_tokens") else {}),
                     **({"finish_reason": finish_reason} if finish_reason is not None else {}),
                 }
 

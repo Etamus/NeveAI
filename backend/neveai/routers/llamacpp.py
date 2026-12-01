@@ -397,7 +397,6 @@ class _LoadedModelInfo:
         "speculative_decoding",
         "token_prediction",
         "speculative_method",
-        "context_shift",
         "reasoning_control",
         "unload_requested",
         "prioritize_gpu",
@@ -405,7 +404,7 @@ class _LoadedModelInfo:
         "chat_slots",
     )
 
-    def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off", context_shift: str = "off", prioritize_gpu: bool = False):
+    def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off", prioritize_gpu: bool = False):
         self.model_id = model_id
         self.filename = filename
         self.loaded_at = int(time.time())
@@ -416,17 +415,14 @@ class _LoadedModelInfo:
         self.file_size = file_size
         self.mmproj_filename = mmproj_filename
         self.cache_type = cache_type
-        self.context_shift = _normalize_context_shift(context_shift)
         self.reasoning_control = None
         self.chat_profile = None
         self.chat_slots = 1
         self.unload_requested = False
         self.prioritize_gpu = prioritize_gpu
         self.token_prediction = _normalize_token_prediction(token_prediction)
-        if self.context_shift != "off" or self.token_prediction != "off":
-            token_prediction = "off" if self.context_shift != "off" else token_prediction
+        if self.token_prediction != "off":
             speculative_decoding = "off"
-        self.token_prediction = _normalize_token_prediction(token_prediction)
         self.speculative_decoding = _normalize_speculative_decoding(speculative_decoding)
         self.speculative_method = "mtp" if self.token_prediction == "on" else "ngram" if self.speculative_decoding == "high" else "off"
 
@@ -443,7 +439,6 @@ class _LoadedModelInfo:
             "speculative_decoding": self.speculative_decoding,
             "token_prediction": self.token_prediction,
             "speculative_method": self.speculative_method,
-            "context_shift": self.context_shift,
             "prioritize_gpu": self.prioritize_gpu,
         }
 
@@ -478,11 +473,6 @@ def _normalize_token_prediction(value: Optional[str]) -> str:
     if value in {"on", "stable", "aggressive"}:
         return "on"
     return "off"
-
-
-def _normalize_context_shift(value: Optional[str]) -> str:
-    value = str(value or "off").strip().lower()
-    return "on" if value == "on" else "off"
 
 
 def _token_prediction_args(mode: str) -> list[str]:
@@ -605,7 +595,6 @@ class LocalModelManager:
                     "speculative_decoding": info.speculative_decoding if is_loaded else None,
                     "token_prediction": info.token_prediction if is_loaded else None,
                     "speculative_method": info.speculative_method if is_loaded else None,
-                    "context_shift": info.context_shift if is_loaded else None,
                     "prioritize_gpu": info.prioritize_gpu if is_loaded else False,
                     "process_rss_bytes": self._get_process_rss(model_id) if is_loaded else None,
                 })
@@ -745,7 +734,6 @@ class LocalModelManager:
         cache_type: str = "f16",
         speculative_decoding: str = "default",
         token_prediction: str = "off",
-        context_shift: str = "off",
         prioritize_gpu: bool = False,
         on_load_start=None,
         *,
@@ -781,13 +769,9 @@ class LocalModelManager:
             await asyncio.to_thread(require_gpu_device, LLAMACPP_SERVER_DIR)
             n_gpu_layers = -1
         requested_gpu_layers = n_gpu_layers
-        context_shift = _normalize_context_shift(context_shift)
         token_prediction = _normalize_token_prediction(token_prediction)
         speculative_decoding = _normalize_speculative_decoding(speculative_decoding)
-        if context_shift != "off":
-            token_prediction = "off"
-            speculative_decoding = "off"
-        elif token_prediction != "off":
+        if token_prediction != "off":
             speculative_decoding = "off"
 
         effective_prediction, effective_speculative = token_prediction, speculative_decoding
@@ -811,7 +795,6 @@ class LocalModelManager:
                 and existing.cache_type == cache_type
                 and existing.speculative_decoding == speculative_decoding
                 and existing.token_prediction == token_prediction
-                and existing.context_shift == context_shift
                 and existing.prioritize_gpu == prioritize_gpu
             ):
                 return existing.load_result()
@@ -847,7 +830,7 @@ class LocalModelManager:
             # Retry smaller contexts only for automatic memory-allocation failures.
             for attempt in range(6):
                 try:
-                    await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, context_shift, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu)
+                    await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu)
                     if auto_context:
                         try:
                             props_response = await _get_http_client(port).get("/props")
@@ -899,13 +882,12 @@ class LocalModelManager:
                 cache_type,
                 speculative_decoding,
                 token_prediction,
-                context_shift,
                 prioritize_gpu,
             )
             self._loaded[model_id].context_auto = auto_context or restore_auto_context
             self._loaded[model_id].requested_gpu_layers = requested_gpu_layers
             self._loaded[model_id].speculative_method = (
-                "off" if mmproj_path or context_shift != "off" else
+                "off" if mmproj_path else
                 "mtp" if effective_prediction == "on" else
                 "ngram" if effective_speculative == "high" else "off"
             )
@@ -979,7 +961,6 @@ class LocalModelManager:
                 "cache_type": info.cache_type,
                 "speculative_decoding": info.speculative_decoding,
                 "token_prediction": info.token_prediction,
-                "context_shift": info.context_shift,
                 "prioritize_gpu": info.prioritize_gpu,
             })
 
@@ -1007,7 +988,6 @@ class LocalModelManager:
                 cache_type=m.get("cache_type", "f16"),
                 speculative_decoding=m.get("speculative_decoding", "off"),
                 token_prediction=m.get("token_prediction", "off"),
-                context_shift=m.get("context_shift", "off"),
                 prioritize_gpu=m.get("prioritize_gpu", False),
             )
             resident = self._loaded[result["id"]]
@@ -1017,7 +997,7 @@ class LocalModelManager:
 
     # -- subprocess management ------------------------------------------
 
-    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", context_shift: str = "off", auto_context: bool = False, prioritize_gpu: bool = False):
+    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, prioritize_gpu: bool = False):
         """Start llama-server.exe with the given model on the given port."""
         if not LLAMACPP_SERVER_BIN.exists():
             raise FileNotFoundError(
@@ -1048,13 +1028,9 @@ class LocalModelManager:
             if vulkan_device:
                 cmd += ["--device", vulkan_device]
 
-        context_shift = _normalize_context_shift(context_shift)
-        if context_shift != "off":
-            cmd += ["--context-shift"]
-
         # Speculative decoding modes are disabled for vision models because
         # multimodal prefill can make speculative paths unreliable.
-        if mmproj_path is None and context_shift == "off":
+        if mmproj_path is None:
             token_prediction = _normalize_token_prediction(token_prediction)
             if token_prediction != "off":
                 cmd += _token_prediction_args(token_prediction)
@@ -1516,7 +1492,6 @@ class LoadModelRequest(BaseModel):
     cache_type: str = "f16"  # f16 | q8_0 | q4_0
     speculative_decoding: str = "default"  # default/off | high (legacy low maps to high)
     token_prediction: str = "off"  # on | off | auto (embedded MTP, otherwise Ngram)
-    context_shift: str = "off"  # on | off
     prioritize_gpu: bool = False
 
 class UnloadModelRequest(BaseModel):
@@ -2096,7 +2071,6 @@ async def generate_chat_completion(
                         cache_type=loaded_info.cache_type,
                         speculative_decoding=loaded_info.speculative_decoding,
                         token_prediction=loaded_info.token_prediction,
-                        context_shift=loaded_info.context_shift,
                         prioritize_gpu=loaded_info.prioritize_gpu,
                     )
                 except Exception as e:

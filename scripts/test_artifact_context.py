@@ -22,7 +22,7 @@ def main():
     with httpx.Client(base_url="http://127.0.0.1:8080", timeout=300) as client:
         loaded = client.get("/llamacpp/models/loaded").raise_for_status().json()["models"]
         model = next(item for item in loaded if item["id"] == "local/Qwen3.5-9B-UD-Q4_K_XL")
-        keys = ["filename", "n_gpu_layers", "mmproj_filename", "cache_type", "speculative_decoding", "token_prediction", "context_shift", "prioritize_gpu"]
+        keys = ["filename", "n_gpu_layers", "mmproj_filename", "cache_type", "speculative_decoding", "token_prediction", "prioritize_gpu"]
         request = {key: model[key] for key in keys}
         request["n_ctx"] = 16384
         result = client.post("/llamacpp/models/load", json=request).raise_for_status().json()

@@ -128,7 +128,7 @@
 
 	const getSpeculativeDecodingForLoad = () => {
 		const { speculative } = getLocalModelLoadPreferences();
-		return getContextShiftForLoad() === 'on' || getTokenPredictionForLoad() === 'on'
+		return getTokenPredictionForLoad() === 'on'
 			? 'off'
 			: speculative === 'default'
 				? 'off'
@@ -138,11 +138,6 @@
 	const getTokenPredictionForLoad = () => {
 		const { tokenPrediction } = getLocalModelLoadPreferences();
 		return tokenPrediction;
-	};
-
-	const getContextShiftForLoad = () => {
-		const { contextShift } = getLocalModelLoadPreferences();
-		return contextShift;
 	};
 
 	const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
@@ -704,7 +699,6 @@
 	};
 	const isTokenPredictionActive = (tokenPrediction?: string | null) =>
 		tokenPrediction === 'on' || tokenPrediction === 'stable' || tokenPrediction === 'aggressive';
-	const isContextShiftActive = (contextShift?: string | null) => contextShift === 'on';
 	const isSpeculativeDecodingActive = (speculativeDecoding?: string | null) =>
 		speculativeDecoding === 'low' || speculativeDecoding === 'high';
 	const getModelImageVersion = (model: any) =>
@@ -950,7 +944,6 @@
 						speculative_decoding:
 							result?.speculative_decoding ?? getSpeculativeDecodingForLoad(),
 						token_prediction: result?.token_prediction ?? getTokenPredictionForLoad(),
-						context_shift: result?.context_shift ?? getContextShiftForLoad(),
 						prioritize_gpu: result?.prioritize_gpu ?? getLocalModelLoadPreferences().prioritizeGpu
 					}
 				: {
@@ -963,7 +956,6 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
-						context_shift: null,
 						prioritize_gpu: false
 					}
 		);
@@ -982,7 +974,6 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
-						context_shift: null,
 						prioritize_gpu: false
 					}
 				: localModel
@@ -1116,7 +1107,6 @@
 				getCacheTypeForLoad(),
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
-				getContextShiftForLoad(),
 				localModelDisplayName(model),
 				getLocalModelLoadPreferences().prioritizeGpu
 			);
@@ -1181,7 +1171,6 @@
 				getCacheTypeForLoad(),
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
-				getContextShiftForLoad(),
 				localModelDisplayName(model),
 				getLocalModelLoadPreferences().prioritizeGpu
 			);
@@ -1329,7 +1318,6 @@
 				cache_type: model.cache_type,
 				speculative_decoding: model.speculative_decoding,
 				token_prediction: model.token_prediction,
-				context_shift: model.context_shift,
 				prioritize_gpu: model.prioritize_gpu
 			}))
 		);

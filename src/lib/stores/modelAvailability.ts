@@ -7,6 +7,7 @@ export type ModelAvailability = {
 	epoch: string;
 	revision: number;
 	busy: boolean;
+	standalone_media_active?: boolean;
 	loaded_models: LocalModel[];
 	receivedAt: number;
 };

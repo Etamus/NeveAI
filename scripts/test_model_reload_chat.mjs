@@ -14,7 +14,7 @@ const browser=await chromium.launch();
 try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}});
  await page.addInitScript(()=>{
-  for(const [key,value] of Object.entries({llamacpp_load_context:'4096',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'false',llamacpp_context_shift:'off',llamacpp_speculative_enabled:'false',llamacpp_speculative_method:'auto'}))localStorage.setItem(key,value);
+  for(const [key,value] of Object.entries({llamacpp_load_context:'4096',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'false',llamacpp_speculative_enabled:'false',llamacpp_speculative_method:'auto'}))localStorage.setItem(key,value);
  });
  page.on('pageerror',error=>errors.push(error.message));
  page.on('console',message=>{if(message.type()==='error')console.log('Browser:',message.text());});
@@ -71,7 +71,7 @@ try{
  assert.deepEqual((await api('/api/tasks')).tasks,[]);
  if(original.length){
   const saved=original[0];
-  await api('/llamacpp/models/load',{filename:saved.filename,n_gpu_layers:saved.n_gpu_layers,n_ctx:saved.context_auto?0:saved.n_ctx,mmproj_filename:saved.mmproj_filename,cache_type:saved.cache_type,speculative_decoding:saved.speculative_decoding,token_prediction:saved.token_prediction,context_shift:saved.context_shift,prioritize_gpu:saved.prioritize_gpu??false});
+  await api('/llamacpp/models/load',{filename:saved.filename,n_gpu_layers:saved.n_gpu_layers,n_ctx:saved.context_auto?0:saved.n_ctx,mmproj_filename:saved.mmproj_filename,cache_type:saved.cache_type,speculative_decoding:saved.speculative_decoding,token_prediction:saved.token_prediction,prioritize_gpu:saved.prioritize_gpu??false});
  }else{
   for(const loaded of (await api('/llamacpp/models/loaded')).models)await api('/llamacpp/models/unload',{model_id:loaded.id});
  }

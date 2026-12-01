@@ -954,6 +954,7 @@ async def prepare_first_chat_model(request: Request, form_data: dict, user=Depen
             raise HTTPException(403, detail=str(exc)) from exc
     info = Models.get_model_by_id(model_id)
     runtime_id = getattr(info, "base_model_id", None) or model_id
+    chat_hardware.check_chat_submission(True)
     try:
         plan, signature = llamacpp.chat_load_plan(runtime_id, form_data.get("local_load_profile"))
         if plan is None:
@@ -967,8 +968,17 @@ async def prepare_first_chat_model(request: Request, form_data: dict, user=Depen
             if await request.is_disconnected():
                 raise asyncio.CancelledError
         work = classify(runtime_id, True, {}, [], [], signature, preparing=True)
-        async with chat_hardware.hold(work, check_connection):
-            await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
+        class DeferToChat(Exception):
+            pass
+
+        async def defer_if_queued():
+            raise DeferToChat
+
+        try:
+            async with chat_hardware.hold(work, check_connection, defer_if_queued if form_data.get("defer_if_queued") else None):
+                await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
+        except DeferToChat:
+            return {"ready": False, "deferred": True}
     except (ValueError, FileNotFoundError, RuntimeError, TimeoutError) as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     return {"ready": True}
@@ -1055,6 +1065,7 @@ async def chat_completion(
         local = model.get("owned_by") == "llamacpp" and not model_item.get("direct")
         features = form_data.get("features") or {}
         standalone = any(features.get(k) for k in ("stable_diffusion", "video_generation", "model3d_generation"))
+        chat_hardware.check_chat_submission(not standalone)
         plan, signature = llamacpp.chat_load_plan(runtime_id, requested_profile) if local and not standalone else (None, None)
         work = classify(runtime_id, local, features, form_data.get("files"), form_data.get("messages") or [], signature)
         chat_hardware.check_model_switch(work.generating_model)
@@ -1165,7 +1176,23 @@ async def chat_completion(
             async def check_connection():
                 if await request.is_disconnected():
                     raise asyncio.CancelledError
-            ticket = await chat_hardware.acquire(work, None if background else check_connection)
+            queued = False
+            async def queue_status(done):
+                try:
+                    emit = get_event_emitter(metadata)
+                    if emit:
+                        await emit({"type": "status", "data": {"action": "hardware_wait", "hidden": True, "done": done}})
+                except Exception:
+                    log.exception("Could not report chat admission status")
+
+            async def notify_wait():
+                nonlocal queued
+                queued = True
+                await queue_status(False)
+
+            ticket = await chat_hardware.acquire(work, None if background else check_connection, notify_wait if background else None)
+            if queued or (background and features.get("video_generation")):
+                await queue_status(True)
             if plan:
                 await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
             form_data, metadata, events = await process_chat_payload(

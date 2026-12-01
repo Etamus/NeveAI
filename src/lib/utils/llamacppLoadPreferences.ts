@@ -5,7 +5,6 @@ export type LocalModelSpeculativePreference = 'default' | 'high' | 'off';
 export type LocalModelAccelerationMode = 'normal' | 'de' | 'mtp';
 export type LocalModelTokenPredictionPreference = 'default' | 'on' | 'off' | 'auto';
 export type SpeculativeMethod = 'auto' | 'ngram' | 'mtp';
-export type LocalModelContextShiftPreference = 'default' | 'on' | 'off';
 
 export const LOCAL_MODEL_CONTEXT_OPTIONS = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288];
 
@@ -46,7 +45,7 @@ export function getSpeculativeMethod(): SpeculativeMethod {
 }
 
 export function isSpeculativeSpeedEnabled(): boolean {
-	if (!hasStorage() || localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on') return false;
+	if (!hasStorage()) return false;
 	const saved = localStorage.getItem(SPECULATIVE_ENABLED_KEY);
 	if (saved !== null) return saved === 'true';
 	return getResponseSpeed() === 'fast' || ['high', 'low'].includes(localStorage.getItem(SPECULATIVE_KEY) ?? '');
@@ -58,15 +57,14 @@ export function setSpeculativeMethod(method: SpeculativeMethod) {
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 }
 
-export function setSpeculativeSpeedEnabled(enabled: boolean, { reset = false } = {}) {
-	if (!hasStorage() || (localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on' && !(reset && !enabled))) return;
+export function setSpeculativeSpeedEnabled(enabled: boolean) {
+	if (!hasStorage()) return;
 	localStorage.setItem(SPECULATIVE_ENABLED_KEY, String(enabled));
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 }
 
 export function getResponseSpeed(): 'normal' | 'fast' {
 	return hasStorage() &&
-		localStorage.getItem(CONTEXT_SHIFT_KEY) !== 'on' &&
 		localStorage.getItem(RESPONSE_SPEED_KEY) === 'fast'
 		? 'fast'
 		: 'normal';
@@ -74,7 +72,6 @@ export function getResponseSpeed(): 'normal' | 'fast' {
 
 export function setResponseSpeed(speed: 'normal' | 'fast') {
 	if (!hasStorage()) return;
-	if (localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on') return;
 	localStorage.setItem(RESPONSE_SPEED_KEY, speed);
 	if (speed === 'fast') localStorage.setItem(SPECULATIVE_KEY, 'off');
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
@@ -84,15 +81,13 @@ export function setLocalModelTokenPredictionPreference(
 	preference: LocalModelTokenPredictionPreference
 ) {
 	if (!hasStorage()) return;
-	if (preference !== 'default' || localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on') {
+	if (preference !== 'default') {
 		setResponseSpeed(preference === 'on' ? 'fast' : 'normal');
 		return;
 	}
 	localStorage.setItem(RESPONSE_SPEED_KEY, 'default');
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 }
-
-const CONTEXT_SHIFT_KEY = 'llamacpp_context_shift';
 
 const hasStorage = () => typeof window !== 'undefined' && typeof localStorage !== 'undefined';
 
@@ -122,22 +117,13 @@ export function getLocalModelAccelerationMode(): LocalModelAccelerationMode {
 	return preferences.speculative === 'high' ? 'de' : 'normal';
 }
 
-export function setLocalModelAccelerationMode(
-	mode: LocalModelAccelerationMode,
-	{ reset = false }: { reset?: boolean } = {}
-) {
+export function setLocalModelAccelerationMode(mode: LocalModelAccelerationMode) {
 	if (!hasStorage()) return;
-	if (localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on' && !(reset && mode === 'normal')) return;
 	// Commit both settings before notifying mounted controls and load planners.
 	localStorage.setItem(RESPONSE_SPEED_KEY, mode === 'mtp' ? 'fast' : 'normal');
 	localStorage.setItem(SPECULATIVE_KEY, mode === 'de' ? 'high' : 'off');
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 }
-
-const parseContextShiftPreference = (value: string | null): LocalModelContextShiftPreference => {
-	if (!value || value === 'default') return 'default';
-	return value === 'on' ? 'on' : 'off';
-};
 
 export const getLocalModelLoadPreferences = () => {
 	if (!hasStorage()) {
@@ -148,7 +134,6 @@ export const getLocalModelLoadPreferences = () => {
 			prioritizeGpu: false,
 			speculative: 'default' as LocalModelSpeculativePreference,
 			tokenPrediction: 'off' as LocalModelTokenPredictionPreference,
-			contextShift: 'default' as LocalModelContextShiftPreference
 		};
 	}
 
@@ -163,18 +148,16 @@ export const getLocalModelLoadPreferences = () => {
 		prioritizeGpu: localStorage.getItem(GPU_PRIORITY_KEY) === 'true',
 		speculative:
 			newSpeculation ? (enabled && method === 'ngram' ? 'high' : 'off') as LocalModelSpeculativePreference :
-			localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on' || getResponseSpeed() === 'fast'
+			getResponseSpeed() === 'fast'
 				? ('off' as LocalModelSpeculativePreference)
 				: parseSpeculativePreference(localStorage.getItem(SPECULATIVE_KEY)),
 		tokenPrediction:
 			newSpeculation ? (enabled && method !== 'ngram' ? method === 'auto' ? 'auto' : 'on' : 'off') as LocalModelTokenPredictionPreference :
 			getResponseSpeed() === 'fast'
 				? ('on' as LocalModelTokenPredictionPreference)
-				: ((localStorage.getItem(CONTEXT_SHIFT_KEY) !== 'on' &&
-					localStorage.getItem(RESPONSE_SPEED_KEY) === 'default'
+				: ((localStorage.getItem(RESPONSE_SPEED_KEY) === 'default'
 						? 'default'
 						: 'off') as LocalModelTokenPredictionPreference),
-		contextShift: parseContextShiftPreference(localStorage.getItem(CONTEXT_SHIFT_KEY))
 	};
 };
 
@@ -207,26 +190,12 @@ export const setLocalModelCachePreference = (preference: LocalModelCachePreferen
 
 export const setLocalModelSpeculativePreference = (preference: LocalModelSpeculativePreference) => {
 	if (!hasStorage()) return;
-	if (localStorage.getItem(CONTEXT_SHIFT_KEY) === 'on') return;
 	if (getResponseSpeed() === 'fast') preference = 'off';
 	if (preference === 'default') {
 		localStorage.removeItem(SPECULATIVE_KEY);
 	} else {
 		localStorage.setItem(SPECULATIVE_KEY, preference);
 	}
-	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
-};
-
-export const setLocalModelContextShiftPreference = (
-	preference: LocalModelContextShiftPreference
-) => {
-	if (!hasStorage()) return;
-	if (preference === 'default') {
-		localStorage.removeItem(CONTEXT_SHIFT_KEY);
-	} else {
-		localStorage.setItem(CONTEXT_SHIFT_KEY, preference);
-	}
-	// Readers mask acceleration while shifting context; retain the user's saved mode.
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 };
 
@@ -243,12 +212,6 @@ export const getCachePreferenceLabel = (preference: LocalModelCachePreference) =
 
 export const getSpeculativePreferenceLabel = (preference: LocalModelSpeculativePreference) => {
 	if (preference === 'high') return 'Alto';
-	if (preference === 'off') return 'Desligado';
-	return 'Padrão';
-};
-
-export const getContextShiftPreferenceLabel = (preference: LocalModelContextShiftPreference) => {
-	if (preference === 'on') return 'Ligado';
 	if (preference === 'off') return 'Desligado';
 	return 'Padrão';
 };

@@ -1,4 +1,12 @@
-"""Local Pixal3D inference through the pinned native ComfyUI worker."""
+"""Local Pixal3D inference through the pinned native ComfyUI worker.
+
+One reference uses the original MoGe single-view pipeline. Multiple references
+use level orbit cameras with one 20-degree horizontal FoV. Supply square,
+centered views at a consistent scale (widest extent about 1/1.1 of the frame).
+Matching rectangular frames use one crop for the whole orbit. Mixed sizes
+fall back to the native per-mask crop. This does not estimate camera poses. Without a
+front view Comfy poses the first available side in its own rig order as front.
+"""
 import asyncio
 import io
 import json
@@ -22,9 +30,15 @@ from neveai.routers.stable_diffusion import _file_id_from_image_reference, _read
 from neveai.utils.auth import get_verified_user
 
 ROOT = CACHE_DIR / "mesh_generation"
+VIEW_ORDER = ("front", "back", "right", "left")
+# The UI names positions around the front photograph. Comfy names the object's
+# sides: its +X camera (to the viewer's right in the front shot) is named left.
+_ORBIT_INPUT = {"front": "front", "back": "back", "right": "left", "left": "right"}
+SINGLE_UNET = "pixal3d_int8_convrot.safetensors"
+MULTIVIEW_UNET = "pixal3d_multiview_int8_convrot.safetensors"
 ASSETS = {
     "Comfy-Org/Pixal3D": ("f37641be376725d324c56626007cc477f1249a69", (
-        "diffusion_models/pixal3d_int8_convrot.safetensors",
+        f"diffusion_models/{SINGLE_UNET}",
         "vae/trellis_2_shape_vae_bf16.safetensors", "vae/trellis_2_texture_vae_bf16.safetensors",
         "clip_vision/dino_v3_L_naf_fp32.safetensors")),
     "Comfy-Org/MoGe": ("1484985258ba7ef45c314144fcf0e90924ffbf44", (
@@ -35,6 +49,7 @@ ASSETS = {
 
 
 MESH_DIGESTS = {
+    MULTIVIEW_UNET: (5584555824, "6b1eb3328930d921d3b57508d9c46cceec1c174dcedeebc14f176ab67d49f477"),
     "pixal3d_int8_convrot.safetensors": (5584555824, "4621eac3b715484f79303c7152af641fe0b2b14f4d0e3d394fd6922d00f955ec"),
     "trellis_2_shape_vae_bf16.safetensors": (1095844024, "de0cb4949a76c59ee5c091a995a69bcc8c51d5aeda939f0c641a50d2a72341f4"),
     "trellis_2_texture_vae_bf16.safetensors": (948461364, "714e5ebf094a610e12a8e3b5175c18a62f37f6ea4218acb6073644456b73ab0e"),
@@ -44,7 +59,8 @@ MESH_DIGESTS = {
 }
 
 
-def workflow(filename, seed, *, alpha=False, compact=False, quality="standard"):
+def workflow(filename, seed, *, alpha=False, first_camera="front", additional_views=(), square_rig=False, shared_frame=None,
+             compact=False, quality="standard"):
     # Native Comfy-Org Pixal3D template, with unused switches and previews removed.
     graph = {}
     high = quality == "high"
@@ -65,22 +81,56 @@ def workflow(filename, seed, *, alpha=False, compact=False, quality="standard"):
                     negative=[conditions[0], 1], latent_image=latent, seed=seed,
                     steps=steps, cfg=cfg, sampler_name="euler", scheduler=scheduler, denoise=1.0)
 
-    image = node("input", "LoadImage", image=filename)
-    if alpha:
-        mask = node("mask", "InvertMask", mask=["input", 1])
-    else:
-        bg = node("bg", "LoadBackgroundRemovalModel", bg_removal_name="birefnet.safetensors")
-        mask = node("mask", "RemoveBackground", bg_removal_model=bg, image=image)
-    input_size = 1536 if high and not compact else 1024
-    crop = node("crop", "ImageCropToMask", images=image, masks=mask, width=input_size, height=input_size,
-                pad_factor=1.1, grow_mask=0, background="#000000")
-    moge = node("moge", "LoadMoGeModel", model_name="moge_2_vitl_normal_fp16.safetensors")
-    depth = node("depth", "MoGeInference", moge_model=moge, image=crop, resolution_level=9,
-                 fov_x_degrees=0.0, batch_size=1, force_projection=True, apply_mask=True, refine_steps=3)
-    fov = node("fov", "MoGeGeometryToFOV", moge_geometry=depth, axis="horizontal", unit="degrees")
+    views = [(first_camera, filename, alpha), *additional_views]
+    cameras = [camera for camera, _, _ in views]
+    if len(set(cameras)) != len(cameras) or set(cameras).difference(VIEW_ORDER):
+        raise ValueError("As vistas devem ser unicas: front, back, right, left.")
+    multi = len(views) > 1
+    input_size = 1536 if high and not compact and not multi else 1024
+    framed = {}
+    # Square rig renders already share scale and framing. Do not independently
+    # enlarge the narrow end of an object to fill its frame.
+    preserve_frame = multi and square_rig
+    if preserve_frame:
+        black = node("black", "EmptyImage", width=1024, height=1024, batch_size=1, color=0)
+    elif multi and shared_frame:
+        black = node("black", "EmptyImage", width=shared_frame[0], height=shared_frame[1], batch_size=1, color=0)
+    union_mask = None
+    for camera, source, has_alpha in views:
+        suffix = f"_{camera}" if multi else ""
+        image = node("input" + suffix, "LoadImage", image=source)
+        if has_alpha:
+            mask = node("mask" + suffix, "InvertMask", mask=[image[0], 1])
+        else:
+            if "bg" not in graph:
+                node("bg", "LoadBackgroundRemovalModel", bg_removal_name="birefnet.safetensors")
+            mask = node("mask" + suffix, "RemoveBackground", bg_removal_model=["bg", 0], image=image)
+        if multi and shared_frame and not preserve_frame:
+            framed[camera] = node("masked" + suffix, "ImageCompositeMasked", destination=black, source=image,
+                                  mask=mask, x=0, y=0, resize_source=False)
+            union_mask = mask if union_mask is None else node("union" + suffix, "MaskComposite",
+                              destination=union_mask, source=mask, x=0, y=0, operation="add")
+        elif preserve_frame:
+            framed[camera] = node("frame" + suffix, "ImageCompositeMasked", destination=black, source=image,
+                                  mask=mask, x=0, y=0, resize_source=True)
+        else:
+            framed[camera] = node("crop" + suffix, "ImageCropToMask", images=image, masks=mask,
+                                  width=input_size, height=input_size, pad_factor=1.1, grow_mask=0, background="#000000")
     clip = node("clip", "CLIPVisionLoader", clip_name="dino_v3_L_naf_fp32.safetensors")
-    cond = node("cond", "Pixal3DConditioning", clip_vision_model=clip, image=crop, camera_angle_x=fov)
-    unet = node("unet", "UNETLoader", unet_name="pixal3d_int8_convrot.safetensors", weight_dtype="default")
+    if multi:
+        if union_mask is not None:
+            framed = {side: node("crop_" + side, "ImageCropToMask", images=image, masks=union_mask,
+                                 width=input_size, height=input_size, pad_factor=1.1, grow_mask=0, background="#000000")
+                      for side, image in framed.items()}
+        cond = node("cond", "Pixal3DMultiViewConditioning", clip_vision_model=clip, fov=20.0,
+                    **{_ORBIT_INPUT[side]: image for side, image in framed.items()})
+    else:
+        moge = node("moge", "LoadMoGeModel", model_name="moge_2_vitl_normal_fp16.safetensors")
+        depth = node("depth", "MoGeInference", moge_model=moge, image=framed[first_camera], resolution_level=9,
+                     fov_x_degrees=0.0, batch_size=1, force_projection=True, apply_mask=True, refine_steps=3)
+        fov = node("fov", "MoGeGeometryToFOV", moge_geometry=depth, axis="horizontal", unit="degrees")
+        cond = node("cond", "Pixal3DConditioning", clip_vision_model=clip, image=framed[first_camera], camera_angle_x=fov)
+    unet = node("unet", "UNETLoader", unet_name=MULTIVIEW_UNET if multi else SINGLE_UNET, weight_dtype="default")
     vae = node("vae", "VAELoader", vae_name="trellis_2_shape_vae_bf16.safetensors")
     texture_vae = node("texture_vae", "VAELoader", vae_name="trellis_2_texture_vae_bf16.safetensors")
     structure_cfg = node("structure_cfg", "CFGOverride", model=unet, cfg=1.0, start_percent=.667, end_percent=1.0)
@@ -128,14 +178,28 @@ def prepare_image(reference: str, user_id: str, destination: Path) -> bool:
         return alpha
 
 
+def _rig_framing(job, filenames):
+    sizes = set()
+    for filename in filenames:
+        with Image.open(job / filename) as view:
+            sizes.add(view.size)
+    if all(w == h for w, h in sizes):
+        return True, None
+    return False, next(iter(sizes)) if len(sizes) == 1 else None
+
+
 class MeshRuntime(fast.NeveImage2SRuntime):
-    async def prepare(self, progress):
+    async def prepare(self, progress, *, multiview=False):
         if os.name != "nt":
             raise RuntimeError("Criar 3D requer Windows com GPU NVIDIA nesta instalacao.")
         await fast.neve_image_2s_runtime._install(progress)
         await progress(10)
         for repo, (revision, files) in ASSETS.items():
+            if multiview and repo == "Comfy-Org/MoGe":
+                continue
             for filename in files:
+                if multiview and filename == f"diffusion_models/{SINGLE_UNET}":
+                    filename = f"diffusion_models/{MULTIVIEW_UNET}"
                 await asyncio.to_thread(ensure_pinned_asset, ROOT / "models", filename,
                                         *MESH_DIGESTS[Path(filename).name], [(repo, revision)])
         await progress(21)
@@ -148,12 +212,16 @@ class MeshRuntime(fast.NeveImage2SRuntime):
                 "--disable-all-custom-nodes", "--disable-auto-launch", "--disable-metadata",
                 "--preview-method", "none", "--reserve-vram", "1.0"]
 
-    async def generate(self, job: Path, alpha: bool, progress, *, compact=False, quality="standard", seed=None):
+    async def generate(self, job: Path, alpha: bool, progress, *, first_camera="front", additional_views=(),
+                       compact=False, quality="standard", seed=None):
         self.job = job
         (job / "user").mkdir(exist_ok=True)
         (job / "temp").mkdir(exist_ok=True)
         if seed is None:
             seed = random.getrandbits(63)
+        square_rig, shared_frame = _rig_framing(job, ["reference.png", *(name for _, name, _ in additional_views)]) if additional_views else (False, None)
+        graph = workflow("reference.png", seed, alpha=alpha, first_camera=first_camera, additional_views=additional_views,
+                         square_rig=square_rig, shared_frame=shared_frame, compact=compact, quality=quality)
         stages = {"structure": 28, "coarse": 40, "refined": 56, "tex_latent": 69,
                   "solid": 80, "uv": 87, "bake": 92, "export": 98}
         try:
@@ -161,7 +229,7 @@ class MeshRuntime(fast.NeveImage2SRuntime):
             async with aiohttp.ClientSession() as events, httpx.AsyncClient(base_url=base, timeout=30) as client:
                 async with events.ws_connect(base.replace("http://", "ws://") + "/ws?clientId=neve-3d") as stream:
                     response = await client.post("/prompt", json={
-                        "prompt": workflow("reference.png", seed, alpha=alpha, compact=compact, quality=quality),
+                        "prompt": graph,
                         "client_id": "neve-3d"})
                     if response.is_error or response.json().get("node_errors"):
                         raise RuntimeError(f"Workflow Pixal3D: {response.text[:1800]}")

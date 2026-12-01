@@ -25,7 +25,7 @@ async def main():
     base = "http://127.0.0.1:8080"
     model = "local/Qwen3.5 9B MTP UDQ4_K_XL"
     profile = dict(filename="Qwen3.5 9B MTP UDQ4_K_XL.gguf", n_gpu_layers=99, n_ctx=8192,
-                   cache_type="q8_0", context_shift="off", speculative_decoding="off", token_prediction="off")
+                   cache_type="q8_0", speculative_decoding="off", token_prediction="off")
     events = []
     async def progress(message):
         print(message, flush=True)

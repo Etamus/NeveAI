@@ -15,23 +15,23 @@ try{
   await open();
   const toggle=page.locator('#load-setting-compaction');
   await toggle.scrollIntoViewIfNeeded();assert.equal(await toggle.getAttribute('aria-checked'),'false');
-  assert.equal(await page.locator('#load-setting-compaction-label').innerText(),'Compactação de contexto');
+  assert.equal(await page.locator('#load-setting-compaction-label').innerText(),'Compactação de memória');
   const before=await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage).filter(([k])=>k.startsWith('llamacpp_'))));
   await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'true');
   let values=await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage).filter(([k])=>k.startsWith('llamacpp_'))));
   assert.deepEqual(values,{...before,llamacpp_context_compaction:'true'});
   await page.keyboard.press('Escape');await open();await toggle.scrollIntoViewIfNeeded();
   assert.equal(await toggle.getAttribute('aria-checked'),'true');
-  const shift=page.locator('#load-setting-contextShift');await shift.click();
-  assert.equal(await toggle.getAttribute('aria-checked'),'true');
-  await shift.click();await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'false');
+  assert.equal(await page.locator('#load-setting-contextShift').count(),0);
+  if(width>768){await page.locator('#load-setting-compaction-label').hover();await page.getByText('Resume mensagens anteriores para liberar espaço no contexto.',{exact:true}).waitFor();}
+  await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'false');
   values=await page.evaluate(()=>localStorage.getItem('llamacpp_context_compaction'));assert.equal(values,null);
   await page.waitForTimeout(250);
   await toggle.scrollIntoViewIfNeeded();
   const rect=await toggle.boundingBox();assert(rect.x>=0&&rect.x+rect.width<=width&&rect.y+rect.height<=900);
   assert.deepEqual(errors,[]);
   await page.screenshot({path:`logs/context-compaction-settings-${width}-${theme}.png`});
-  results.push({width,theme,default_off:true,persisted_on_reopen:true,shift_independent:true,unrelated_preferences_preserved:true});
+  results.push({width,theme,default_off:true,persisted_on_reopen:true,shift_absent:true,unrelated_preferences_preserved:true});
   console.log('PASS',width,theme);await page.close();
  }
  await fs.writeFile('logs/context-compaction-settings.json',JSON.stringify(results,null,2));

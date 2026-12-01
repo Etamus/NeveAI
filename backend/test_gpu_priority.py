@@ -26,7 +26,7 @@ def manager_fixture(root):
     info=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='_LoadedModelInfo')
     ns=dict(asyncio=asyncio,logging=logging,time=time,Optional=Optional,Path=Path,os=os,sys=sys,httpx=httpx,subprocess=subprocess,prioritise_gpu_work=prioritise_gpu_work,
             log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,LLAMACPP_SERVER_DIR=root,LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
-            _normalize_context_shift=lambda x:x,_normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
+            _normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
             preferred_vulkan_device=lambda x:None,plan_auto_context=Mock(return_value=(8192,-1)),require_gpu_device=Mock(),
             AUTO_CONTEXT_CAP=context.AUTO_CONTEXT_CAP,bounded_context=context.bounded_context,is_memory_failure=context.is_memory_failure,
             runtime_context=context.runtime_context,context_memory_margin=context.context_memory_margin,
@@ -126,7 +126,7 @@ class PriorityLoadTests(unittest.IsolatedAsyncioTestCase):
         base = dict(n_ctx=8192, mmproj_filename='', speculative_decoding='off')
         for changes in (dict(n_ctx=0), dict(n_ctx=16384), dict(mmproj_filename='vision.gguf'),
                         dict(cache_type='q4_0'), dict(speculative_decoding='high'),
-                        dict(context_shift='on'), dict(token_prediction='on'), dict(prioritize_gpu=True)):
+                        dict(token_prediction='on'), dict(prioritize_gpu=True)):
             with self.subTest(changes=changes):
                 manager, _ = manager_fixture(self.root)
                 await manager.load_model('test.gguf', **base)

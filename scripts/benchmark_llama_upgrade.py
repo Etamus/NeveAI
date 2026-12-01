@@ -28,7 +28,7 @@ def main():
     binary = Path(args.binary).resolve()
     command = [str(binary), "--model", str(model), "--host", "127.0.0.1", "--port", str(port),
                "--n-gpu-layers", "99", "--ctx-size", "8192", "--flash-attn", "auto", "--cache-type-k", "q8_0",
-               "--cache-type-v", "q8_0", "--parallel", "1", "--no-webui", "--context-shift"]
+               "--cache-type-v", "q8_0", "--parallel", "1", "--no-webui"]
     if args.prediction != "none":
         command += ["--spec-type", args.prediction]
         if args.prediction == "draft-mtp":

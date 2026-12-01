@@ -76,12 +76,6 @@ class SpeculativeMethodsTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.load_model('test.gguf', n_ctx=4096, token_prediction='on')
         self.assertEqual(self.manager._start_server.await_count, 1)
 
-    async def test_context_shift_masks_auto(self):
-        write_model(self.model, 1)
-        result = await self.manager.load_model('test.gguf', n_ctx=4096, token_prediction='auto', context_shift='on')
-        self.assertEqual(result['token_prediction'], 'off')
-        self.assertEqual(result['speculative_method'], 'off')
-
     async def test_standby_resume_retains_auto_and_its_effective_method(self):
         write_model(self.model, 1)
         await self.manager.load_model('test.gguf', n_ctx=4096, token_prediction='auto')

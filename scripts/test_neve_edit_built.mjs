@@ -61,7 +61,7 @@ try {
 		await page.addInitScript(() => { localStorage.locale = 'pt-BR'; });
 		await page.goto(base, { waitUntil: 'networkidle' });
 		await page.getByRole('button', { name: /^(Modo de voz|Voice mode)$/i }).click();
-		await page.getByText(/^(Pode falar|Go ahead)\.\.\.$/i).waitFor();
+		await page.getByText(/^(Pode falar|Go ahead)$/i).waitFor();
 		const close = page.getByRole('button', { name: /^(Encerrar|End voice mode)$/i });
 		const before = await close.boundingBox();
 		sendError();

@@ -96,7 +96,7 @@ try:
     loaded = [item for item in models if item['is_loaded']]
     if not loaded:
         snapshot = json.loads((ROOT / 'logs/tools-model-before.json').read_text())
-        payload = {key:snapshot[key] for key in ('filename','n_gpu_layers','n_ctx','cache_type','speculative_decoding','token_prediction','context_shift','prioritize_gpu')}
+        payload = {key:snapshot[key] for key in ('filename','n_gpu_layers','n_ctx','cache_type','speculative_decoding','token_prediction','prioritize_gpu')}
         if snapshot.get('context_auto'):
             payload['n_ctx'] = 0
         payload['mmproj_filename'] = snapshot.get('mmproj_filename') or None

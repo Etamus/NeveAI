@@ -10,7 +10,7 @@
 	const local = ['Alpha', 'Beta', 'Gamma'].map((name, i) => ({
 		id: `local/${name}`, filename: `${name}.gguf`, file_size: 1000000000, file_size_human: '1 GB',
 		is_loaded: i === 0, loaded_at: 100, n_ctx: 8192, n_gpu_layers: -1, cache_type: 'q8_0',
-		mmproj_filename: '', speculative_decoding: 'off', token_prediction: 'off', context_shift: 'off'
+		mmproj_filename: '', speculative_decoding: 'off', token_prediction: 'off'
 	}));
 	const admin = local.map(model => ({ id: model.id, name: model.filename.replace('.gguf', ''), is_active: true, meta: {} }));
 	const preload = { loaded: true, runtimeUpdatedAt: 1, localModels: local, mmProjFiles: [],

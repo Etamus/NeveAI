@@ -6,6 +6,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from fastapi import HTTPException
+from neveai.utils.model_availability import model_session_changed
 
 
 GIB = 1024 ** 3
@@ -24,11 +25,13 @@ class Work:
     ram: int = GIB
     threads: int = 1
     generating_model: str | None = None
+    standalone_media: bool = False
 
 
 class Admission:
-    def __init__(self, capacity):
+    def __init__(self, capacity, media_changed=None):
         self.capacity = capacity
+        self.media_changed = media_changed
         self.active = {}
         self.waiters = deque()
         self.changed = None
@@ -38,7 +41,7 @@ class Admission:
             self.changed.set()
             self.changed = None
 
-    async def acquire(self, work, check=None):
+    async def acquire(self, work, check=None, on_wait=None):
         ticket = object()
         self.waiters.append(ticket)
         try:
@@ -52,7 +55,12 @@ class Admission:
                     active = list(self.active.values())
                     if not active or await self.fits(work, active):
                         self.active[ticket] = work
+                        if work.standalone_media and self.media_changed:
+                            self.media_changed()
                         return ticket
+                if on_wait is not None:
+                    await on_wait()
+                    on_wait = None
                 # Hardware telemetry can improve without a chat ending.
                 if self.waiters[0] is ticket or check is not None:
                     try:
@@ -78,8 +86,17 @@ class Admission:
                 and (work.runtime is None or len(peers) < slots))
 
     def release(self, ticket):
-        self.active.pop(ticket)
+        work = self.active.pop(ticket)
+        if work.standalone_media and self.media_changed:
+            self.media_changed()
         self.wake()
+
+    def standalone_media_active(self):
+        return any(work.standalone_media for work in self.active.values())
+
+    def check_chat_submission(self, needs_llm):
+        if needs_llm and self.standalone_media_active():
+            raise ModelSwitchConflict()
 
     def unscoped_cancel_is_ambiguous(self):
         return bool(self.waiters) or len(self.active) > 1
@@ -89,8 +106,8 @@ class Admission:
             raise ModelSwitchConflict()
 
     @asynccontextmanager
-    async def hold(self, work=Work(), check=None):
-        ticket = await self.acquire(work, check)
+    async def hold(self, work=Work(), check=None, on_wait=None):
+        ticket = await self.acquire(work, check, on_wait)
         try:
             yield
         finally:
@@ -117,7 +134,7 @@ async def _capacity(work, runtime_busy):
     return ram, slots
 
 
-chat_hardware = Admission(_capacity)
+chat_hardware = Admission(_capacity, model_session_changed)
 
 
 def host_work(gib):
@@ -151,7 +168,8 @@ def classify(model_id, local, features, files, messages, profile, *, preparing=F
         "stable_diffusion", "model3d_generation", "video_generation", "music_generation"
     )):
         # These runtimes deliberately put the conversation model in standby.
-        return Work("", 4 * GIB, generating_model=llm if features.get("music_generation") else None)
+        standalone = any(features.get(k) for k in ("stable_diffusion", "model3d_generation", "video_generation"))
+        return Work("", 4 * GIB, generating_model=None if standalone else llm, standalone_media=standalone)
     if files or any(features.get(k) for k in ("web_search", "deep_search", "file_generation")):
         return Work("", 2 * GIB, generating_model=llm)
     if local:

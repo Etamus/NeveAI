@@ -10,7 +10,7 @@ try{
   await page.addInitScript(theme=>{localStorage.setItem('neveai.language','pt-BR');localStorage.setItem('theme',theme);},theme);
   await installMobileOfflineApi(page);
   await page.route('**/api/v1/models/model/profile/image?**',route=>route.fulfill({path:'static/user.png',contentType:'image/png'}));
-  const local=Array.from({length:count},(_,i)=>({id:`local/Fixture-${i}`,filename:`Fixture-${i}.gguf`,file_size:1e9,file_size_human:'1 GB',is_loaded:loaded&&i===0,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off',context_shift:'off'}));
+  const local=Array.from({length:count},(_,i)=>({id:`local/Fixture-${i}`,filename:`Fixture-${i}.gguf`,file_size:1e9,file_size_human:'1 GB',is_loaded:loaded&&i===0,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off'}));
   const admin=local.map(model=>({id:model.id,name:model.filename.replace('.gguf',''),is_active:true,owned_by:'llamacpp',meta:{profile_image_url:'/static/static/favicon.png'},llamacpp:model,info:{meta:{}}}));
   await page.route('**/api/models',route=>route.fulfill({json:{data:admin}}));
   await page.route('**/api/v1/models/base',route=>route.fulfill({json:admin}));

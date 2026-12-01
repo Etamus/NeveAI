@@ -213,8 +213,8 @@
 		<Tooltip content={$i18n.t('Confirm')}>
 			<button type="button" aria-label={$i18n.t('Confirm')} on:click={confirm} on:keydown={handleEscape}
 				disabled={phase === 'requesting' || phase === 'transcribing'}
-				class="grid size-8 shrink-0 place-items-center rounded-full bg-black p-0 text-white enabled:hover:bg-gray-900 dark:bg-white dark:text-black dark:enabled:hover:bg-gray-100"
-				class:opacity-60={phase === 'transcribing'}>
+				aria-busy={phase === 'transcribing'}
+				class="grid size-8 shrink-0 place-items-center rounded-full bg-black p-0 text-white enabled:hover:bg-gray-900 dark:bg-white dark:text-black dark:enabled:hover:bg-gray-100">
 				{#if phase === 'transcribing'}<OrbitingSpheres className="size-4" />
 				{:else}<Check className="size-[18px]" />{/if}
 			</button>
@@ -251,6 +251,7 @@
 		width: var(--dictation-action-size, 36px);
 		height: var(--dictation-action-size, 36px);
 	}
+	.dictation-actions button :global(.orbiting-spheres) { color: inherit; }
 	.dictation-wave {
 		flex: 1 1 0;
 		min-width: 0;

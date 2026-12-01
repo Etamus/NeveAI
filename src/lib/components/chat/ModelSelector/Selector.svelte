@@ -147,6 +147,9 @@
 		}
 	};
 	let showLoadSettings = false;
+	let openingScroll = false;
+	let openingAvailabilityPending = false;
+	let openingSequence = 0;
 	$: if (!show) showLoadSettings = false;
 	let tags = [];
 
@@ -235,9 +238,28 @@
 		const selectedIndex = filteredItems.findIndex((item) => item.value === value);
 		selectedModelIdx = Math.max(0, selectedIndex);
 		keyboardNavigation = false;
-		if (listContainer) listContainer.scrollTop = 0;
+		if (listContainer && !openingScroll) listContainer.scrollTop = 0;
 	};
 
+	function revealLoaded(node: HTMLElement, list: typeof items, loaded: Set<string>, refreshing: boolean) {
+		if (!openingScroll || !show || !node || !list.length) return;
+		const target = items.find(item => item.value === value && !item.model?.info?.meta?.hidden)
+			?? items.find(item => loaded.has(runtimeId(item)) && !item.model?.info?.meta?.hidden);
+		const index = target ? list.findIndex(item => item.value === target.value) : -1;
+		if (index < 0 && target && !searchValue && modelFilter === 'favorites') {
+			modelFilter = 'all';
+			return;
+		}
+		const row = node.querySelectorAll<HTMLElement>('[data-model-selector-row]')[index];
+		if ((index >= 0 && !row) || (index < 0 && refreshing)) return;
+		openingScroll = refreshing;
+		if (row) node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+		else node.scrollTop = 0;
+	}
+	$: if (openingScroll && show && listContainer && (value || $modelAvailability.known)) {
+		const node = listContainer, list = filteredItems, loaded = loadedIds, pending = catalogPending || openingAvailabilityPending;
+		tick().then(() => revealLoaded(node, list, loaded, pending));
+	}
 	const fitLoadSettings = (node: HTMLElement) => {
 		let frame = 0;
 		const update = () => {
@@ -431,9 +453,12 @@
 <DropdownMenu.Root
 	bind:open={show}
 	onOpenChange={async (open) => {
+		openingScroll = open;
+		const sequence = ++openingSequence;
 		if (!open) return;
 		void refreshCatalog();
-		void refreshModelAvailability();
+		openingAvailabilityPending = true;
+		void refreshModelAvailability().finally(() => { if (openingSequence === sequence) openingAvailabilityPending = false; });
 		searchValue = '';
 		window.setTimeout(() => document.getElementById('model-search-input')?.focus(), 0);
 
@@ -488,13 +513,14 @@
 			{#if searchEnabled}
 				<div class="relative flex items-center gap-3 px-3 py-2 border-b border-gray-100 dark:border-gray-700/60">
 					{#if showLoadSettings}
-						<span class="min-w-0 flex-1 text-sm font-semibold text-gray-700 dark:text-gray-200">{$i18n.t('Predefinições')}</span>
+						<span class="min-w-0 flex-1 truncate text-sm font-semibold text-gray-700 dark:text-gray-200">{$i18n.t('Predefinições')}</span>
 					{:else}
 					<div class="flex min-w-0 flex-1 items-center gap-3">
 					<Search className="size-4 shrink-0 text-gray-500 dark:text-gray-400" />
 					<input
 						id="model-search-input"
 						bind:value={searchValue}
+						on:input={() => { openingScroll = false; }}
 						class="min-w-0 flex-1 text-sm bg-transparent outline-hidden placeholder-gray-400 dark:placeholder-gray-500"
 						placeholder={searchPlaceholder}
 						autocomplete="off"
@@ -532,7 +558,7 @@
 								<Tooltip content={$i18n.t(filter.label)}>
 									<button type="button" aria-label={$i18n.t(filter.label)} aria-pressed={modelFilter === filter.id}
 										class="flex size-7 items-center justify-center rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 {modelFilter === filter.id ? 'bg-gray-100 dark:bg-gray-700/60 text-gray-900 dark:text-white' : ''}"
-										on:click|stopPropagation={() => { modelFilter = filter.id; }}>
+										on:click|stopPropagation={() => { openingScroll = false; modelFilter = filter.id; }}>
 										<svelte:component this={filter.icon} className="size-4" />
 									</button>
 								</Tooltip>
@@ -568,6 +594,8 @@
 						bind:this={listContainer}
 						use:fitModelRows
 						use:modelGridWheel
+						on:wheel|passive={() => { openingScroll = false; }}
+						on:pointerdown={() => { openingScroll = false; }}
 						on:mousemove={() => { keyboardNavigation = false; }}
 					>
 						{#each filteredItems as item, index (item.value)}

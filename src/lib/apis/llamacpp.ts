@@ -90,7 +90,6 @@ export interface LocalModel {
 	speculative_decoding: string | null;
 	token_prediction: string | null;
 	speculative_method?: 'off' | 'ngram' | 'mtp' | null;
-	context_shift: string | null;
 }
 
 export interface LocalVramGpu {
@@ -290,7 +289,6 @@ export const loadLocalModel = async (
 	cache_type: string = 'f16',
 	speculative_decoding: string = 'default',
 	token_prediction: string = 'off',
-	context_shift: string = 'off',
 	display_name?: string,
 	prioritize_gpu: boolean = false
 ): Promise<any> => {
@@ -322,7 +320,6 @@ export const loadLocalModel = async (
 				cache_type,
 				speculative_decoding,
 				token_prediction,
-				context_shift,
 				prioritize_gpu
 			})
 		});

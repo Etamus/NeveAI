@@ -22,7 +22,7 @@ def load_manager():
     info = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == '_LoadedModelInfo')
     ns = dict(asyncio=asyncio, httpx=httpx, json=json, time=time, Optional=Optional, primary_gpu_work=primary_gpu_work,
               log=logging.getLogger(__name__), _normalize_llamacpp_error_message=lambda value: value,
-              _normalize_context_shift=lambda value: value, _normalize_token_prediction=lambda value: value,
+              _normalize_token_prediction=lambda value: value,
               _normalize_speculative_decoding=lambda value: value)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[info, cls], type_ignores=[])), str(path), 'exec'), ns)
     manager = ns['LocalModelManager']()

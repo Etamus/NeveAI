@@ -413,8 +413,8 @@
 
 	import { getVideoGenerationFeatures } from '$lib/utils/videoGeneration';
 	import { standaloneMedia } from '$lib/utils/standaloneMedia';
-	const editMessage = async (messageId, { content, files }, submit = true) => {
-		const mediaFeatures=history.messages[messageId]?.standalone_media_features;
+	const editMessage = async (messageId, { content, files, meshFeatures = null }, submit = true) => {
+		const mediaFeatures=meshFeatures ?? history.messages[messageId]?.standalone_media_features;
 		const editingLesson = history.messages[messageId]?.guided_learning === true;
 		if ((selectedModels ?? []).filter((id) => id).length === 0 && !standaloneMedia(mediaFeatures)) {
 			toast.error($i18n.t('Model not selected'));

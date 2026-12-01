@@ -20,7 +20,7 @@ try {
     await page.route('**/llamacpp/vram',route=>route.fulfill({json:cpu}));
     await page.route('**/llamacpp/models',async route=>{
       const modelNames=['Alpha','Beta','Gamma'];
-      await route.fulfill({json:{models:modelNames.map((name,i)=>({id:`local/${name}`,filename:`${name}.gguf`,file_size:1000000000,file_size_human:'1 GB',is_loaded:i===0,loaded_at:100,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off',context_shift:'off'}))}});
+      await route.fulfill({json:{models:modelNames.map((name,i)=>({id:`local/${name}`,filename:`${name}.gguf`,file_size:1000000000,file_size_human:'1 GB',is_loaded:i===0,loaded_at:100,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off'}))}});
     });
     await page.goto('http://localhost:5195/__ram_test',{waitUntil:'networkidle',timeout:120000});
     await page.waitForFunction(()=>window.__availabilityFixture);

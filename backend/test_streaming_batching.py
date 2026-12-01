@@ -282,7 +282,7 @@ class StreamingBatchTests(ReasoningStreamTests):
             self.assertEqual(result["finish_reason"], "context_limit")
             self.assertEqual(result["content"], "Partial answer")
 
-    async def test_last_shared_usage_saved_and_emitted_after_peers_finish(self):
+    async def test_peak_simultaneous_usage_saved_and_emitted_after_peers_finish(self):
         reading = self.scope["SharedContextReading"]
         peers = [reading() for _ in range(5)]
         uid = self.scope["user"].id
@@ -309,10 +309,10 @@ class StreamingBatchTests(ReasoningStreamTests):
             ongoing = next(frame["data"] for frame in self.frames if not frame["data"].get("done")
                            and frame["data"].get("usage", {}).get("total_tokens") == 355)
             for result in (ongoing, self.saved[-1], self.frames[-1]["data"]):
-                self.assertEqual(result["usage"]["last_shared_tokens"], 1230)
+                self.assertEqual(result["usage"]["peak_context_tokens"], 1450)
                 self.assertEqual(result["usage"]["total_tokens"], 355)
             self.assertTrue(any(f["data"].get("usage", {}).get("total_tokens") == 351 and
-                                f["data"]["usage"]["last_shared_tokens"] == 1230 for f in self.frames))
+                                f["data"]["usage"]["peak_context_tokens"] == 1450 for f in self.frames))
         finally:
             for peer in peers:
                 peer.close()

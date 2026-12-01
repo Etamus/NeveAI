@@ -130,7 +130,7 @@ try:
         models = api("GET", "/llamacpp/models").json()["models"]
         candidate = next(item for item in models if "Qwen3.5" in item["filename"] and "9B" in item["filename"])
         loaded_model = api("POST", "/llamacpp/models/load", json={"filename": candidate["filename"], "n_gpu_layers": -1,
-                           "n_ctx": 8192, "cache_type": "q8_0", "context_shift": "off", "speculative_decoding": "off", "token_prediction": "off"}).json()
+                           "n_ctx": 8192, "cache_type": "q8_0", "speculative_decoding": "off", "token_prediction": "off"}).json()
         model = loaded_model.get("id") or candidate["id"]
         test_model = model
     source, _ = chat_case("pdf-create", [{"role": "user", "content": "Crie um PDF sobre batatas com exatamente tres paragrafos curtos, sem listas."}], {"file_generation": True})

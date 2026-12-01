@@ -1,4 +1,4 @@
-export type TokenTotals = { own: number; shared: number; liveShared: number };
+export type TokenTotals = { own: number; liveShared: number };
 
 // Sample both parts of the same meter together, without throttling generation.
 export function createTokenTotalSampler(publish: (totals: TokenTotals) => void, interval = 2000) {
@@ -6,7 +6,7 @@ export function createTokenTotalSampler(publish: (totals: TokenTotals) => void, 
 	let initialized = false;
 	let displayed: TokenTotals | undefined;
 	let pending: TokenTotals;
-	const changed = () => displayed?.own !== pending.own || displayed.shared !== pending.shared ||
+	const changed = () => displayed?.own !== pending.own ||
 		displayed.liveShared !== pending.liveShared;
 	let nextAt = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -19,11 +19,14 @@ export function createTokenTotalSampler(publish: (totals: TokenTotals) => void, 
 		initialized = true;
 	};
 	return {
-		update(nextKey: unknown, totals: TokenTotals, active: boolean) {
-			pending = totals;
+		update(nextKey: unknown, totals: TokenTotals, active: boolean, capacity?: number | null) {
+			// A malformed local reading must not replace the last valid count for this reply.
+			pending = capacity && totals.own > capacity && nextKey === key && pending?.own <= capacity
+				? {...totals, own: pending.own} : totals;
 			const firstOwn = !displayed?.own && totals.own > 0;
 			const firstShared = !displayed?.liveShared && totals.liveShared;
-			if (!initialized || nextKey !== key || !active || firstOwn || firstShared) {
+			const released = displayed && totals.liveShared < displayed.liveShared;
+			if (!initialized || nextKey !== key || !active || firstOwn || firstShared || released) {
 				key = nextKey;
 				emit();
 			} else if (changed() && !timer) {

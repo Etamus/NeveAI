@@ -19,6 +19,7 @@
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
 	import { interruptedIntegrationStatus } from '$lib/utils/chatInterruption';
 	import { pendingVideoGenerationStatus } from '$lib/utils/videoGeneration';
+	import { isWaitingForHardware } from '$lib/utils/chatUsage';
 	import { legacyLearningId } from '$lib/utils/guidedLearning';
 
 	import Name from './Name.svelte';
@@ -250,7 +251,9 @@
 		!isGeneratedMediaResponse && !(message?.statusHistory ?? []).some((status) =>
 			['stable_diffusion', 'video_generation', 'music_generation'].includes(status?.action)
 		);
-	$: pendingVideoStatus = pendingVideoGenerationStatus(message, history?.messages?.[message?.parentId]);
+	$: waitingForHardware = isWaitingForHardware(message);
+	$: pendingVideoStatus = waitingForHardware || (message.pending_video_admission && !message.statusHistory?.length)
+		? null : pendingVideoGenerationStatus(message, history?.messages?.[message?.parentId]);
 	$: latestVisualGenerationStatus = [...(message?.statusHistory ?? [])]
 		.reverse()
 		.find((status) => ['stable_diffusion', 'video_generation'].includes(status?.action)) ?? pendingVideoStatus;
@@ -591,13 +594,17 @@
 			<div>
 				<div class="chat-{message.role} w-full min-w-full markdown-prose">
 					<div>
-						{#if interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)}
+						{#if waitingForHardware}
+							<div role="status" data-hardware-wait class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
+								<Skeleton size="sm" /><span>{$i18n.t('Waiting for resources...')}</span>
+							</div>
+						{:else if interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)}
 							<div class="mt-1 pl-3">
-								<StatusHistory statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : otherStatuses?.length ? otherStatuses : pendingVideoStatus ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : []} />
+								<StatusHistory statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : pendingVideoStatus && !otherStatuses?.some(s => !s.hidden) ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : otherStatuses ?? []} />
 							</div>
 						{/if}
 
-						{#if showVisualGenerationProgress}
+						{#if !waitingForHardware && showVisualGenerationProgress}
 							<div class="my-1 w-full">
 								<GeneratedMediaProgress
 									kind={latestVisualGenerationStatus.action === 'video_generation' ? 'video' : 'image'}
@@ -611,7 +618,7 @@
 							</div>
 						{/if}
 
-						{#if showMeshProgress}
+						{#if !waitingForHardware && showMeshProgress}
 							<div class="my-1 w-full">
 								<GeneratedMediaProgress kind="model3d" progress={meshStatus?.progress ?? 0} />
 							</div>
@@ -767,7 +774,7 @@
 							class="w-full flex flex-col relative {edit ? 'hidden' : ''}"
 							id="response-content-container"
 						>
-							{#if !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((model?.info?.meta?.capabilities?.status_updates ?? true) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
+							{#if !waitingForHardware && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((model?.info?.meta?.capabilities?.status_updates ?? true) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
 								<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
 							{:else if (message.content ?? '').trim() !== '' && message.error !== true}
 								<!-- always show message contents even if there's an error -->

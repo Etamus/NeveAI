@@ -96,7 +96,7 @@ try:
     if not current:
         candidate = loaded[0] if loaded else next(item for item in api("GET", "/llamacpp/models").json()["models"]
                                                   if "Qwen3.5" in item["filename"] and "9B" in item["filename"])
-        payload = {key:candidate[key] for key in ("filename","n_ctx","n_gpu_layers","cache_type","context_shift","speculative_decoding","token_prediction") if key in candidate}
+        payload = {key:candidate[key] for key in ("filename","n_ctx","n_gpu_layers","cache_type","speculative_decoding","token_prediction") if key in candidate}
         payload.setdefault("n_ctx",8192)
         payload.setdefault("n_gpu_layers",-1)
         response = api("POST", "/llamacpp/models/load", json=payload).json()

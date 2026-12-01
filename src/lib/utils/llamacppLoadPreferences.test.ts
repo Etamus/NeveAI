@@ -13,7 +13,6 @@ import {
 	setResponseSpeed,
 	setLocalModelTokenPredictionPreference,
 	setLocalModelSpeculativePreference,
-	setLocalModelContextShiftPreference,
 	setLocalModelContextPreference,
 	setLocalModelVisionPreference,
 	setLocalModelCachePreference,
@@ -32,9 +31,8 @@ beforeEach(() => {
 });
 
 describe('Context compaction preference', () => {
-	it.each(['on', 'off'] as const)('is opt-in and independent of context shift %s', (shift) => {
+	it('is opt-in and independent of the load profile', () => {
 		expect(getContextCompactionPreference()).toBe(false);
-		setLocalModelContextShiftPreference(shift);
 		const before = getLocalModelLoadPreferences();
 		setContextCompactionPreference(true);
 		expect(getContextCompactionPreference()).toBe(true);
@@ -71,24 +69,19 @@ describe('Speculative decoding method and independent activation', () => {
 		expect(getLocalModelLoadPreferences()).toEqual(before);
 		expect(getSpeculativeMethod()).toBe(method);
 	});
-	it('preserves saved activation and method through context shift and initialization', () => {
+	it('ignores the retired preference without disabling the saved method', () => {
 		initializeSpeculativePreferences();
 		setSpeculativeMethod('mtp');setSpeculativeSpeedEnabled(true);
-		setLocalModelContextShiftPreference('on');
+		localStorage.setItem('llamacpp_context_shift', 'on');
 		initializeSpeculativePreferences();
-		expect(isSpeculativeSpeedEnabled()).toBe(false);
-		expect(getLocalModelLoadPreferences()).toMatchObject({ speculative: 'off', tokenPrediction: 'off' });
-		setSpeculativeSpeedEnabled(false);
-		setLocalModelContextShiftPreference('off');
+		expect(getLocalModelLoadPreferences().tokenPrediction).toBe('on');
 		expect(isSpeculativeSpeedEnabled()).toBe(true);
 		expect(getSpeculativeMethod()).toBe('mtp');
 	});
 	it.each(['fast', 'high', 'low'])('migrates legacy %s to enabled Auto without touching unrelated settings', (mode) => {
 		if(mode === 'fast')localStorage.setItem('neveai.responseSpeed', mode);
 		else localStorage.setItem('llamacpp_speculative_decoding', mode);
-		setLocalModelContextShiftPreference('on');
 		initializeSpeculativePreferences();
-		setLocalModelContextShiftPreference('off');
 		expect(getSpeculativeMethod()).toBe('auto');
 		expect(isSpeculativeSpeedEnabled()).toBe(true);
 		expect(getLocalModelLoadPreferences().tokenPrediction).toBe('auto');
@@ -115,21 +108,12 @@ describe('GPU execution preference', () => {
 });
 
 describe('Independent acceleration controls', () => {
-	it.each(['normal', 'de', 'mtp'] as const)('explicit reset clears saved %s even during context shift', (mode) => {
+	it.each(['normal', 'de', 'mtp'] as const)('explicit reset clears saved %s', (mode) => {
 		setLocalModelAccelerationMode(mode);
 		setLocalModelContextPreference(8192);
-		setLocalModelContextShiftPreference('on');
-		setLocalModelAccelerationMode('normal', { reset: true });
+		setLocalModelAccelerationMode('normal');
 		expect(getLocalModelAccelerationMode()).toBe('normal');
-		expect(getLocalModelLoadPreferences()).toMatchObject({ context: 8192, contextShift: 'on' });
-		setLocalModelContextShiftPreference('off');
-		expect(getLocalModelAccelerationMode()).toBe('normal');
-	});
-	it('cannot bypass the context shift lock to enable acceleration during reset', () => {
-		setLocalModelContextShiftPreference('on');
-		setLocalModelAccelerationMode('mtp', { reset: true });
-		setLocalModelContextShiftPreference('off');
-		expect(getLocalModelAccelerationMode()).toBe('normal');
+		expect(getLocalModelLoadPreferences().context).toBe(8192);
 	});
 	it('defaults speed to normal', () => {
 		expect(getLocalModelAccelerationMode()).toBe('normal');
@@ -152,29 +136,6 @@ describe('Independent acceleration controls', () => {
 			});
 		}
 		expect(observed).toHaveLength(6);
-	});
-	it.each(['normal', 'de', 'mtp'] as const)('context shift blocks speed %s', (mode) => {
-		setLocalModelAccelerationMode('de');
-		setLocalModelContextShiftPreference('on');
-		setLocalModelAccelerationMode(mode);
-		expect(getLocalModelAccelerationMode()).toBe('normal');
-		expect(getLocalModelLoadPreferences()).toMatchObject({speculative: 'off', tokenPrediction: 'off'});
-		setLocalModelContextShiftPreference('off');
-		expect(getLocalModelAccelerationMode()).toBe('de');
-	});
-	it.each(['normal', 'de', 'mtp'] as const)('restores %s across repeated context-shift cycles', (mode) => {
-		setLocalModelAccelerationMode(mode);
-		for (const unlock of ['off', 'default'] as const) {
-			setLocalModelContextShiftPreference('on');
-			setLocalModelContextShiftPreference('on');
-			expect(getLocalModelAccelerationMode()).toBe('normal');
-			setLocalModelAccelerationMode('normal');
-			setLocalModelAccelerationMode('de');
-			setLocalModelAccelerationMode('mtp');
-			setLocalModelTokenPredictionPreference('default');
-			setLocalModelContextShiftPreference(unlock);
-			expect(getLocalModelAccelerationMode()).toBe(mode);
-		}
 	});
 	it('migrates legacy low to DE and keeps legacy MTP priority', () => {
 		localStorage.setItem('llamacpp_speculative_decoding', 'low');
@@ -218,9 +179,7 @@ describe('Independent acceleration controls', () => {
 		setLocalModelTokenPredictionPreference('off');
 		expect(getLocalModelLoadPreferences().tokenPrediction).toBe('off');
 		setLocalModelTokenPredictionPreference('default');
-		setLocalModelContextShiftPreference('on');
-		setLocalModelTokenPredictionPreference('default');
-		expect(getLocalModelLoadPreferences().tokenPrediction).toBe('off');
+		expect(getLocalModelLoadPreferences().tokenPrediction).toBe('default');
 	});
 	it('defaults prediction and speculative acceleration to inactive', () => {
 		expect(getLocalModelLoadPreferences()).toMatchObject({
@@ -242,47 +201,10 @@ describe('Independent acceleration controls', () => {
 		setLocalModelSpeculativePreference('high');
 		expect(getLocalModelLoadPreferences().speculative).toBe('high');
 	});
-	it.each(['prediction', 'speculative'])('context shift masks and preserves %s', (mode) => {
-		if (mode === 'prediction') setResponseSpeed('fast');
-		else setLocalModelSpeculativePreference('high');
-		setLocalModelContextShiftPreference('on');
-		setResponseSpeed('fast');
-		setLocalModelSpeculativePreference('high');
-		expect(getLocalModelLoadPreferences()).toMatchObject({
-			contextShift: 'on',
-			tokenPrediction: 'off',
-			speculative: 'off'
-		});
-		expect(localStorage.getItem('neveai.responseSpeed')).toBe(mode === 'prediction' ? 'fast' : null);
-		expect(localStorage.getItem('llamacpp_speculative_decoding')).toBe(mode === 'prediction' ? 'off' : 'high');
-	});
-	it.each(['off', 'default'] as const)(
-		'context shift %s restores saved prediction',
-		(mode) => {
-			setResponseSpeed('fast');
-			setLocalModelContextShiftPreference('on');
-			setLocalModelContextShiftPreference(mode);
-			expect(getLocalModelLoadPreferences()).toMatchObject({
-				tokenPrediction: 'on',
-				speculative: 'off'
-			});
-			expect(window.dispatchEvent).toHaveBeenLastCalledWith(
-				expect.objectContaining({ type: RESPONSE_SPEED_CHANGED })
-			);
-			setResponseSpeed('normal');
-			setLocalModelSpeculativePreference('high');
-			expect(getLocalModelLoadPreferences().speculative).toBe('high');
-		}
-	);
 	it('masks conflicting legacy state on read', () => {
 		localStorage.setItem('neveai.responseSpeed', 'fast');
 		localStorage.setItem('llamacpp_speculative_decoding', 'high');
 		expect(getLocalModelLoadPreferences().speculative).toBe('off');
-		localStorage.setItem('llamacpp_context_shift', 'on');
-		expect(getLocalModelLoadPreferences()).toMatchObject({
-			tokenPrediction: 'off',
-			speculative: 'off'
-		});
 	});
 	it('load controls do not own speculation', () => {
 		setLocalModelSpeculativePreference('high');
@@ -298,17 +220,5 @@ describe('Independent acceleration controls', () => {
 		});
 		setLocalModelSpeculativePreference('off');
 		expect(getLocalModelLoadPreferences().context).toBe(8192);
-	});
-	it.each(['on', 'off'] as const)('load controls leave context shift %s untouched', (state) => {
-		setLocalModelContextShiftPreference(state);
-		setLocalModelContextPreference(32768);
-		setLocalModelVisionPreference('no');
-		setLocalModelCachePreference('q4_0');
-		expect(getLocalModelLoadPreferences().contextShift).toBe(state);
-		localStorage.setItem(
-			'llamacpp_load_preference_user_snapshot',
-			JSON.stringify({ contextShift: state === 'on' ? 'off' : 'on' })
-		);
-		expect(getLocalModelLoadPreferences().contextShift).toBe(state);
 	});
 });

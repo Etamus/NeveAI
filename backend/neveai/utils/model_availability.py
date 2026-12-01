@@ -19,11 +19,13 @@ def media_is_busy():
 
 def get_model_availability():
     from neveai.routers.llamacpp import model_manager
+    from neveai.utils.chat_hardware import chat_hardware
 
     return {
         "epoch": _epoch,
         "revision": _revision,
         "busy": _pending > 0,
+        "standalone_media_active": chat_hardware.standalone_media_active(),
         "loaded_models": [] if _pending else model_manager.get_loaded_models(),
     }
 

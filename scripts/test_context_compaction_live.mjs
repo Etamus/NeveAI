@@ -37,7 +37,7 @@ while p:
 print(json.dumps(out[::-1]))`],{encoding:'utf8'}));
  const nativeCount=await count(messages);assert(nativeCount>=11469&&nativeCount<14000,nativeCount);
  browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});
- await page.addInitScript(()=>{localStorage.setItem('neveai.language','pt-BR');for(const [k,v] of Object.entries({llamacpp_load_context:'16384',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'true',llamacpp_speculative_decoding:'off',llamacpp_context_shift:'off'}))localStorage.setItem(k,v)});
+ await page.addInitScript(()=>{localStorage.setItem('neveai.language','pt-BR');for(const [k,v] of Object.entries({llamacpp_load_context:'16384',llamacpp_load_vision:'no',llamacpp_cache_type:'q8_0',llamacpp_prioritize_gpu:'true',llamacpp_speculative_decoding:'off'}))localStorage.setItem(k,v)});
  page.on('pageerror',e=>errors.push(e.message));
  page.on('websocket',s=>s.on('framereceived',({payload})=>{
   if(typeof payload!=='string'||!payload.startsWith('42['))return;
@@ -55,28 +55,26 @@ print(json.dumps(out[::-1]))`],{encoding:'utf8'}));
  });
  await page.goto(base+'/?temporary-chat=true&models='+encodeURIComponent(model),{waitUntil:'networkidle',timeout:90000});
  await page.locator('#chat-input').waitFor();
- for(const shift of saved?['off']:['off','on']){
-  await request('/llamacpp/models/load',{...config,context_shift:shift});
-  for(const enabled of saved?[false,true]:[false,true,true,false]){
-   active={shift,enabled,start:Date.now(),nativeCount};records.push(active);
-   await page.locator('#chat-input').fill(`Temporary context compaction test ${records.length}`);
-   await page.locator('#send-message-button').click();
-   const deadline=Date.now()+120000;
-   while(!active.done&&Date.now()<deadline)await page.waitForTimeout(150);
-   assert(active.done,JSON.stringify(active));
-   if(saved){
-    assert.equal(active.finish_reason,enabled?'stop':'length');
-    if(enabled)assert.match(active.content,/<\/html>\s*\n```/i);
-   }else{
-    assert.equal(active.finish_reason,'stop');
-    assert.match(active.content,/MAGENTA_873/);assert.match(active.content,/37/);assert.match(active.content,/portugu[eê]s/i);assert.match(active.content,/acess/i);
-   }
-   const input=active.usage.input_tokens;
-   assert(Number.isFinite(input),JSON.stringify(active.usage));
-   if(enabled)assert(input<nativeCount*(saved?.9:.65),`Expected actual savings, got ${input}/${nativeCount}`);
-   else assert(Math.abs(input-nativeCount)<32,`Disabled must send full transcript: ${input}/${nativeCount}`);
-   console.log('PASS',shift,enabled,input,'of',nativeCount,active.seconds,'s');
+ await request('/llamacpp/models/load',config);
+ for(const enabled of saved?[false,true]:[false,true,true,false]){
+  active={enabled,start:Date.now(),nativeCount};records.push(active);
+  await page.locator('#chat-input').fill(`Temporary context compaction test ${records.length}`);
+  await page.locator('#send-message-button').click();
+  const deadline=Date.now()+120000;
+  while(!active.done&&Date.now()<deadline)await page.waitForTimeout(150);
+  assert(active.done,JSON.stringify(active));
+  if(saved){
+   assert.equal(active.finish_reason,enabled?'stop':'length');
+   if(enabled)assert.match(active.content,/<\/html>\s*\n```/i);
+  }else{
+   assert.equal(active.finish_reason,'stop');
+   assert.match(active.content,/MAGENTA_873/);assert.match(active.content,/37/);assert.match(active.content,/portugu[eê]s/i);assert.match(active.content,/acess/i);
   }
+  const input=active.usage.input_tokens;
+  assert(Number.isFinite(input),JSON.stringify(active.usage));
+  if(enabled)assert(input<nativeCount*(saved?.9:.65),`Expected actual savings, got ${input}/${nativeCount}`);
+  else assert(Math.abs(input-nativeCount)<32,`Disabled must send full transcript: ${input}/${nativeCount}`);
+  console.log('PASS',enabled,input,'of',nativeCount,active.seconds,'s');
  }
  assert.deepEqual(errors,[]);assert.deepEqual(await request('/api/v1/chats/'),chatsBefore);
  await page.screenshot({path:`logs/context-compaction-live${saved?'-code':''}.png`});
@@ -85,5 +83,6 @@ print(json.dumps(out[::-1]))`],{encoding:'utf8'}));
 finally{
  await browser?.close();
  assert.deepEqual((await request('/api/tasks')).tasks,[]);
- await request('/llamacpp/models/load',{...config,context_shift:original.models[0].context_shift});
+ const previous=original.models[0];
+ await request('/llamacpp/models/load',{...previous,n_ctx:previous.context_auto?0:previous.n_ctx});
 }

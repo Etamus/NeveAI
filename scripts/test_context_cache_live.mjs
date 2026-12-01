@@ -18,7 +18,7 @@ try{
  const chatsBefore=await(await fetch(base+'/api/v1/chats/')).json();
  browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});
  await page.addInitScript(()=>{
-  for(const [key,value] of Object.entries({'neveai.language':'pt-BR','llamacpp_load_context':'16384','llamacpp_load_vision':'no','llamacpp_cache_type':'q8_0','llamacpp_prioritize_gpu':'true','llamacpp_speculative_decoding':'off','llamacpp_context_shift':'off','neveai.responseSpeed':'normal'}))localStorage.setItem(key,value);
+  for(const [key,value] of Object.entries({'neveai.language':'pt-BR','llamacpp_load_context':'16384','llamacpp_load_vision':'no','llamacpp_cache_type':'q8_0','llamacpp_prioritize_gpu':'true','llamacpp_speculative_decoding':'off','neveai.responseSpeed':'normal'}))localStorage.setItem(key,value);
  });
  await page.route('**/llamacpp/models/load',route=>{
   const request=route.request().postDataJSON();

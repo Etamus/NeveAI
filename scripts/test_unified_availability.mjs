@@ -23,7 +23,7 @@ try {
   page.setDefaultTimeout(20000);await installMobileOfflineApi(page);
   await page.route('**/llamacpp/status',route=>route.fulfill({json:{server_binary_exists:true,automatic_context:true}}));
   await page.route('**/llamacpp/vram',route=>route.fulfill({json:{available:true,source:'nvidia-smi',total:17179869184,used:4294967296,free:12884901888,total_human:'16 GB',used_human:'4 GB',free_human:'12 GB',gpus:[]}}));
-  let pending=[];let catalog=['Alpha','Beta','Gamma'].map((name,i)=>({id:`local/${name}`,filename:`${name}.gguf`,file_size:1000000000,file_size_human:'1 GB',is_loaded:i===0,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off',context_shift:'off'}));let state={epoch:'fixture',revision:0,busy:false,loaded_models:[]};let hold=false;
+  let pending=[];let catalog=['Alpha','Beta','Gamma'].map((name,i)=>({id:`local/${name}`,filename:`${name}.gguf`,file_size:1000000000,file_size_human:'1 GB',is_loaded:i===0,n_ctx:8192,n_gpu_layers:-1,cache_type:'q8_0',mmproj_filename:'',speculative_decoding:'off',token_prediction:'off'}));let state={epoch:'fixture',revision:0,busy:false,loaded_models:[]};let hold=false;
   await page.route('**/llamacpp/media-state',async route=>{
    const captured=structuredClone(state);
    if(hold) await new Promise(resolve=>pending.push(resolve));

@@ -83,7 +83,7 @@ def run(label, features, cancel=False):
             time.sleep(0.5)
         assert saw_standby and restored, {"label": label, "events": events[chat][-5:]}
         after = loaded()
-        for key in ["id", "filename", "n_ctx", "n_gpu_layers", "cache_type", "speculative_decoding", "token_prediction", "context_shift", "mmproj_filename", "context_auto"]:
+        for key in ["id", "filename", "n_ctx", "n_gpu_layers", "cache_type", "speculative_decoding", "token_prediction", "mmproj_filename", "context_auto"]:
             assert before[0].get(key) == after[0].get(key), (key, before, after)
         record = api("GET", "/api/v1/chats/"+chat).json()["chat"]["history"]["messages"]["answer"]
         created_files.update(item["id"] for item in record.get("files", []))
@@ -109,7 +109,7 @@ try:
     assert not api("GET", "/api/tasks").json()["tasks"]
     if not loaded():
         api("POST", "/llamacpp/models/load", json={"filename": "Qwen3.5 9B MTP UDQ4_K_XL.gguf",
-            "n_gpu_layers": -1, "n_ctx": 8192, "cache_type": "q8_0", "context_shift": "off",
+            "n_gpu_layers": -1, "n_ctx": 8192, "cache_type": "q8_0",
             "speculative_decoding": "off", "token_prediction": "off"})
     user = api("GET", "/api/v1/auths/").json()
     socket.connect(BASE, socketio_path="ws/socket.io", auth={"token": user["token"]}, transports=["websocket"])

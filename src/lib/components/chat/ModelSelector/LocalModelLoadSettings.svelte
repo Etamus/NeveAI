@@ -9,6 +9,7 @@
 	const helpTooltip = { trigger: 'mouseenter', delay: [slowTooltipDelay, 0] as [number, number], duration: [100, 0] as [number, number] };
 	import {
 		getLocalModelLoadPreferences,
+
 		getContextCompactionPreference,
 		setContextCompactionPreference,
 		getSpeculativeMethod,
@@ -18,8 +19,6 @@
 		LOCAL_MODEL_CONTEXT_OPTIONS,
 		getVisionPreferenceLabel,
 		getCachePreferenceLabel,
-		getContextShiftPreferenceLabel,
-		setLocalModelContextShiftPreference,
 		setLocalModelContextPreference,
 		setLocalModelVisionPreference,
 		setLocalModelCachePreference,
@@ -38,11 +37,10 @@
 	let compactionEnabled = getContextCompactionPreference();
 	let speculativeMethod = getSpeculativeMethod();
 	const speculativeMethods: SpeculativeMethod[] = ['auto', 'ngram', 'mtp'];
-	type Preferences = typeof preferences;
+	type Preferences = ReturnType<typeof getLocalModelLoadPreferences>;
 	const fieldHelp = {
 		cache: 'Compresses the attention cache to save memory, with a possible loss of precision.',
 		vision: 'Loads the visual encoder on compatible models so they can interpret images.',
-		contextShift: 'Discards older tokens when the context fills up so generation can continue.'
 	};
 	const fields = [
 		{
@@ -56,27 +54,17 @@
 			label: 'Visão multimodal',
 			options: ['yes', 'no'],
 			format: getVisionPreferenceLabel
-		},
-		{
-			key: 'contextShift',
-			label: 'Deslocamento contextual',
-			options: ['default', 'on', 'off'],
-			format: getContextShiftPreferenceLabel
 		}
 	] as const;
 	$: visionEnabled = preferences.vision === 'yes';
-	$: contextShiftEnabled = preferences.contextShift === 'on';
 	$: gpuPriorityEnabled = preferences.prioritizeGpu;
 
 	function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
-		if (key === 'contextShift') {
-			setLocalModelContextShiftPreference(value as Preferences['contextShift']);
-		} else {
-			if (key === 'context') setLocalModelContextPreference(value as Preferences['context']);
-			else if (key === 'vision') setLocalModelVisionPreference(value as Preferences['vision']);
-			else if (key === 'cache') setLocalModelCachePreference(value as Preferences['cache']);
-			window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
-		}
+		if (key === 'context') setLocalModelContextPreference(value as Preferences['context']);
+		else if (key === 'vision') setLocalModelVisionPreference(value as Preferences['vision']);
+		else if (key === 'cache') setLocalModelCachePreference(value as Preferences['cache']);
+		else if (key === 'prioritizeGpu') { setLocalModelGpuPriorityPreference(Boolean(value)); return; }
+		window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 	}
 	function cycle(key: Exclude<keyof Preferences, 'prioritizeGpu'>, options: readonly (string | number)[]) {
 		const index = options.indexOf(preferences[key]);
@@ -157,20 +145,18 @@
 				class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0"
 			>
 				<Tooltip content={$i18n.t(fieldHelp[field.key])} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
-					{#if field.key === 'vision' || field.key === 'contextShift' || preferences[field.key] === field.options[0]}
+					{#if field.key === 'vision' || preferences[field.key] === field.options[0]}
 						<span id={`load-setting-${field.key}-label`} class={labelClass}>{$i18n.t(field.label)}</span>
 					{:else}
 						<button
 							type="button"
 							class={resetClass}
-							on:click={() => update(field.key, field.options[0])}>{$i18n.t(field.label)}</button
+							id={`load-setting-${field.key}-label`} on:click={() => update(field.key, field.options[0])}>{$i18n.t(field.label)}</button
 						>
 					{/if}
 				</Tooltip>
 				{#if field.key === 'vision'}
 					<div class="shrink-0"><Switch id="load-setting-vision" ariaLabelledbyId="load-setting-vision-label" bind:state={visionEnabled} on:change={(e) => update('vision', e.detail ? 'yes' : 'no')} /></div>
-				{:else if field.key === 'contextShift'}
-					<div class="shrink-0"><Switch id="load-setting-contextShift" ariaLabelledbyId="load-setting-contextShift-label" bind:state={contextShiftEnabled} on:change={(e) => update('contextShift', e.detail ? 'on' : 'off')} /></div>
 				{:else}
 				<button
 					id={`load-setting-${field.key}`}
@@ -200,7 +186,7 @@
 			{/if}
 		{/each}
 		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			<Tooltip content={$i18n.t('Summarizes earlier messages to free up space in the conversation.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+			<Tooltip content={$i18n.t('Summarizes earlier messages to free up space in the context window.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
 				<span id="load-setting-compaction-label" class={labelClass}>{$i18n.t('Context compaction')}</span>
 			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
@@ -209,7 +195,7 @@
 			<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
 				<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
 			</Tooltip>
-			<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => setLocalModelGpuPriorityPreference(e.detail)} /></div>
+			<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
 		</div>
 	</div>
 </div>
