@@ -197,7 +197,6 @@ NeveAI/
 - **Execução de código Python** via Pyodide (WebAssembly, no browser)
 - **Geração e edição de imagens local** com Neve Image 2 (ComfyUI isolado em 8 passos) e Neve Image 2.6 (maior qualidade de edição)
 - **Criar modelo** com Neve3D, gerando um modelo pronto para uso em impressoras 3D, com visualização e ajustes direto da interface
-  Para usar várias vistas, comece pela **Frente**. **Direita** e **Esquerda** indicam para onde você move a câmera a partir da frente, não os lados anatômicos do objeto. Fotografe a cerca de 90° de cada lado e a 180° para **Trás**, mantendo altura, distância e enquadramento.
 - **Geração de músicas local** via Neve-Step 1.5 Turbo local, com orientação de estilo, letras em português e player integrado
 - **Geração de vídeos local** com Neve Video 1.5 (texto ou imagem de referência) e Neve Studio (editor de vídeo)
 - **Aprender:** Um tutor local para conversar, direcionado a ensinar sobre temas diversos
