@@ -64,10 +64,10 @@ def runtime_valid(state, runtime, full=False):
         return False
 
 
-def validate(config, full=False):
+def validate(config, full=False, *, allow_stale_source=False):
     try:
         state = json.loads((STORE / "installed.json").read_text(encoding="utf-8"))
-        if state["source_key"] != source_key(config) or state["runtime_version"] != config["runtime_version"]:
+        if state["runtime_version"] != config["runtime_version"] or (state["source_key"] != source_key(config) and not allow_stale_source):
             return False
         host = inside_store(STORE / state["host"])
         required = {str((host.parent / name).relative_to(STORE.resolve())).replace("\\", "/") for name in ("NeveAI.Window.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll")}
@@ -83,7 +83,7 @@ def validate(config, full=False):
         return False
 
 
-def setup():
+def setup(*, cached_host_only=False):
     if sys.platform != "win32" or os.environ.get("PROCESSOR_ARCHITEW6432", os.environ.get("PROCESSOR_ARCHITECTURE", "")).lower() not in {"amd64", "x64"}:
         raise RuntimeError("A janela do NeveAI requer Windows x64.")
     config = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -92,11 +92,17 @@ def setup():
     if validate(config, full=True):
         print("WebView2 Fixed e janela nativa ja estao integros.", flush=True)
         return
+    if cached_host_only and not validate(config, full=True, allow_stale_source=True):
+        raise RuntimeError("Os componentes instalados da janela precisam de reparacao.")
     STORE.mkdir(exist_ok=True)
     downloads = STORE / "downloads"
     downloads.mkdir(exist_ok=True)
-    download(config["runtime_url"], downloads / "runtime.cab", config["runtime_sha256"])
-    download(config["sdk_url"], downloads / "sdk.zip", config["sdk_sha256"])
+    if cached_host_only:
+        sdk_archive = downloads / "sdk.zip"
+        if not sdk_archive.is_file() or sha256(sdk_archive) != config["sdk_sha256"]:
+            raise RuntimeError("O SDK local da janela esta ausente ou invalido.")
+    else:
+        download(config["sdk_url"], downloads / "sdk.zip", config["sdk_sha256"])
     stage = inside_store(STORE / ("staging-" + uuid.uuid4().hex))
     stage.mkdir()
     try:
@@ -107,6 +113,9 @@ def setup():
         except (OSError, ValueError, KeyError, TypeError):
             reuse_runtime = False
         if not reuse_runtime:
+            if cached_host_only:
+                raise RuntimeError("O runtime da janela precisa de reparacao.")
+            download(config["runtime_url"], downloads / "runtime.cab", config["runtime_sha256"])
             runtime = inside_store(STORE / ("runtime-" + config["runtime_version"] + "-x64-" + uuid.uuid4().hex[:8]))
             unpack = stage / "runtime"
             unpack.mkdir()
@@ -167,10 +176,16 @@ def setup():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--refresh-host-if-stale", action="store_true")
     args = parser.parse_args()
-    if args.check:
-        sys.exit(0 if validate(json.loads(MANIFEST.read_text(encoding="utf-8"))) else 1)
+    if args.check or args.refresh_host_if_stale:
+        config = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        if validate(config):
+            sys.exit(0)
+        if args.check or not validate(config, allow_stale_source=True):
+            sys.exit(1)
     import msvcrt
     STORE.mkdir(exist_ok=True)
     with (STORE / "setup.lock").open("a+b") as lock:
@@ -189,7 +204,7 @@ if __name__ == "__main__":
                     raise RuntimeError("Outro instalador esta usando os componentes da janela.")
                 time.sleep(1)
         try:
-            setup()
+            setup(cached_host_only=args.refresh_host_if_stale)
         finally:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)

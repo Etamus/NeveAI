@@ -270,7 +270,7 @@ function Test-NeveInstallReady {
 	}
 
 	. (Join-Path $LauncherDir 'runtime-validation.ps1')
-	$health = Get-NeveRuntimeHealth $Root
+	$health = Get-NeveRuntimeHealth $Root -RefreshStaleHost:(-not $ValidateOnly -and -not $UpdateJob)
 	if (-not $health.Ok) {
 		Write-StartLog ("Runtime invalido: " + ($health.Missing -join '; '))
 		return $false

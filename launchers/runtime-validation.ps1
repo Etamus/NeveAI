@@ -7,7 +7,7 @@ function Stop-NeveRuntimeProbe([int]$ProcessId) {
     Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
 }
 
-function Get-NeveRuntimeHealth([string]$ProjectRoot, [ValidateRange(100,120000)][int]$TimeoutMs = 30000) {
+function Get-NeveRuntimeHealth([string]$ProjectRoot, [ValidateRange(100,120000)][int]$TimeoutMs = 30000, [switch]$RefreshStaleHost) {
     $missing = [System.Collections.Generic.List[string]]::new()
     foreach ($relative in @('.env', 'backend\neveai\venv\Scripts\python.exe', 'backend\neveai\venv\pyvenv.cfg',
         'llamacpp-server\bin\llama-server.exe', 'backend\neveai\frontend\index.html',
@@ -32,7 +32,8 @@ function Get-NeveRuntimeHealth([string]$ProjectRoot, [ValidateRange(100,120000)]
         $process = [Diagnostics.Process]::new()
         try {
             $process.StartInfo.FileName = Join-Path $ProjectRoot 'backend\neveai\venv\Scripts\python.exe'
-            $process.StartInfo.Arguments = '"' + (Join-Path $ProjectRoot 'desktop\setup_runtime.py') + '" --check'
+            $mode = if ($RefreshStaleHost) { '--refresh-host-if-stale' } else { '--check' }
+            $process.StartInfo.Arguments = '"' + (Join-Path $ProjectRoot 'desktop\setup_runtime.py') + '" ' + $mode
             $process.StartInfo.WorkingDirectory = $ProjectRoot
             $process.StartInfo.UseShellExecute = $false
             $process.StartInfo.CreateNoWindow = $true
