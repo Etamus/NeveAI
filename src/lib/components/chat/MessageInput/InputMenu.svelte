@@ -299,10 +299,6 @@
 					</Tooltip>
 
 
-					{#if showWebSearchButton || showLearningButton || showFileGenerationButton || showStableDiffusionButton || showMusicGenerationButton || showVideoGenerationButton || showModel3dButton || (tools && Object.keys(tools).length > 0)}
-				<hr class="my-1 border-gray-200 dark:border-gray-800 mx-auto w-[96%]" />
-					{/if}
-
 					{#if tools}
 						{#if Object.keys(tools).length > 0}
 							<button

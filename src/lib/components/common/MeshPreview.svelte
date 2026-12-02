@@ -1,24 +1,24 @@
 <script context="module" lang="ts">
-	import type { Group } from 'three';
-	export type ViewMode = 'textured' | 'solid' | 'wire' | 'normals' | 'skeleton';
-	type Asset = {model: Group; bytes: number; release: () => void};
-	const idle = new Map<string, { asset: Asset; timer: ReturnType<typeof setTimeout> }>();
+	import type { Asset, ViewMode as MeshViewMode } from './meshRenderer';
+	export type ViewMode = MeshViewMode;
+	type Cached = { bytes: number; asset?: Asset; worker?: Worker; blob?: Blob; release: () => void };
+	const idle = new Map<string, { entry: Cached; timer: ReturnType<typeof setTimeout> }>();
 	const limit = 64 * 1024 * 1024;
 	let bytes = 0;
 	function take(key: string) {
-		const entry = idle.get(key);
-		if (!entry) return;
-		clearTimeout(entry.timer);
+		const item = idle.get(key);
+		if (!item) return;
+		clearTimeout(item.timer);
 		idle.delete(key);
-		bytes -= entry.asset.bytes;
-		return entry.asset;
+		bytes -= item.entry.bytes;
+		return item.entry;
 	}
-	function retain(key: string, asset: Asset) {
+	function retain(key: string, entry: Cached) {
 		take(key)?.release();
-		if (asset.bytes > limit) { asset.release(); return; }
-		while (idle.size && (bytes + asset.bytes > limit || idle.size >= 2)) take(idle.keys().next().value!)?.release();
-		bytes += asset.bytes;
-		idle.set(key, {asset, timer: setTimeout(() => take(key)?.release(), 30000)});
+		if (entry.bytes > limit) { entry.release(); return; }
+		while (idle.size && (bytes + entry.bytes > limit || idle.size >= 2)) take(idle.keys().next().value!)?.release();
+		bytes += entry.bytes;
+		idle.set(key, {entry, timer: setTimeout(() => take(key)?.release(), 30000)});
 	}
 </script>
 
@@ -40,155 +40,182 @@
 	let hasSkeleton = false;
 	let updateView: ((mode: ViewMode) => void) | undefined;
 	$: updateView?.(mode);
-	let canvas: HTMLCanvasElement;
+	let surface: HTMLDivElement;
+	export let backgroundRenderer = false;
 	let error = false;
 	let loading = true;
 	const i18n = getContext<I18nStore>('i18n');
 
 	onMount(() => {
 		const controller = new AbortController();
-		const cleanup: (() => void)[] = [];
+		const {signal} = controller;
 		const token = localStorage.token ?? '';
-		const keyId = JSON.stringify([token, id]);
-		const disposed = () => controller.signal.aborted;
+		const key = JSON.stringify([token, id]);
+		const dpr = Math.min(window.devicePixelRatio, 1.75);
+		let cleanupRenderer = () => {};
+		let cleanupControls = () => {};
+		function reset() {
+			cleanupControls(); cleanupControls = () => {};
+			cleanupRenderer(); cleanupRenderer = () => {};
+			updateView = undefined;
+			surface?.replaceChildren();
+		}
+		function makeCanvas() {
+			const canvas = document.createElement('canvas');
+			canvas.className = 'block size-full touch-none';
+			canvas.setAttribute('aria-label', $i18n.t('3D preview'));
+			surface.replaceChildren(canvas);
+			return canvas;
+		}
+		async function read() {
+			const response = await fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(id)}/content`, {
+				signal, headers:{Authorization:`Bearer ${token}`}
+			});
+			if (!response.ok) throw new Error('GLB unavailable');
+			return response.blob();
+		}
 		void (async () => {
 			try {
-				const [THREE, { OrbitControls }, { GLTFLoader }] = await Promise.all([
-					import('three'), import('three/addons/controls/OrbitControls.js'),
-					import('three/addons/loaders/GLTFLoader.js')
+				const [{ PerspectiveCamera, Vector3 }, {OrbitControls}] = await Promise.all([
+					import('three'), import('three/addons/controls/OrbitControls.js')
 				]);
-				if (disposed()) return;
-				const load = async (): Promise<Asset> => {
-					const response = await fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(id)}/content`, {
-						signal: controller.signal, headers: {Authorization: `Bearer ${token}`}
-					});
-					if (!response.ok) throw new Error('GLB unavailable');
-					const buffer = await response.arrayBuffer();
-					await waitForStillViewport(controller.signal);
-					if (disposed()) throw new DOMException('Aborted', 'AbortError');
-					const {scene: model} = await new GLTFLoader().parseAsync(buffer, '');
-					function release() {
-						const textures = new Set<InstanceType<typeof THREE.Texture>>();
-						model.traverse(object => {
-							if (!(object instanceof THREE.Mesh)) return;
-							object.geometry.dispose();
-							for (const material of [object.material].flat()) {
-								for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
-								material.dispose();
-							}
+				if (signal.aborted) return;
+				type Frame = {width: number; height: number; position: number[]; quaternion: number[]};
+				function bindControls(canvas: HTMLCanvasElement, info: {center:number[]; radius:number; hasSkeleton:boolean},
+					draw: (frame: Frame) => void, setMode: (v:ViewMode) => void) {
+					const {radius} = info;
+					const camera = new PerspectiveCamera(38, 1, radius/100, radius*100);
+					const center = new Vector3().fromArray(info.center);
+					camera.position.copy(center).addScaledVector(new Vector3(.55,.33,1).normalize(),radius*3.6);
+					const controls = new OrbitControls(camera,canvas);
+					controls.target.copy(center);
+					controls.minDistance = radius*.2;
+					controls.maxDistance = radius*15;
+					controls.update();
+					hasSkeleton = info.hasSkeleton;
+					let raf = 0;
+					function requestFrame() {
+						if (!raf) raf = requestAnimationFrame(() => {
+							raf = 0;
+							const width = canvas.clientWidth, height = canvas.clientHeight;
+							if (!width || !height) return;
+							camera.aspect = width/height;
+							camera.updateProjectionMatrix();
+							draw({width,height,position:camera.position.toArray(),quaternion:camera.quaternion.toArray()});
 						});
-						for (const texture of textures) {
-							texture.dispose();
-							if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) texture.image.close();
-						}
 					}
-					let size = 0;
-					const textures = new Set<InstanceType<typeof THREE.Texture>>();
-					model.traverse(obj => {
-						if (!(obj instanceof THREE.Mesh)) return;
-						for (const attr of Object.values(obj.geometry.attributes) as {array: {byteLength: number}}[]) size += attr.array.byteLength;
-						size += obj.geometry.index?.array.byteLength ?? 0;
-						for (const material of [obj.material].flat()) for (const value of Object.values(material))
-							if (value instanceof THREE.Texture) textures.add(value);
-					});
-					for (const tex of textures) {
-						const image = tex.image as {width?: number; height?: number} | null;
-						size += (image?.width || 0) * (image?.height || 0) * 4;
+					const containWheel = (event: WheelEvent) => { event.preventDefault(); event.stopPropagation(); };
+					canvas.addEventListener('wheel',containWheel,{passive:false});
+					controls.addEventListener('change',requestFrame);
+					const observer = new ResizeObserver(requestFrame);
+					observer.observe(canvas);
+					updateView = v => {setMode(v); requestFrame();};
+					updateView(mode);
+					cleanupControls = () => {
+						cancelAnimationFrame(raf); observer.disconnect(); controls.dispose();
+						canvas.removeEventListener('wheel',containWheel);
+					};
+				}
+				if (backgroundRenderer && typeof Worker !== 'undefined' && HTMLCanvasElement.prototype.transferControlToOffscreen) {
+					try {
+						const workerKey = key + ':worker';
+						const cached = take(workerKey);
+						const cachedWorker = cached?.worker;
+						cleanupRenderer = () => cachedWorker?.terminate();
+						let source = cachedWorker ? undefined : cached?.blob ?? await read();
+						const buffer = await source?.arrayBuffer();
+						await waitForStillViewport(signal);
+						if (signal.aborted) return;
+						const worker = cachedWorker ?? new Worker(new URL('./meshRender.worker.ts',import.meta.url),{type:'module'});
+						let cost: number | undefined;
+						let reusable = false;
+						let rejectOpen: (reason:Error) => void;
+						const stopWaiting = () => rejectOpen?.(new Error('Closed'));
+						cleanupRenderer = () => {
+							worker.onmessage = worker.onerror = null;
+							stopWaiting();
+							if (reusable && cost !== undefined && cost <= limit) {
+								worker.postMessage({type:'sleep'});
+								retain(workerKey,{worker,bytes:cost,release:()=>worker.terminate()});
+							} else {
+								worker.terminate();
+								// Large decoded textures may exceed the budget even when the GLB fits.
+								if (reusable && source) retain(workerKey,{bytes:source.size,blob:source,release:()=>{}});
+							}
+						};
+						const canvas = makeCanvas();
+						const offscreen = canvas.transferControlToOffscreen();
+						await new Promise<void>((resolve,reject) => {
+							rejectOpen = reject;
+							let drawing = false, pending: Frame | undefined;
+							const draw = (frame: Frame) => {
+								if (drawing) { pending = frame; return; }
+								drawing = true;
+								worker.postMessage({type:'frame',...frame});
+							};
+							const failed = () => { reusable = false; if (!loading) error = true; reject(new Error('Worker renderer unavailable')); };
+							worker.onerror = failed;
+							worker.onmessage = ({data}) => {
+								if (data.type === 'failed') { failed(); return; }
+								if (data.type === 'ready') {
+									cost = data.bytes;
+									if (data.bytes <= limit || (source && source.size > limit)) source = undefined;
+									bindControls(canvas,data,draw,v=>worker.postMessage({type:'view',mode:v}));
+								} else if (data.type === 'painted' && cost !== undefined) {
+									drawing = false;
+									if (pending) { const next = pending; pending = undefined; draw(next); }
+									reusable = true;
+									resolve();
+								}
+							};
+							worker.postMessage({type:'open',canvas:offscreen,buffer,dpr},buffer?[offscreen,buffer]:[offscreen]);
+						});
+						if (!signal.aborted) loading = false;
+						return;
+					} catch (e) {
+						if (signal.aborted) return;
+						reset();
+						if (e instanceof Error && e.message === 'GLB unavailable') throw e;
+						// A browser may expose OffscreenCanvas without worker WebGL.
 					}
-					return {model, bytes:size, release};
+				}
+				const {decodeMesh,renderMesh} = await import('./meshRenderer');
+				if (signal.aborted) return;
+				const cached = take(key);
+				let source = cached?.blob;
+				let asset = cached?.asset;
+				if (!asset) {
+					source ??= await read();
+					const buffer = await source.arrayBuffer();
+					await waitForStillViewport(signal);
+					if (signal.aborted) return;
+					asset = await decodeMesh(buffer);
+				}
+				await waitForStillViewport(signal);
+				if (signal.aborted) {asset.release(); return;}
+				const loaded = asset;
+				if (loaded.bytes <= limit || (source && source.size > limit)) source = undefined;
+				cleanupRenderer = () => {
+					if (source) {
+						loaded.release();
+						retain(key,{blob:source,bytes:source.size,release:()=>{}});
+					} else retain(key,{asset:loaded,bytes:loaded.bytes,release:loaded.release});
 				};
-				const asset = take(keyId) ?? await load();
-				await waitForStillViewport(controller.signal);
-				if (disposed()) { asset.release(); return; }
-				const {model} = asset;
-				cleanup.push(() => { model.removeFromParent(); retain(keyId, asset); });
-				const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-				cleanup.push(() => { renderer.dispose(); renderer.forceContextLoss(); });
-				renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
-				const scene = new THREE.Scene();
-				scene.add(model, new THREE.HemisphereLight(0xffffff, 0x80859a, 2));
-				const key = new THREE.DirectionalLight(0xffffff, 3);
-				key.position.set(3, 5, 4);
-				scene.add(key);
-				const bounds = new THREE.Box3().setFromObject(model);
-				const center = bounds.getCenter(new THREE.Vector3());
-				const radius = bounds.getBoundingSphere(new THREE.Sphere()).radius || 1;
-				const camera = new THREE.PerspectiveCamera(38, 1, radius / 100, radius * 100);
-				camera.position.copy(center).addScaledVector(new THREE.Vector3(.55, .33, 1).normalize(), radius * 3.6);
-				const controls = new OrbitControls(camera, canvas);
-				cleanup.push(() => controls.dispose());
-				// OrbitControls handles zoom; don't send the same wheel gesture to the chat.
-				const containWheel = (event: WheelEvent) => {
-					event.preventDefault();
-					event.stopPropagation();
-				};
-				canvas.addEventListener('wheel', containWheel, { passive: false });
-				cleanup.push(() => canvas.removeEventListener('wheel', containWheel));
-				controls.target.copy(center);
-				controls.minDistance = radius * .2;
-				controls.maxDistance = radius * 15;
-				const render = () => renderer.render(scene, camera);
-				const meshes: InstanceType<typeof THREE.Mesh>[] = [];
-				model.traverse(obj => {
-					if (obj instanceof THREE.Mesh) meshes.push(obj);
-					if (obj instanceof THREE.Bone && obj.parent instanceof THREE.Bone) hasSkeleton = true;
-				});
-				const originals = meshes.map(mesh => mesh.material);
-				const solid = new THREE.MeshStandardMaterial({ color: 0xc3c8ce, roughness: 0.9, side: THREE.DoubleSide });
-				const wire = new THREE.MeshBasicMaterial({ color: 0x618fc7, wireframe: true });
-				const normals = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
-				// Pixal3D can export only positions and UVs. Use face derivatives
-				// for inspection instead of shading those surfaces with zero normals.
-				const flatSolid = solid.clone();
-				const flatNormals = normals.clone();
-				flatSolid.flatShading = flatNormals.flatShading = true;
-				let bones: InstanceType<typeof THREE.SkeletonHelper> | undefined;
-				const applyView = (selected: ViewMode) => {
-					if (selected === 'skeleton' && hasSkeleton && !bones) {
-						bones = new THREE.SkeletonHelper(model);
-						bones.renderOrder = 1;
-						scene.add(bones);
-					}
-					if (bones) bones.visible = selected === 'skeleton';
-					meshes.forEach((mesh, i) => {
-						const smooth = !!mesh.geometry.getAttribute('normal');
-						mesh.material = selected === 'wire' ? wire : selected === 'normals' ? (smooth ? normals : flatNormals) :
-							selected === 'solid' || selected === 'skeleton' ? (smooth ? solid : flatSolid) : originals[i];
-					});
-					render();
-				};
-				cleanup.push(() => {
-					updateView = undefined;
-					meshes.forEach((mesh, i) => { mesh.material = originals[i]; });
-					bones?.dispose();
-					solid.dispose(); wire.dispose(); normals.dispose(); flatSolid.dispose(); flatNormals.dispose();
-				});
-				const resize = () => {
-					const { clientWidth: width, clientHeight: height } = canvas;
-					if (!width || !height) return;
-					renderer.setSize(width, height, false);
-					camera.aspect = width / height;
-					camera.updateProjectionMatrix();
-					render();
-				};
-				controls.update();
-				controls.addEventListener('change', render);
-				const observer = new ResizeObserver(resize);
-				observer.observe(canvas);
-				cleanup.push(() => observer.disconnect());
-				updateView = applyView;
+				const canvas = makeCanvas();
+				const scene = renderMesh(canvas,loaded,dpr);
+				const release = cleanupRenderer;
+				cleanupRenderer = () => {scene.dispose(); release();};
+				bindControls(canvas,scene,f=>{scene.frame(f.width,f.height,f.position,f.quaternion); loading = false;},v=>scene.view(v));
 			} catch {
-				if (!disposed()) error = true;
-			} finally {
-				if (!disposed()) loading = false;
+				if (!signal.aborted) {reset(); error = true; loading = false;}
 			}
 		})();
-		return () => { controller.abort(); cleanup.reverse().forEach(dispose => dispose()); };
+		return () => {controller.abort(); reset();};
 	});
 </script>
 
 <div class="relative size-full">
-	<canvas bind:this={canvas} class="block size-full touch-none" aria-label={$i18n.t('3D preview')}></canvas>
+	<div bind:this={surface} class="size-full"></div>
 	{#if !loading && !error}
 		<div class="absolute top-2 left-2">
 			<DropdownMenu.Root bind:open={viewOpen} portal={null} preventScroll={false}>

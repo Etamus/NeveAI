@@ -99,5 +99,16 @@ export const getUsageTokensPerSecond = (usage: any): number | null => {
 	return milliseconds && milliseconds > 0 ? output / (milliseconds / 1000) : null;
 };
 
-export const formatUsageTokensPerSecond = (value: number | null): string =>
-	value !== null && Number.isFinite(value) && value >= 0 ? value.toFixed(0) : '0';
+export const formatUsageTokensPerSecond = (value: number | null): string | null =>
+	value !== null && Number.isFinite(value) && value > 0
+		? (value < 0.5 ? '<1' : value.toFixed(0)) : null;
+
+export const getChatUsageDetails = (history: any, lastUsage: any) => {
+	const reply = history?.messages?.[history.currentId];
+	const usage = reply?.role === 'assistant' && !reply.done && !isVisualMediaResponse(reply, history)
+		? reply.usage : lastUsage;
+	return {
+		input: getUsagePromptTokens(usage),
+		speed: formatUsageTokensPerSecond(getUsageTokensPerSecond(usage))
+	};
+};

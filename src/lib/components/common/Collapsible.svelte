@@ -89,12 +89,14 @@
 	// Auto-scroll for reasoning content during streaming
 	let reasoningScrollEl: HTMLDivElement;
 	let shouldAutoScroll = true;
-	let mutationObserver: MutationObserver | null = null;
+	let lastScrollTop = 0;
 
 	function handleReasoningScroll() {
 		if (!reasoningScrollEl) return;
 		const { scrollTop, scrollHeight, clientHeight } = reasoningScrollEl;
-		shouldAutoScroll = scrollHeight - scrollTop - clientHeight < 24;
+		if (scrollHeight - scrollTop - clientHeight <= 1) shouldAutoScroll = true;
+		else if (scrollTop < lastScrollTop) shouldAutoScroll = false;
+		lastScrollTop = scrollTop;
 	}
 
 	function handleReasoningWheel(event: WheelEvent) {
@@ -123,45 +125,35 @@
 		if (Math.abs(nextScrollTop - reasoningScrollEl.scrollTop) <= 0.5) return;
 
 		reasoningScrollEl.scrollTop = nextScrollTop;
-		shouldAutoScroll = maxScrollTop - nextScrollTop < 24;
+		shouldAutoScroll = maxScrollTop - nextScrollTop <= 1;
+		lastScrollTop = reasoningScrollEl.scrollTop;
 	}
 
-	function scrollToBottom() {
-		if (reasoningScrollEl && shouldAutoScroll) {
-			reasoningScrollEl.scrollTop = reasoningScrollEl.scrollHeight;
-		}
-	}
-
-	function startObserving() {
-		stopObserving();
-		if (reasoningScrollEl) {
-			mutationObserver = new MutationObserver(() => {
-				scrollToBottom();
+	function followReasoning(body: HTMLElement, active: boolean) {
+		let firstSize = true;
+		// Only a layout change (e.g. a newly wrapped line) advances the reading viewport.
+		const observer = new ResizeObserver(() => {
+			if (!shouldAutoScroll || !reasoningScrollEl) return;
+			reasoningScrollEl.scrollTo({
+				top: reasoningScrollEl.scrollHeight,
+				behavior: firstSize || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
 			});
-			mutationObserver.observe(reasoningScrollEl, {
-				childList: true,
-				subtree: true,
-				characterData: true
-			});
+			firstSize = false;
+		});
+		function update(follow: boolean) {
+			observer.disconnect();
+			if (follow) {
+				firstSize = true;
+				shouldAutoScroll = true;
+				observer.observe(body);
+			}
 		}
-	}
-
-	function stopObserving() {
-		if (mutationObserver) {
-			mutationObserver.disconnect();
-			mutationObserver = null;
-		}
-	}
-
-	$: if (isStreaming && showReasoningContent && reasoningScrollEl) {
-		startObserving();
-	} else {
-		stopObserving();
+		update(active);
+		return { update, destroy: () => observer.disconnect() };
 	}
 
 	onDestroy(() => {
 		clearTimeout(releaseReasoningBody);
-		stopObserving();
 	});
 </script>
 
@@ -252,7 +244,9 @@
 									? 'h-40'
 									: 'max-h-72'}"
 						>
-							{#if mountReasoningBody}<slot name="content" />{/if}
+							{#if mountReasoningBody}
+								<div class="flow-root" use:followReasoning={isStreaming && showReasoningContent}><slot name="content" /></div>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -387,7 +381,7 @@
 	.reasoning-minimal .reasoning-header > div { font-weight: 400; }
 	.reasoning-content { margin: 0 0 0 7px; border-left: 1px solid #dedede; }
 	:global(.dark) .reasoning-content { border-color: #292929; }
-	.reasoning-text { padding: 0 16px; }
+	.reasoning-text { padding: 0 16px; overflow-anchor: none; }
 	.reasoning-text :global(blockquote) { border: 0; padding: 0; margin: 0; color: inherit; }
 	.reasoning-text {
 		font-size: 0.875rem !important;

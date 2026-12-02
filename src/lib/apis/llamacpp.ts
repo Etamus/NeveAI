@@ -121,6 +121,7 @@ export interface LocalVramInfo {
 export interface LlamaCppStatus {
 	automatic_context?: boolean;
 	gpu_priority_supported?: boolean;
+	cpu_only_runtime?: boolean;
 	server_binary_exists: boolean;
 	server_binary_path: string;
 	models_dir: string;
@@ -243,8 +244,9 @@ export const getLocalVramInfo = async (token: string = ''): Promise<LocalVramInf
 	return res.json();
 };
 
-export const getLlamaCppStatus = async (token: string = ''): Promise<LlamaCppStatus> => {
+export const getLlamaCppStatus = async (token: string = '', signal?: AbortSignal): Promise<LlamaCppStatus> => {
 	const res = await fetch(`${NEVEAI_BASE_URL}/llamacpp/status`, {
+		signal,
 		method: 'GET',
 		headers: {
 			Accept: 'application/json',

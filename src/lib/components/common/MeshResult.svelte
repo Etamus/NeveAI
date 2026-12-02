@@ -180,7 +180,7 @@
 	{#if error}<p class="px-3 pb-2 text-sm text-red-500" role="alert">{error}</p>{/if}
 	<div use:observePreview class="h-[min(52vh,30rem)] bg-gray-100 dark:bg-gray-850">
 		{#if nearViewport}
-			{#key id}<MeshPreview {id} bind:mode {waitForStillViewport} />{/key}
+			{#key id}<MeshPreview {id} bind:mode {waitForStillViewport} backgroundRenderer={deferred} />{/key}
 		{/if}
 	</div>
 </div>

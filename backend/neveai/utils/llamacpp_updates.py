@@ -1,5 +1,6 @@
 import asyncio
 from html.parser import HTMLParser
+from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -41,6 +42,17 @@ def _release_from_assets(tag: str, html: str) -> dict:
         if path.startswith(prefix):
             assets.append({"name": path[len(prefix):]})
     return {"tag_name": tag, "assets": assets}
+
+
+def read_installed_runtime(version_file: Path) -> dict:
+    try:
+        lines = version_file.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    return {
+        key: lines[i].strip() if i < len(lines) else ""
+        for i, key in enumerate(("current_tag", "backend", "asset"))
+    }
 
 
 def installed_backend(info: dict) -> str:

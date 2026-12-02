@@ -151,7 +151,7 @@
 
 				<!-- Chevron -->
 				<div class="flex shrink-0 self-center translate-y-[1px]">
-					<ChevronDown strokeWidth="2.4" className="size-3.5 text-gray-400 dark:text-gray-500 transition-transform duration-200 {open ? 'rotate-180' : 'rotate-0'}" />
+					<ChevronDown strokeWidth="2" className="size-3 text-gray-400 dark:text-gray-500 transition-transform duration-200 {open ? 'rotate-180' : 'rotate-0'}" />
 				</div>
 			</div>
 		</button>

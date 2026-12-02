@@ -2,6 +2,7 @@
 	import { toast } from 'svelte-sonner';
 	import { goto } from '$app/navigation';
 	import { onMount, getContext, createEventDispatcher, tick, onDestroy } from 'svelte';
+	import { chatHoverRow } from './chatRowHover';
 	const i18n = getContext('i18n');
 
 	const dispatch = createEventDispatcher();
@@ -320,6 +321,10 @@
 
 <div
 	id="sidebar-chat-group"
+	data-sidebar-chat-row
+	class:row-hovered={mouseOver}
+	class:menu-open={chatMenuOpen}
+	use:chatHoverRow={(over) => { mouseOver = over; }}
 	bind:this={itemElement}
 	class=" w-full {className} relative group mb-0.5"
 	draggable={!confirmEdit}
@@ -332,7 +337,7 @@
 				? 'bg-gray-100 dark:bg-gray-800 selected'
 				: selected
 					? 'bg-gray-100 dark:bg-gray-800 selected'
-					: 'group-hover:bg-gray-100 dark:group-hover:bg-gray-800'}  whitespace-nowrap text-ellipsis relative {generating
+					: ''}  whitespace-nowrap text-ellipsis relative {generating
 				? 'cursor-not-allowed'
 				: ''}"
 		>
@@ -356,7 +361,7 @@
 				? 'bg-gray-100 dark:bg-gray-800 selected'
 				: selected
 					? 'bg-gray-100 dark:bg-gray-800 selected'
-					: ' group-hover:bg-gray-100 dark:group-hover:bg-gray-800'}  whitespace-nowrap text-ellipsis"
+					: mouseOver ? 'bg-gray-100 dark:bg-gray-800' : ''}  whitespace-nowrap text-ellipsis"
 			href="/c/{id}"
 			on:click={() => {
 				dispatch('select');
@@ -374,12 +379,6 @@
 				e.stopPropagation();
 
 				renameHandler();
-			}}
-			on:mouseenter={(e) => {
-				mouseOver = true;
-			}}
-			on:mouseleave={(e) => {
-				mouseOver = false;
 			}}
 			on:focus={(e) => {}}
 			draggable="false"
@@ -403,23 +402,17 @@
 			? 'from-gray-100 dark:from-gray-800 selected'
 			: selected
 				? 'from-gray-100 dark:from-gray-800 selected'
-				: $activeChatIds.has(id) && !mouseOver
+				: $activeChatIds.has(id) && !mouseOver && !chatMenuOpen
 					? 'from-transparent'
 					: $activeChatIds.has(id) && mouseOver
 						? 'from-gray-100 dark:from-gray-800'
-						: 'invisible group-hover:visible from-gray-100 dark:from-gray-800'}
+						: 'from-gray-100 dark:from-gray-800'}
             absolute {className === 'pr-2'
 			? 'right-[6px]'
 			: 'right-0.5'} top-0 bottom-0 flex items-center pr-0.5 mr-1 pl-5 bg-linear-to-l from-80%
               to-transparent"
-		on:mouseenter={(e) => {
-			mouseOver = true;
-		}}
-		on:mouseleave={(e) => {
-			mouseOver = false;
-		}}
 	>
-		{#if shiftKey && mouseOver}
+		{#if shiftKey && mouseOver && !chatMenuOpen}
 			<div class=" flex items-center self-center space-x-1.5">
 				<Tooltip content={$i18n.t('Delete')}>
 					<button
@@ -515,6 +508,11 @@
 </div>
 
 <style>
+	.sidebar-entry-title {
+		position: relative;
+		top: -1px;
+		transform: none;
+	}
 	.sidebar-chat-actions :global(.sidebar-chat-action-icon) { transform: translateY(0.5px); }
 	@media (max-width: 767px) {
 		:global(#sidebar) .sidebar-chat-actions {
@@ -538,7 +536,7 @@
 		.sidebar-chat-actions :global(button:not(.hidden)) { min-width: 28px; min-height: 36px; }
 	}
 	.sidebar-chat-actions { visibility: visible; opacity: 0; pointer-events: none; }
-	:global(#sidebar-chat-group:hover) .sidebar-chat-actions { opacity: 1; pointer-events: auto; }
+	.row-hovered .sidebar-chat-actions, .menu-open .sidebar-chat-actions { opacity: 1; pointer-events: auto; }
 	.sidebar-chat-actions:has(:global(.size-3)) { opacity: 1; }
 	.sidebar-chat-title-fade {
 		-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent calc(100% - 1rem));

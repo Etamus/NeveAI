@@ -348,6 +348,7 @@ def install_llama(arch, emit):
         if item.is_file():
             shutil.copy2(item, destination / item.name)
             (destination / item.name).chmod(0o755)
+    backend = "macOS native"
     try:
         run([destination / "llama-server", "--version"], emit=emit)
     except (OSError, RuntimeError):
@@ -409,8 +410,9 @@ def install_llama(arch, emit):
                 shutil.copy2(item, destination / item.name)
                 (destination / item.name).chmod(0o755)
         run([destination / "llama-server", "--version"], emit=emit)
+        backend = "metal" if arch == "arm64" else "cpu"
     (APP / "llamacpp-server/version.txt").write_text(
-        release["tag_name"] + "\nmacOS native\n", encoding="utf-8"
+        f'{release["tag_name"]}\n{backend}\n', encoding="utf-8"
     )
     return release["tag_name"]
 

@@ -65,11 +65,13 @@
 	function handleCodeWheel(event: WheelEvent) {
 		const target = event.target instanceof Element ? event.target : null;
 		const scroller = target?.closest<HTMLElement>('.code-scroll, .cm-scroller');
-		if (scroller && (
-			(event.deltaY !== 0 && !event.shiftKey && scroller.scrollHeight > scroller.clientHeight) ||
-			((event.deltaX !== 0 || event.shiftKey) && scroller.scrollWidth > scroller.clientWidth)
-		)) {
-			// Keep the chat's bottom/spacer wheel handler out of this independent viewport.
+		if (!scroller || event.ctrlKey) return;
+		const dx = event.deltaX || (event.shiftKey ? event.deltaY : 0);
+		const dy = event.shiftKey ? 0 : event.deltaY;
+		const canMove = (delta: number, position: number, end: number) =>
+			delta < 0 ? position > 0.5 : delta > 0 && end - position > 0.5;
+		if (canMove(dy, scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight) ||
+			canMove(dx, scroller.scrollLeft, scroller.scrollWidth - scroller.clientWidth)) {
 			event.stopPropagation();
 		}
 	}
@@ -688,9 +690,6 @@
 	.code-body :global(.cm-editor) { background: transparent; }
 	.code-body :global(.cm-scroller) { max-height: 366px; overflow: auto; font-size: 13px; line-height: 22px; }
 	.code-body :global(.cm-content) { padding-block: 18px 24px; }
-	.code-scroll, .code-body :global(.cm-scroller) {
-		overscroll-behavior: contain;
-	}
 	.code-scroll::-webkit-scrollbar-track,
 	.code-body :global(.cm-scroller::-webkit-scrollbar-track) {
 		margin-block: 0.625rem;

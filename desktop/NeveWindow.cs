@@ -42,7 +42,6 @@ internal sealed class NeveWindow : Form
     bool ready, initializing, dark = true;
     bool portuguese = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "pt";
     bool askingForMicrophone;
-    double textScale = 1;
     System.Windows.Forms.Timer startup;
     readonly System.Windows.Forms.Timer stateTimer = new System.Windows.Forms.Timer();
     Rectangle lastNormalBounds;
@@ -142,9 +141,9 @@ internal sealed class NeveWindow : Form
                     if (askingForMicrophone) { e.State = CoreWebView2PermissionState.Deny; return; }
                     askingForMicrophone = true;
                     var deferral = e.GetDeferral();
-                    BeginInvoke((Action)delegate {
+                    BeginInvoke((Action)async delegate {
                         try {
-                            e.State = !IsDisposed && ConfirmMicrophone() ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                            e.State = !IsDisposed && await ConfirmMicrophone() ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                         } catch { e.State = CoreWebView2PermissionState.Deny; }
                         finally { askingForMicrophone = false; deferral.Complete(); }
                     });
@@ -173,7 +172,7 @@ internal sealed class NeveWindow : Form
                 if (window.top !== window || location.origin !== '" + appUri.GetLeftPart(UriPartial.Authority) + @"') return;
                 window.__NEVE_WEBVIEW2__ = true;
                 window.__NEVE_NATIVE_DOWNLOADS__ = true;
-                const theme = () => chrome.webview.postMessage({type:'neve:theme',dark:document.documentElement.classList.contains('dark'),lang:document.documentElement.lang || localStorage.locale || navigator.language,scale:parseFloat(getComputedStyle(document.documentElement).fontSize)/16});
+                const theme = () => chrome.webview.postMessage({type:'neve:theme',dark:document.documentElement.classList.contains('dark'),lang:document.documentElement.lang || localStorage.locale || navigator.language});
                 const watch = () => { theme(); new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['class','lang','style']}); };
                 if(document.documentElement) watch(); else addEventListener('DOMContentLoaded',watch,{once:true});
             })();");
@@ -198,8 +197,14 @@ internal sealed class NeveWindow : Form
     }
 
     // The host owns this dialog: web content can request the microphone, never grant it.
-    bool ConfirmMicrophone()
+    async Task<bool> ConfirmMicrophone()
     {
+        // Sample CSS and browser zoom/rasterization together. Stylesheet loads and
+        // monitor changes need not mutate <html> or send a theme notification.
+        var metrics = json.Deserialize<double[]>(await view.CoreWebView2.ExecuteScriptAsync(
+            "[parseFloat(getComputedStyle(document.documentElement).fontSize), window.devicePixelRatio]"));
+        if (IsDisposed || Disposing) return false;
+        double fontScale = metrics != null && metrics.Length == 2 ? Math.Max(.65, Math.Min(2, metrics[0] / 16)) : 1;
         const string layout = @"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
             xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' WindowStyle='None' ResizeMode='NoResize'
             WindowStartupLocation='Manual' AllowsTransparency='True' Background='#99000000' ShowInTaskbar='False'
@@ -221,7 +226,7 @@ internal sealed class NeveWindow : Form
           </Window.Resources>
           <Grid>
             <Border x:Name='Card' HorizontalAlignment='Center' VerticalAlignment='Center' CornerRadius='12'
-                BorderThickness='1' Padding='28,24' Focusable='True'>
+                UseLayoutRounding='False' BorderThickness='1' Padding='28,24' Focusable='True'>
               <StackPanel>
                 <TextBlock x:Name='Heading' FontSize='18' FontWeight='Medium' LineHeight='28' LineStackingStrategy='BlockLineHeight' TextWrapping='Wrap'/>
                 <TextBlock x:Name='Detail' FontSize='14' Margin='0,10,0,0' LineHeight='20' LineStackingStrategy='BlockLineHeight' TextWrapping='Wrap'/>
@@ -252,9 +257,19 @@ internal sealed class NeveWindow : Form
         detail.Text = portuguese ? "O NeveAI usa o microfone para o ditado e o modo de voz." : "NeveAI uses the microphone for dictation and voice mode.";
         allow.Content = portuguese ? "Permitir" : "Allow";
         deny.Content = portuguese ? "Agora n\u00e3o" : "Not now";
-        var scale = textScale * view.ZoomFactor;
-        card.LayoutTransform = new System.Windows.Media.ScaleTransform(scale, scale);
-        dialog.SizeChanged += delegate { card.Width = Math.Max(1, Math.Min(512, dialog.ActualWidth / scale - 16)); };
+        Action sizeCard = delegate {
+            var source = System.Windows.PresentationSource.FromVisual(dialog);
+            if (source == null || source.CompositionTarget == null) return;
+            double dpi = source.CompositionTarget.TransformToDevice.M11;
+            double cssPixel = metrics != null && metrics.Length == 2 && metrics[1] >= .25 && metrics[1] <= 32
+                ? metrics[1] / dpi : view.ZoomFactor;
+            double scale = fontScale * cssPixel;
+            card.LayoutTransform = new System.Windows.Media.ScaleTransform(scale, scale);
+            // ConfirmDialog: 32rem wide, .5rem gutters and a 1 CSS px border snapped to device pixels.
+            card.Width = Math.Max(1, Math.Min(512, dialog.ActualWidth / scale - 16));
+            card.BorderThickness = new System.Windows.Thickness(Math.Max(1, Math.Floor(cssPixel * dpi)) / (scale * dpi));
+        };
+        dialog.SizeChanged += delegate { sizeCard(); };
         dialog.SourceInitialized += delegate {
             var bounds = view.RectangleToScreen(view.ClientRectangle);
             SetWindowPos(new System.Windows.Interop.WindowInteropHelper(dialog).Handle, IntPtr.Zero,
@@ -311,8 +326,6 @@ internal sealed class NeveWindow : Form
             var message = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
             if (message.ContainsKey("type") && (string)message["type"] == "neve:theme" && message.ContainsKey("dark") && message["dark"] is bool) {
                 Theme((bool)message["dark"]);
-                if (message.ContainsKey("scale") && (message["scale"] is decimal || message["scale"] is int || message["scale"] is double))
-                    textScale = Math.Max(.65, Math.Min(2, Convert.ToDouble(message["scale"])));
                 if (message.ContainsKey("lang") && message["lang"] is string)
                     portuguese = ((string)message["lang"]).StartsWith("pt", StringComparison.OrdinalIgnoreCase);
             }

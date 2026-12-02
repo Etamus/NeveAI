@@ -2,9 +2,8 @@
 
 One reference uses the original MoGe single-view pipeline. Multiple references
 use level orbit cameras with one 20-degree horizontal FoV. Supply square,
-centered views at a consistent scale (widest extent about 1/1.1 of the frame).
-Matching rectangular frames use one crop for the whole orbit. Mixed sizes
-fall back to the native per-mask crop. This does not estimate camera poses. Without a
+centered views at a consistent scale. Multiview references are registered
+from foreground masks before conditioning; this does not estimate poses. Without a
 front view Comfy poses the first available side in its own rig order as front.
 """
 import asyncio
@@ -59,7 +58,7 @@ MESH_DIGESTS = {
 }
 
 
-def workflow(filename, seed, *, alpha=False, first_camera="front", additional_views=(), square_rig=False, shared_frame=None,
+def workflow(filename, seed, *, alpha=False, first_camera="front", additional_views=(),
              compact=False, quality="standard"):
     # Native Comfy-Org Pixal3D template, with unused switches and previews removed.
     graph = {}
@@ -88,40 +87,22 @@ def workflow(filename, seed, *, alpha=False, first_camera="front", additional_vi
     multi = len(views) > 1
     input_size = 1536 if high and not compact and not multi else 1024
     framed = {}
-    # Square rig renders already share scale and framing. Do not independently
-    # enlarge the narrow end of an object to fill its frame.
-    preserve_frame = multi and square_rig
-    if preserve_frame:
-        black = node("black", "EmptyImage", width=1024, height=1024, batch_size=1, color=0)
-    elif multi and shared_frame:
-        black = node("black", "EmptyImage", width=shared_frame[0], height=shared_frame[1], batch_size=1, color=0)
-    union_mask = None
     for camera, source, has_alpha in views:
         suffix = f"_{camera}" if multi else ""
         image = node("input" + suffix, "LoadImage", image=source)
+        if multi:
+            framed[camera] = image  # Already registered RGB, on black.
+            continue
         if has_alpha:
             mask = node("mask" + suffix, "InvertMask", mask=[image[0], 1])
         else:
             if "bg" not in graph:
                 node("bg", "LoadBackgroundRemovalModel", bg_removal_name="birefnet.safetensors")
             mask = node("mask" + suffix, "RemoveBackground", bg_removal_model=["bg", 0], image=image)
-        if multi and shared_frame and not preserve_frame:
-            framed[camera] = node("masked" + suffix, "ImageCompositeMasked", destination=black, source=image,
-                                  mask=mask, x=0, y=0, resize_source=False)
-            union_mask = mask if union_mask is None else node("union" + suffix, "MaskComposite",
-                              destination=union_mask, source=mask, x=0, y=0, operation="add")
-        elif preserve_frame:
-            framed[camera] = node("frame" + suffix, "ImageCompositeMasked", destination=black, source=image,
-                                  mask=mask, x=0, y=0, resize_source=True)
-        else:
-            framed[camera] = node("crop" + suffix, "ImageCropToMask", images=image, masks=mask,
-                                  width=input_size, height=input_size, pad_factor=1.1, grow_mask=0, background="#000000")
+        framed[camera] = node("crop" + suffix, "ImageCropToMask", images=image, masks=mask,
+                              width=input_size, height=input_size, pad_factor=1.1, grow_mask=0, background="#000000")
     clip = node("clip", "CLIPVisionLoader", clip_name="dino_v3_L_naf_fp32.safetensors")
     if multi:
-        if union_mask is not None:
-            framed = {side: node("crop_" + side, "ImageCropToMask", images=image, masks=union_mask,
-                                 width=input_size, height=input_size, pad_factor=1.1, grow_mask=0, background="#000000")
-                      for side, image in framed.items()}
         cond = node("cond", "Pixal3DMultiViewConditioning", clip_vision_model=clip, fov=20.0,
                     **{_ORBIT_INPUT[side]: image for side, image in framed.items()})
     else:
@@ -178,14 +159,100 @@ def prepare_image(reference: str, user_id: str, destination: Path) -> bool:
         return alpha
 
 
-def _rig_framing(job, filenames):
-    sizes = set()
-    for filename in filenames:
-        with Image.open(job / filename) as view:
-            sizes.add(view.size)
-    if all(w == h for w, h in sizes):
-        return True, None
-    return False, next(iter(sizes)) if len(sizes) == 1 else None
+def _mask_prompt(views, prefix):
+    graph = {}
+    for side, name, alpha in views:
+        if alpha:
+            continue
+        graph["bg"] = {"class_type": "LoadBackgroundRemovalModel", "inputs": {"bg_removal_name": "birefnet.safetensors"}}
+        graph[side] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        graph["mask_" + side] = {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["bg", 0], "image": [side, 0]}}
+        graph["gray_" + side] = {"class_type": "MaskToImage", "inputs": {"mask": ["mask_" + side, 0]}}
+        graph["save_" + side] = {"class_type": "SaveImage", "inputs": {"images": ["gray_" + side, 0], "filename_prefix": prefix + side}}
+    return graph
+
+
+def _register_views(job, views, prefix):
+    """Frame a level orbit without normalizing the width of each silhouette."""
+    layers = []
+    for side, name, alpha in views:
+        with Image.open(job / name) as raw:
+            image = raw.convert("RGB")
+            if alpha:
+                mask = raw.getchannel("A")
+            else:
+                mask_path, = job.glob(f"{prefix}{side}_*.png")
+                with Image.open(mask_path) as generated:
+                    mask = generated.convert("L")
+                if mask.size != image.size:
+                    mask = mask.resize(image.size, Image.Resampling.BILINEAR)
+        box = mask.point(lambda a: 255 if a >= 64 else 0).getbbox() or mask.getbbox()
+        if box is None:
+            raise ValueError(f"Vista sem objeto visivel: {side}")
+        layers.append((side, Image.composite(image, Image.new("RGB", image.size), mask), box))
+
+    # For an already registered turntable, preserve camera-relative offsets,
+    # including asymmetric silhouettes. Compare in units of frame height so
+    # resolution alone cannot change the decision.
+    bands = [(box[1]/im.height, box[3]/im.height) for _, im, box in layers]
+    tolerance = .05 * max(end-start for start, end in bands)
+    registered = (max(im.width/im.height for _, im, _ in layers) - min(im.width/im.height for _, im, _ in layers) < .005
+                  and all(max(edges)-min(edges) <= tolerance for edges in zip(*bands)))
+    dx = dy = 0
+    if registered:
+        # Opposite views mirror lateral offsets around the orbit axis. Recenter
+        # their common padding, not each asymmetric silhouette independently.
+        offsets = {s: ((b[0]+b[2])/2-im.width/2)/im.height for s, im, b in layers}
+        axes = [(offsets[a]+offsets[b])/2 for a, b in (("front","back"), ("right","left"))
+                if a in offsets and b in offsets]
+        dx = sum(axes)/len(axes) if axes else 0
+        dy = (min(start for start, _ in bands) + max(end for _, end in bands) - 1)/2
+        dx = dx if abs(dx) > .02 else 0
+        dy = dy if abs(dy) > .02 else 0
+    transforms = []
+    extent = 0
+    for _, image, (x0, y0, x1, y1) in layers:
+        if registered:
+            cx, cy, unit = image.width / 2 + dx*image.height, (.5+dy)*image.height, image.height
+        else:
+            # Cropped photos don't have a common pixel origin or zoom. Match
+            # upright height (invariant under yaw), retaining each width/height.
+            cx, cy, unit = (x0+x1)/2, (y0+y1)/2, y1-y0
+        transforms.append((cx, cy, unit))
+        extent = max(extent, 2 * max(cx-x0, x1-cx, cy-y0, y1-cy) / unit)
+    result = []
+    for (side, image, _), (cx, cy, unit) in zip(layers, transforms):
+        span = extent * 1.1 * unit
+        step = span / 1024
+        frame = image.transform((1024, 1024), Image.Transform.AFFINE,
+                                (step, 0, cx-span/2, 0, step, cy-span/2), Image.Resampling.BICUBIC)
+        name = f"rig-{side}.png"
+        frame.save(job / name)
+        result.append((side, name, False))
+    return result
+
+
+async def _execute_graph(graph, client, stream, stages, progress):
+    response = await client.post("/prompt", json={"prompt": graph, "client_id": "neve-3d"})
+    if response.is_error or response.json().get("node_errors"):
+        raise RuntimeError(f"Workflow Pixal3D: {response.text[:1800]}")
+    prompt_id = response.json()["prompt_id"]
+    async with asyncio.timeout(900):
+        async for event in stream:
+            if event.type != aiohttp.WSMsgType.TEXT:
+                continue
+            message = event.json()
+            data = message.get("data", {})
+            if data.get("prompt_id") != prompt_id:
+                continue
+            kind = message.get("type")
+            if kind in ("execution_error", "execution_interrupted"):
+                raise RuntimeError(f"{data.get('exception_type') or 'Pixal3D'}: {data.get('exception_message') or kind}")
+            if kind == "execution_success" or (kind == "executing" and data.get("node", "") is None):
+                return
+            if kind == "executing" and data.get("node") in stages:
+                await progress(stages[data["node"]])
+    raise RuntimeError("Pixal3D encerrou antes de concluir o processamento.")
 
 
 class MeshRuntime(fast.NeveImage2SRuntime):
@@ -219,36 +286,26 @@ class MeshRuntime(fast.NeveImage2SRuntime):
         (job / "temp").mkdir(exist_ok=True)
         if seed is None:
             seed = random.getrandbits(63)
-        square_rig, shared_frame = _rig_framing(job, ["reference.png", *(name for _, name, _ in additional_views)]) if additional_views else (False, None)
-        graph = workflow("reference.png", seed, alpha=alpha, first_camera=first_camera, additional_views=additional_views,
-                         square_rig=square_rig, shared_frame=shared_frame, compact=compact, quality=quality)
+        views = [(first_camera, "reference.png", alpha), *additional_views]
+        sides = [side for side, _, _ in views]
+        if len(set(sides)) != len(sides) or set(sides).difference(VIEW_ORDER):
+            raise ValueError("As vistas devem ser unicas: front, back, right, left.")
         stages = {"structure": 28, "coarse": 40, "refined": 56, "tex_latent": 69,
                   "solid": 80, "uv": 87, "bake": 92, "export": 98}
         try:
             base = await self._start(progress)
             async with aiohttp.ClientSession() as events, httpx.AsyncClient(base_url=base, timeout=30) as client:
                 async with events.ws_connect(base.replace("http://", "ws://") + "/ws?clientId=neve-3d") as stream:
-                    response = await client.post("/prompt", json={
-                        "prompt": graph,
-                        "client_id": "neve-3d"})
-                    if response.is_error or response.json().get("node_errors"):
-                        raise RuntimeError(f"Workflow Pixal3D: {response.text[:1800]}")
-                    prompt_id = response.json()["prompt_id"]
-                    async with asyncio.timeout(900):
-                        async for event in stream:
-                            if event.type != aiohttp.WSMsgType.TEXT:
-                                continue
-                            message = event.json()
-                            data = message.get("data", {})
-                            if data.get("prompt_id") != prompt_id:
-                                continue
-                            kind = message.get("type")
-                            if kind == "execution_error":
-                                raise RuntimeError(f"{data.get('exception_type') or 'Pixal3D'}: {data.get('exception_message') or 'falha na geração'}")
-                            if kind == "execution_success" or (kind == "executing" and data.get("node", "") is None):
-                                break
-                            if kind == "executing" and data.get("node") in stages:
-                                await progress(stages[data["node"]])
+                    if additional_views:
+                        prefix = f"seg-{os.urandom(6).hex()}-"
+                        masks = _mask_prompt(views, prefix)
+                        if masks:
+                            await _execute_graph(masks, client, stream, {}, progress)
+                        views = await asyncio.to_thread(_register_views, job, views, prefix)
+                    side, name, alpha = views[0]
+                    graph = workflow(name, seed, alpha=alpha, first_camera=side, additional_views=views[1:],
+                                     compact=compact, quality=quality)
+                    await _execute_graph(graph, client, stream, stages, progress)
             paths = list(job.glob("neve-3d_*.glb"))
             if len(paths) != 1:
                 raise RuntimeError("Pixal3D nao retornou uma malha GLB.")

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getLastChatUsage, getChatContextWindow, getUsageContextWindow, getUsagePromptTokens, getUsageTotalTokens, formatUsageTokensPerSecond } from './chatUsage';
+import { getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageContextWindow, getUsagePromptTokens, getUsageTotalTokens, formatUsageTokensPerSecond } from './chatUsage';
 
 describe('prompt token counts', () => {
 	it.each([
@@ -84,9 +84,25 @@ describe('context at request start', () => {
 describe('integer tokens per second display', () => {
 	it.each([
 		[109.153, '109'], [109.096, '109'], [12.75, '13'],
-		[0, '0'], [null, '0'], [Infinity, '0']
+		[0.1, '<1'], [0, null], [-1, null], [null, null], [Infinity, null]
 	])('formats %s as %s', (value, expected) => {
 		expect(formatUsageTokensPerSecond(value)).toBe(expected);
+	});
+});
+
+describe('independent detail rows during generation', () => {
+	it.each([
+		[undefined, { input: 0, speed: null }],
+		[{ prompt_tokens: 0, tokens_per_second: 0 }, { input: 0, speed: null }],
+		[{ cache_n: 16 }, { input: 16, speed: null }],
+		[{ predicted_per_second: 0.2 }, { input: 0, speed: '<1' }],
+		[{ input_tokens: 8, predicted_n: 4, predicted_ms: 500 }, { input: 8, speed: '8' }]
+	])('uses only the current measurements: %j', (usage, expected) => {
+		const history = { currentId: 'b', messages: {
+			a: { role: 'assistant', done: true, usage: { prompt_tokens: 42, tokens_per_second: 99 } },
+			b: { role: 'assistant', parentId: 'a', done: false, usage }
+		} };
+		expect(getChatUsageDetails(history, getLastChatUsage(history))).toEqual(expected);
 	});
 });
 

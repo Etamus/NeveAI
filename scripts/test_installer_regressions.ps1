@@ -19,7 +19,47 @@ try {
     $source = [IO.File]::ReadAllText((Join-Path $repo 'launchers\instalar.ps1'))
     $ast = Parse-TestSource $source
     & {
+        $npmReadyPath = Join-Path $testRoot 'npm marker.sha256'
+        $readMarker = $ast.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$installedLockHash'}, $true)
+        $readValue = [scriptblock]::Create($readMarker.Right.Extent.Text)
+        $hash = 'a' * 64
+        Assert-Test ((& $readValue) -ceq '') 'first install without an npm marker is a cache miss'
+        Write-Fixture $npmReadyPath ''
+        Assert-Test ((& $readValue) -ceq '') 'empty npm marker is a cache miss'
+        Write-Fixture $npmReadyPath 'partial'
+        Assert-Test ((& $readValue) -ne $hash) 'invalid npm marker cannot match the lockfile'
+        Write-Fixture $npmReadyPath ("  " + $hash + [Environment]::NewLine)
+        Assert-Test ((& $readValue) -ceq $hash) 'valid npm marker permits reuse'
+    }
+    & {
         Add-Type -AssemblyName WindowsBase
+        Add-Type -AssemblyName PresentationFramework
+        $ctl = @{}
+        foreach ($name in @('SidebarPanel','PageHeader','ConfigPanel','InstallPanel')) { $ctl[$name] = [Windows.Controls.Grid]::new() }
+        foreach ($name in @('BtnPrimary','BtnCancel','BtnClose')) { $ctl[$name] = [Windows.Controls.Button]::new() }
+        $ctl.PageHeaderRow = [Windows.Controls.RowDefinition]::new()
+        $ctl.SidebarColumn = [Windows.Controls.ColumnDefinition]::new()
+        $viewFn = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Show-InstallProgressView'}, $true)
+        . ([scriptblock]::Create($viewFn.Extent.Text))
+        Show-InstallProgressView
+        Assert-Test ($ctl.BtnCancel.Visibility -eq 'Visible' -and $ctl.BtnCancel.IsEnabled -and $ctl.BtnPrimary.Visibility -eq 'Collapsed') 'running install offers Cancel without Resume'
+        Assert-Test ($ctl.SidebarColumn.Width.Value -eq 0 -and $ctl.PageHeaderRow.Height.Value -eq 0 -and $ctl.SidebarPanel.Visibility -eq 'Collapsed' -and $ctl.PageHeader.Visibility -eq 'Collapsed') 'installation navigation is hidden without leaving empty space'
+    }
+    & {
+        $script:PendingInstallCleanup = [Collections.ArrayList]::new()
+        $stop = @{ IsCompleted = $false }
+        [void]$script:PendingInstallCleanup.Add(@{StopResult=$stop})
+        $window = @{ Tag = 'cancelling' }
+        function Restore-InstallSelectionView { $window.Tag = 'idle' }
+        $cleanup = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Complete-PendingInstallCleanup'}, $true)
+        . ([scriptblock]::Create($cleanup.Extent.Text))
+        Complete-PendingInstallCleanup
+        Assert-Test ($window.Tag -eq 'cancelling' -and $script:PendingInstallCleanup.Count -eq 1) 'resume stays unavailable while cancellation is pending'
+        $stop.IsCompleted = $true
+        Complete-PendingInstallCleanup
+        Assert-Test ($window.Tag -eq 'idle' -and $script:PendingInstallCleanup.Count -eq 0) 'resume only returns after cleanup'
+    }
+    & {
         $ROOT = Join-Path $testRoot 'install with spaces'
         $STATE_FILE = Join-Path $ROOT 'state.txt'
         Write-Fixture $STATE_FILE 'running'

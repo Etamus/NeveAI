@@ -58,7 +58,7 @@ try {
 			blocks.push({selector,drift,samples,nudges});
 			if(!baseline) {
 				assert(drift<=0.5,`${name} ${selector}: bottom drift ${drift}`);
-				assert.equal(await page.evaluate(()=>window.outerCodeWheelEvents),0,'Code wheel reached the chat handler');
+				assert(await page.evaluate(()=>window.outerCodeWheelEvents > 0),'Outward wheel at the bottom did not reach the chat handler');
 				assert(samples[0].top>0,'Native internal scrolling was blocked');
 				for(const n of nudges) {
 					assert(Math.abs(n.contentBottom-tail.at(-1).contentBottom)<=0.5,`${name} ${selector}: 1px wheel nudge changed the bottom`);
@@ -77,9 +77,12 @@ try {
 				const vertical=window.outerCodeWheelEvents;
 				window.outerCodeWheelEvents=0;
 				el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaX:100}));
-				return {vertical,horizontal:window.outerCodeWheelEvents};
+				const horizontal=window.outerCodeWheelEvents;
+				el.scrollLeft=el.scrollWidth;
+				el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,shiftKey:true,deltaY:100}));
+				return {vertical,horizontal,shiftAtEnd:window.outerCodeWheelEvents};
 			});
-			assert.deepEqual(propagation,{vertical:1,horizontal:0});
+			assert.deepEqual(propagation,{vertical:1,horizontal:0,shiftAtEnd:1});
 		}
 		await page.goto('http://localhost:5188',{waitUntil:'networkidle'});
 		await page.locator('#message-input-container').waitFor();

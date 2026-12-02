@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from neveai.utils import local_model_context as context
+from neveai.utils.llamacpp_updates import installed_backend, read_installed_runtime
 from neveai.utils.voice_priority import prioritise_gpu_work
 
 
@@ -24,15 +25,17 @@ def manager_fixture(root):
     names={'__init__','load_model','standby','resume','_start_server'}
     methods=[n for n in cls.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
     info=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='_LoadedModelInfo')
+    cpu_only=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='is_cpu_only_runtime')
     ns=dict(asyncio=asyncio,logging=logging,time=time,Optional=Optional,Path=Path,os=os,sys=sys,httpx=httpx,subprocess=subprocess,prioritise_gpu_work=prioritise_gpu_work,
-            log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,LLAMACPP_SERVER_DIR=root,LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
+            log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,LLAMACPP_SERVER_DIR=root/'bin',LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
+            installed_backend=installed_backend,read_installed_runtime=read_installed_runtime,
             _normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
             preferred_vulkan_device=lambda x:None,plan_auto_context=Mock(return_value=(8192,-1)),require_gpu_device=Mock(),
             AUTO_CONTEXT_CAP=context.AUTO_CONTEXT_CAP,bounded_context=context.bounded_context,is_memory_failure=context.is_memory_failure,
             runtime_context=context.runtime_context,context_memory_margin=context.context_memory_margin,
             _get_http_client=lambda port:SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'default_generation_settings':{'n_ctx':8192}}))),
             _speculative_decoding_args=lambda x:[],_token_prediction_args=lambda x:[])
-    compiled=ast.Module(body=[info,ast.ClassDef(name='LocalModelManager',bases=[],keywords=[],body=methods,decorator_list=[])],type_ignores=[])
+    compiled=ast.Module(body=[cpu_only,info,ast.ClassDef(name='LocalModelManager',bases=[],keywords=[],body=methods,decorator_list=[])],type_ignores=[])
     exec(compile(ast.fix_missing_locations(compiled),str(path),'exec'),ns)
     manager=ns['LocalModelManager']()
     manager._cleanup_stale=Mock();manager.auto_detect_mmproj=lambda filename:None
@@ -58,6 +61,27 @@ class PriorityLoadTests(unittest.IsolatedAsyncioTestCase):
     async def test_cpu_load_remains_available_when_disabled(self):
         result=await self.manager.load_model('test.gguf',n_gpu_layers=0,n_ctx=4096)
         self.assertEqual(result['n_gpu_layers'],0)
+        self.ns['require_gpu_device'].assert_not_called()
+
+    def test_only_explicit_cpu_installations_are_classified_as_cpu(self):
+        detect = self.ns['is_cpu_only_runtime']
+        self.assertFalse(detect())  # No manifest
+        for metadata, expected in [
+            ("", False), ("macOS native", False), ("metal", False),
+            ("hip-radeon", False), ("vulkan", False), (" CPU ", True),
+            ("cuda-13.5\nllama-b1-bin-win-cpu-x64.zip", True),
+            ("cpu\nllama-b1-bin-win-cuda-13.5-x64.zip", False),
+        ]:
+            with self.subTest(metadata=metadata):
+                (self.root / 'version.txt').write_text("b1\n" + metadata, encoding='utf-8-sig')
+                self.assertEqual(detect(), expected)
+
+    async def test_cpu_runtime_ignores_saved_priority_and_preserves_load_options(self):
+        (self.root / 'version.txt').write_text("b1\ncpu", encoding='utf-8')
+        result = await self.manager.load_model('test.gguf', n_gpu_layers=0, n_ctx=8192,
+                                               cache_type='q8_0', prioritize_gpu=True)
+        self.assertFalse(result['prioritize_gpu'])
+        self.assertEqual((result['n_gpu_layers'], result['n_ctx'], result['cache_type']), (0, 8192, 'q8_0'))
         self.ns['require_gpu_device'].assert_not_called()
 
     async def test_non_memory_errors_do_not_trigger_context_retries(self):

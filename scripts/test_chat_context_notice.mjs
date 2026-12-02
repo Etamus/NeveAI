@@ -13,7 +13,7 @@ async function verifyMerged(popup, indicator, ratio, color, ownRatio = ratio) {
 	const fill = await popup.locator('div[aria-hidden="true"]').evaluate(el => ({
 		width: parseFloat(el.firstElementChild.style.width), color: el.firstElementChild.style.backgroundColor
 	}));
-	assert(Math.abs(fill.width - ratio*100) < 0.01);
+	assert(Math.abs(fill.width - (1-ratio)*100) < 0.01);
 	assert.equal(fill.color, {'#6b7280':'','#f59e0b':'rgb(245, 158, 11)','#ef4444':'rgb(239, 68, 68)'}[color]);
 	const ring = indicator.locator('circle[stroke-linecap]');
 	assert.equal(await ring.getAttribute('stroke'),color);
@@ -25,14 +25,15 @@ try {
 	await installMobileOfflineApi(page);
 	const model = 'local/mobile-fixture';
 	for (const [id, extra, expected, red] of [
-		['legacy', {error:{content:'Opa! Houve um problema com a resposta.\nO tamanho do contexto foi excedido.'}}, 'Aumente o tamanho do contexto ou faça menos pedidos ao mesmo tempo.', false],
-		['limit', {finish_reason:'context_limit'}, 'Aumente o tamanho do contexto ou faça menos pedidos ao mesmo tempo.', false],
+		['legacy', {error:{content:'Opa! Houve um problema com a resposta.\nO tamanho do contexto foi excedido.'}}, 'Aumente o tamanho do contexto ou faça menos pedidos simultâneos.', false],
+		['limit', {finish_reason:'context_limit'}, 'Aumente o tamanho do contexto ou faça menos pedidos simultâneos.', false],
 		['empty', {content:'',finish_reason:'context_limit'}, 'O pedido ultrapassa', false],
 		['length', {finish_reason:'length'}, 'A resposta atingiu o limite de tokens', false],
 		['failure', {error:{content:'Unrelated failure'}}, 'Unrelated failure', true]
 	]) {
 		const others = id === 'length' ? 5794 : 400;
 		const reply = {id:'reply',role:'assistant',parentId:'ask',childrenIds:[],model,done:true,content:'Texto preservado.',usage:{context_window:8192,total_tokens:350,last_shared_tokens:others},...extra};
+		if (id === 'limit') reply.usage.peak_context_tokens = 8096;
 		await page.route('**/api/v1/chats/'+id, r => r.fulfill({json:{id,chat:{models:[model],history:{currentId:'reply',messages:{
 			ask:{id:'ask',role:'user',parentId:null,childrenIds:['reply'],content:'Teste'},reply
 		}}}}}));
@@ -48,7 +49,7 @@ try {
 		await meter.getByText(cutoff ? '0%' : '96%',{exact:true}).waitFor({timeout:4000});
 		await verifyMerged(meter,page.locator('[data-token-usage-trigger]:visible').first(),
 			cutoff ? 1 : 350/8192, cutoff ? '#ef4444' : '#6b7280');
-		const value = meter.getByText('350 / 8.2K',{exact:true});
+		const value = meter.getByText((cutoff ? '8.2K' : '350') + ' / 8.2K',{exact:true});
 		const barColor = await meter.locator('div[aria-hidden="true"]').evaluate(el=>getComputedStyle(el.firstElementChild).backgroundColor);
 		assert.equal(await value.locator('span').evaluate(el=>getComputedStyle(el).color),await value.evaluate(el=>getComputedStyle(el).color));
 		assert.notEqual(await value.evaluate(el=>getComputedStyle(el).color),barColor);
@@ -109,15 +110,15 @@ try {
 	await page.waitForTimeout(250);
 	const bar = await popup.locator('div[aria-hidden="true"]').evaluate(track => {
 		const used = track.firstElementChild;
-		const shared = used.firstElementChild;
+		const shared = used.nextElementSibling;
 		return {
-			endGap: Math.abs(used.getBoundingClientRect().right - shared.getBoundingClientRect().right),
-			roundJoin: getComputedStyle(shared).borderTopLeftRadius,
-			blueShare: shared.getBoundingClientRect().width / used.getBoundingClientRect().width
+			gap: Math.abs(used.getBoundingClientRect().right - shared.getBoundingClientRect().left),
+			flatJoin: getComputedStyle(shared).borderTopLeftRadius === '0px' && getComputedStyle(used).borderTopRightRadius === '0px',
+			blueShare: shared.getBoundingClientRect().width / track.getBoundingClientRect().width
 		};
 	});
-	assert(bar.endGap < 1 && bar.roundJoin === '0px');
-	assert(Math.abs(bar.blueShare - 400/750) < 0.01);
+	assert(bar.gap < 1 && bar.flatJoin);
+	assert(Math.abs(bar.blueShare - 400/8192) < 0.001);
 	if (process.env.TOKEN_METER_SCREENSHOT) await popup.screenshot({path:process.env.TOKEN_METER_SCREENSHOT});
 	const track = popup.locator('div[aria-hidden="true"]');
 	send('peer',reading(6554));
@@ -182,7 +183,7 @@ try {
 	send('peer',{done:true});
 	await page.waitForFunction(() => {
 		const blue = document.querySelector('[data-token-usage-popup] [data-token-shared-segment]');
-		return blue && Math.abs(parseFloat(blue.style.width) - 100 * 1000/3000) < 0.01;
+		return blue && Math.abs(parseFloat(blue.style.width) - 100 * 1000/8192) < 0.01;
 	}, undefined, {timeout:6000});
 	await verify('2.0K','63%','1.0K');
 	const solidArc = await indicator.locator('circle[stroke-linecap]').evaluate(el =>

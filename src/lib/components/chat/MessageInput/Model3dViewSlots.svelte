@@ -79,9 +79,9 @@
 		if (busy || disabled) return;
 		if (draggedIndex >= 0 && event.dataTransfer?.types.includes('application/neve-model3d-view')) {
 			if (files[index]) {
-				const ordered = [...labeled];
-				ordered.splice(index, 0, ...ordered.splice(draggedIndex, 1));
-				files = ordered;
+				const from = draggedIndex;
+				files = labeled.map((file, i) => i === index ? {...labeled[from], model3d_view: slots[index]} :
+					i === from ? {...labeled[index], model3d_view: slots[from]} : file);
 			} else files = labeled.map((file, i) => i === draggedIndex ? {...file, model3d_view:slots[index]} : file);
 			draggedIndex = -1;
 		} else void attach(Array.from(event.dataTransfer?.files ?? []), index, slots[index]);

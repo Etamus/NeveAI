@@ -37,7 +37,7 @@ from starlette_compress import CompressMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
-from neveai.utils.llamacpp_updates import installed_backend, latest_compatible_release_tag
+from neveai.utils.llamacpp_updates import installed_backend, latest_compatible_release_tag, read_installed_runtime
 from starlette.responses import Response, StreamingResponse
 from neveai.utils.chat_hardware import ModelSwitchConflict, chat_hardware, classify
 from neveai.utils.media_standby import _finish_before_cancelling
@@ -1570,27 +1570,8 @@ def is_project_update_available(current: str, latest: str):
 
 def get_installed_llamacpp_info():
     version_file = BASE_DIR / "llamacpp-server" / "version.txt"
-    tag = ""
-    backend = ""
-    asset = ""
-
-    try:
-        lines = version_file.read_text(encoding="utf-8-sig").splitlines()
-        if len(lines) > 0:
-            tag = lines[0].strip()
-        if len(lines) > 1:
-            backend = lines[1].strip()
-        if len(lines) > 2:
-            asset = lines[2].strip()
-    except Exception:
-        pass
-
-    return {
-        "current": normalize_project_version(tag),
-        "current_tag": tag,
-        "backend": backend,
-        "asset": asset,
-    }
+    info = read_installed_runtime(version_file)
+    return {**info, "current": normalize_project_version(info["current_tag"])}
 
 
 async def get_github_latest_release_tag(session, repo: str):

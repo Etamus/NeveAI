@@ -3411,7 +3411,8 @@
 		});
 		const updateScrollbarGutter = () => {
 			if (!messagesContainerElement) return;
-			const gutter = (messagesContainerElement.offsetWidth - messagesContainerElement.clientWidth) / 2;
+			const bothEdges = getComputedStyle(messagesContainerElement).scrollbarGutter.includes('both-edges');
+			const gutter = (messagesContainerElement.offsetWidth - messagesContainerElement.clientWidth) / (bothEdges ? 2 : 1);
 			messagesContainerElement.closest<HTMLElement>('#chat-pane')?.style.setProperty(
 				'--chat-scrollbar-gutter', `${Math.max(0, gutter)}px`
 			);
@@ -5688,7 +5689,7 @@
 								class:reasoning-layout-no-scroll={reasoningScrollbarSuppressed || messageScrollbarHidden}
 								bind:this={messagesContainerElement}
 								use:stabilizeResidualChatScroll={!generating && !anchoredGeneratingMessageId && generationBottomSpacerHeight === 0 && !accordionNavigationActive}
-							style="overflow-anchor: none; scrollbar-gutter: stable both-edges; clip-path: inset(0 0 0.5rem 0);"
+							style="overflow-anchor: none; scrollbar-gutter: stable both-edges;"
 								on:wheel|nonpassive={preventMessagesBottomWheelJitter}
 								on:pointerdown={beginGenerationSpacerPointerScroll}
 								on:pointerup={endGenerationSpacerPointerScroll}
@@ -5949,6 +5950,7 @@
 	.chat-composer-overlay {
 		--composer-mask: 255, 255, 255;
 		isolation: isolate;
+		clip-path: inset(-100vmax var(--chat-scrollbar-gutter, 0.5rem) 0 0);
 	}
 	:global(.dark) .chat-composer-overlay {
 		--composer-mask: 0, 0, 0;

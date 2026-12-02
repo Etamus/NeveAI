@@ -34,6 +34,7 @@
 	const stepClass =
 		'h-[1.6875rem] w-6 flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 transition disabled:opacity-30';
 	let preferences = getLocalModelLoadPreferences();
+	export let showGpuPriority: boolean;
 	let compactionEnabled = getContextCompactionPreference();
 	let speculativeMethod = getSpeculativeMethod();
 	const speculativeMethods: SpeculativeMethod[] = ['auto', 'ngram', 'mtp'];
@@ -191,11 +192,13 @@
 			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
 		</div>
-		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
-				<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
-			</Tooltip>
-			<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
-		</div>
+		{#if showGpuPriority}
+			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
+				<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+					<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
+				</Tooltip>
+				<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
+			</div>
+		{/if}
 	</div>
 </div>

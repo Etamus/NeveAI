@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
+	import { trackChatHover } from './Sidebar/chatRowHover';
 	import { v4 as uuidv4 } from 'uuid';
 
 	import { goto } from '$app/navigation';
@@ -42,7 +43,24 @@
 	import { getSidebarChatSort, saveSidebarChatSort, sortSidebarChats, type SidebarChatSort } from '$lib/utils/sidebarChatSort';
 
 
-	let scrollTop = 0;
+	function listEdgeFades(node: HTMLElement) {
+		const frame = node.parentElement!;
+		const update = () => {
+			const { scrollTop, scrollHeight, clientHeight } = node;
+			const distance = Math.max(1, parseFloat(getComputedStyle(node).fontSize));
+			for (const [edge, pixels] of [['top', scrollTop], ['bottom', scrollHeight - clientHeight - scrollTop]] as const) {
+				const value = String(pixels <= 1 ? 0 : Math.min(1, pixels / distance));
+				const property = '--fade-' + edge;
+				if (frame.style.getPropertyValue(property) !== value) frame.style.setProperty(property, value);
+			}
+		};
+		const observer = new ResizeObserver(update);
+		observer.observe(node);
+		observer.observe(node.firstElementChild!);
+		node.addEventListener('scroll', update, { passive: true });
+		update();
+		return { destroy() { observer.disconnect(); node.removeEventListener('scroll', update); } };
+	}
 
 	let navElement;
 	let shiftKey = false;
@@ -842,11 +860,6 @@
 					</button>
 				</Tooltip>
 
-				<div
-					class="{scrollTop > 0
-						? 'visible'
-						: 'invisible'} sidebar-bg-gradient-to-b bg-linear-to-b from-gray-50 from-50% to-transparent dark:hidden pointer-events-none absolute inset-0 -z-10 -mb-6"
-				></div>
 			</div>
 
 			<div class="shrink-0 pt-2 pb-0.5">
@@ -908,19 +921,13 @@
 						<Library /><span class="text-sm">{$i18n.t('Library')}</span>
 					</a>
 				</div>
+			<div class="sidebar-list-frame relative flex min-h-0 flex-1 flex-col">
 			<div
-				class="sidebar-scroll-fade {scrollTop > 0
-					? 'sidebar-scroll-fade-top'
-					: ''} relative flex flex-col flex-1 overflow-y-auto scrollbar-hidden pb-3"
-				on:scroll={(e) => {
-					const target = e.currentTarget as HTMLElement;
-					if (target.scrollTop === 0) {
-						scrollTop = 0;
-					} else {
-						scrollTop = target.scrollTop;
-					}
-				}}
+				class="sidebar-scroll-fade relative flex min-h-0 flex-col flex-1 overflow-y-auto"
+				use:trackChatHover
+				use:listEdgeFades
 			>
+				<div class="flex shrink-0 flex-col pb-1">
 				<div class="mt-2"></div>
 
 
@@ -1182,12 +1189,10 @@
 						</div>
 					</div>
 				</Folder>
+				</div>
 			</div>
-
-			<div class="px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3 sidebar">
-				<div
-					class="sidebar-bg-gradient-to-t bg-linear-to-t from-gray-50 from-50% to-transparent dark:hidden pointer-events-none absolute inset-0 -z-10 -mt-6"
-				></div>
+			</div>
+			<div class="px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 sidebar">
 				<div class="flex flex-col">
 					{#if $user !== undefined && $user !== null}
 						<UserMenu
@@ -1238,32 +1243,53 @@
 
 <style>
 	.sidebar-desktop {
-		background-color: color-mix(in srgb, var(--color-gray-50) 70%, white);
+		--sidebar-list-surface: color-mix(in srgb, var(--color-gray-50) 70%, white);
+		background-color: var(--sidebar-list-surface);
 	}
 	:global(.dark) .sidebar-desktop {
-		background-color: color-mix(in srgb, var(--color-gray-850) 80%, var(--color-gray-950));
+		--sidebar-list-surface: color-mix(in srgb, var(--color-gray-850) 80%, var(--color-gray-950));
+		background-color: var(--sidebar-list-surface);
 	}
 
-	:global(.dark) .sidebar-scroll-fade {
-		-webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 1.5rem), transparent 100%);
-		mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 1.5rem), transparent 100%);
+	#sidebar { --sidebar-rail: 0.45rem; }
+	.sidebar-scroll-fade::-webkit-scrollbar { width: var(--sidebar-rail); }
+	#sidebar:not(:hover) .sidebar-scroll-fade::-webkit-scrollbar-thumb {
+		visibility: hidden;
+		background-color: transparent;
+		border-color: transparent;
 	}
-
-	:global(.dark) .sidebar-scroll-fade.sidebar-scroll-fade-top {
-		-webkit-mask-image: linear-gradient(
-			to bottom,
-			transparent 0,
-			#000 1.5rem,
-			#000 calc(100% - 1.5rem),
-			transparent 100%
-		);
-		mask-image: linear-gradient(
-			to bottom,
-			transparent 0,
-			#000 1.5rem,
-			#000 calc(100% - 1.5rem),
-			transparent 100%
-		);
+	@supports not selector(::-webkit-scrollbar) {
+		#sidebar:not(:hover) .sidebar-scroll-fade { scrollbar-color: transparent transparent; }
+	}
+	.sidebar-scroll-fade {
+		contain: paint;
+		/* Clip glyphs inside the opaque end of the fade. The scroller and
+		   its overlay can snap to different physical pixels in WebView2. */
+		--content-bottom: calc(100% - min(3px, 0.2rem * var(--fade-bottom, 0)));
+		--rail-start: calc(100% - var(--sidebar-rail));
+		clip-path: polygon(0 0, 100% 0, 100% 100%, var(--rail-start) 100%,
+			var(--rail-start) var(--content-bottom), 0 var(--content-bottom));
+	}
+	/* Keep fades out of the scroller's paint layer and off its native rail. */
+	:global(.dark) .sidebar-list-frame { --sidebar-fade-color: var(--sidebar-list-surface, var(--color-gray-850)); }
+	.sidebar-list-frame::before,
+	.sidebar-list-frame::after {
+		content: '';
+		position: absolute;
+		inset-inline: 0 var(--sidebar-rail);
+		height: 1rem;
+		z-index: 1;
+		pointer-events: none;
+	}
+	.sidebar-list-frame::before {
+		top: 0;
+		opacity: var(--fade-top, 0);
+		background: linear-gradient(to bottom, var(--sidebar-fade-color, var(--sidebar-list-surface, var(--color-gray-50))), transparent);
+	}
+	.sidebar-list-frame::after {
+		bottom: 0;
+		height: calc(1rem * var(--fade-bottom, 0));
+		background: linear-gradient(to top, var(--sidebar-fade-color, var(--sidebar-list-surface, var(--color-gray-50))) min(4px, 25%), transparent);
 	}
 
 	@media (max-width: 767px) {

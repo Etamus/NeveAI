@@ -60,32 +60,22 @@ def test_invalid_slots_fail_closed(files):
 
 
 @pytest.mark.parametrize("count", [2, 3, 4])
-@pytest.mark.parametrize("square", [False, True])
 @pytest.mark.parametrize("compact", [False, True])
-def test_native_named_inputs_shared_rig_and_checkpoint(count, square, compact):
-    extra = [(side, f"{side}.png", False) for side in mesh.VIEW_ORDER[1:count]]
-    g = mesh.workflow("one.png", 17, alpha=True, additional_views=extra, square_rig=square, compact=compact)
-    assert g["unet"]["inputs"]["unet_name"] == "pixal3d_multiview_int8_convrot.safetensors"
+@pytest.mark.parametrize("quality", ["draft", "standard", "high"])
+def test_named_rig_and_checkpoint(count, compact, quality):
+    views = [(s, f"rig-{s}.png", False) for s in mesh.VIEW_ORDER[:count]]
+    g = mesh.workflow(views[0][1], 17, additional_views=views[1:], compact=compact, quality=quality)
+    assert g["unet"]["inputs"]["unet_name"] == mesh.MULTIVIEW_UNET
     assert g["cond"]["class_type"] == "Pixal3DMultiViewConditioning"
-    inputs = g["cond"]["inputs"]
     native = {"front": "front", "back": "back", "right": "left", "left": "right"}
-    assert inputs["fov"] == 20 and set(inputs) == {"clip_vision_model", "fov", *[native[s] for s in mesh.VIEW_ORDER[:count]]}
-    assert g["empty"]["inputs"]["batch_size"] == 1
-    assert "moge" not in g
-    for side, filename in zip(mesh.VIEW_ORDER[:count], ["one.png", *[v[1] for v in extra]]):
-        frame = g[inputs[native[side]][0]]
-        assert frame["class_type"] == ("ImageCompositeMasked" if square else "ImageCropToMask")
-        image = frame["inputs"]["source" if square else "images"]
-        mask = frame["inputs"]["mask" if square else "masks"]
-        assert g[image[0]]["inputs"]["image"] == filename
-        assert g[mask[0]]["class_type"] == ("InvertMask" if side == "front" else "RemoveBackground")
-        if square:
-            assert frame["inputs"]["destination"] == ["black", 0] and frame["inputs"]["resize_source"]
-        else:
-            assert frame["inputs"]["pad_factor"] == 1.1
+    inputs = g["cond"]["inputs"]
+    assert set(inputs) == {"clip_vision_model", "fov", *(native[s] for s, _, _ in views)}
+    assert inputs["fov"] == 20 and "bg" not in g and "moge" not in g
+    for side, name, _ in views:
+        assert g[inputs[native[side]][0]] == {"class_type": "LoadImage", "inputs": {"image": name}}
     assert g["structure"]["inputs"]["positive"] == g["shape"]["inputs"]["positive"] == ["cond", 0]
     assert g["tex"]["inputs"]["positive"] == ["refine", 0]
-    assert g["export"]["class_type"] == "SaveGLB"
+    assert g["empty"]["inputs"]["batch_size"] == 1
 
 
 def test_explicit_camera_gaps_do_not_slide():
@@ -93,28 +83,70 @@ def test_explicit_camera_gaps_do_not_slide():
     assert g["input_left"]["inputs"]["image"] == "l.png"
     assert g["input_front"]["inputs"]["image"] == "f.png"
     assert set(g["cond"]["inputs"]) == {"right", "front", "clip_vision_model", "fov"}
-    assert g["cond"]["inputs"]["right"] == ["crop_left", 0]
+    assert g["cond"]["inputs"]["right"] == ["input_left", 0]
 
 
-def test_square_framing_requires_all_views_square(tmp_path):
-    for name, size in [("a.png", (16, 16)), ("b.png", (32, 32)), ("c.png", (16, 32))]:
-        Image.new("RGB", size).save(tmp_path / name)
-    assert mesh._rig_framing(tmp_path, ["a.png", "b.png"]) == (True, None)
-    assert mesh._rig_framing(tmp_path, ["a.png", "b.png", "c.png"]) == (False, None)
-    assert mesh._rig_framing(tmp_path, ["c.png", "c.png"]) == (False, (16, 32))
+@pytest.mark.parametrize("count", [2, 3, 4])
+@pytest.mark.parametrize("source", ["alpha", "mask", "mixed"])
+@pytest.mark.parametrize("rig", ["square", "rectangle", "cropped"])
+def test_registered_pixels_keep_aspect_and_zoom(tmp_path, count, source, rig):
+    # A wide front and narrow side of the same asymmetric object. Its left
+    # marker must not be flipped, nor can padding/cropping determine its scale.
+    dims = [(240, 240)]*4 if rig == "square" else [(260, 160)]*4
+    if rig == "cropped":
+        dims = [(200, 140), (400, 280), (195, 340), (157, 175)]
+    views = []
+    for i, side in enumerate(mesh.VIEW_ORDER[:count]):
+        alpha = source == "alpha" or source == "mixed" and i % 2 == 1
+        w, h = dims[i]
+        scale = (2 if i == 1 else 1) if rig == "cropped" else 1
+        width = (150 if i < 2 else 40) * scale
+        height = 60 * scale
+        x, y = (w-width)//2, (h-height)//2
+        if rig == "cropped":
+            x, y = x//2, y//2
+        im = Image.new("RGBA", (w, h))
+        im.paste((0,255,0,255), (x,y,x+width,y+height))
+        im.paste((255,0,0,255), (x,y,x+width//5,y+height))
+        if not alpha:
+            im.getchannel("A").save(tmp_path / f"test-{side}_00001_.png")
+            im = im.convert("RGB")
+        im.save(tmp_path / f"{side}.png")
+        views.append((side, f"{side}.png", alpha))
+    graph = mesh._mask_prompt(views, "test-")
+    assert {node for node in graph if node.startswith("save_")} == {"save_"+s for s, _, a in views if not a}
+    output = mesh._register_views(tmp_path, list(reversed(views)), "test-")
+    assert [s for s, _, _ in output] == [s for s, _, _ in reversed(views)]
+    for s, name, _ in output:
+        with Image.open(tmp_path / name) as frame:
+            assert frame.size == (1024, 1024) and frame.mode == "RGB"
+            x0, y0, x1, y1 = frame.point(lambda a: 255 if a > 100 else 0).getbbox()
+            expected_width = 1024 / 1.1 * (1 if s in ("front", "back") else 40/150)
+            assert x1-x0 == pytest.approx(expected_width, abs=4)
+            assert y1-y0 == pytest.approx(1024 / 1.1 * 60/150, abs=4)
+            assert frame.getpixel((x0+10, (y0+y1)//2))[0] > 200
+            assert frame.getpixel((x1-10, (y0+y1)//2))[1] > 200
 
 
-def test_rectangular_orbit_preserves_each_mask_and_uses_one_crop():
-    g = mesh.workflow("front.png", 3, shared_frame=(1080, 1350),
-                      additional_views=[(s, s + ".png", True) for s in ("back", "right", "left")])
-    assert (g["black"]["inputs"]["width"], g["black"]["inputs"]["height"]) == (1080, 1350)
-    for side in mesh.VIEW_ORDER:
-        assert g["masked_" + side]["inputs"]["mask"] == ["mask_" + side, 0]
-        assert not g["masked_" + side]["inputs"]["resize_source"]
-        assert g["crop_" + side]["inputs"]["images"] == ["masked_" + side, 0]
-        assert g["crop_" + side]["inputs"]["masks"] == ["union_left", 0]
-    assert g["cond"]["inputs"]["left"] == ["crop_right", 0]
-    assert g["cond"]["inputs"]["right"] == ["crop_left", 0]
+def test_empty_view_fails_instead_of_publishing_partial_model(tmp_path):
+    Image.new("RGBA", (64,64)).save(tmp_path / "empty.png")
+    with pytest.raises(ValueError, match="back"):
+        mesh._register_views(tmp_path, [("back","empty.png",True)], "")
+
+
+def test_calibrated_opposite_views_keep_mirrored_offsets(tmp_path):
+    views = []
+    for side, offset in zip(mesh.VIEW_ORDER, (12, -12, -7, 7)):
+        im = Image.new("RGBA", (200, 200))
+        im.paste("white", (60+offset, 30, 140+offset, 170))
+        im.save(tmp_path / (side+".png"))
+        views.append((side, side+".png", True))
+    for side, name, _ in mesh._register_views(tmp_path, views, ""):
+        with Image.open(tmp_path / name) as im:
+            x0, _, x1, _ = im.getbbox()
+        displacement = (x0+x1)/2-512
+        expected = {"front":12, "back":-12, "right":-7, "left":7}[side]
+        assert displacement == pytest.approx(expected*1024/(140*1.1), abs=1)
 
 
 @pytest.mark.parametrize("multi", [True, False])

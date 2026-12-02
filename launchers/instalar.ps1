@@ -174,12 +174,12 @@ function Get-DefaultInstallerLanguage([string]$CultureName = [Globalization.Cult
 }
 $script:InstallerLanguage = Get-DefaultInstallerLanguage
 try {
-    $savedInstallerLanguage = ([string](Get-Content -LiteralPath $INSTALLER_LANGUAGE_FILE -Raw -ErrorAction Stop)).Trim()
+    $savedInstallerLanguage = (-join (Get-Content -LiteralPath $INSTALLER_LANGUAGE_FILE -Raw -ErrorAction Stop)).Trim()
     if ($savedInstallerLanguage -in @('pt-BR', 'en-US')) { $script:InstallerLanguage = $savedInstallerLanguage }
 } catch {}
-$INSTALLER_REVISION = '2026-11-03-native-runtime-validation-v2'
+$INSTALLER_REVISION = '2026-12-01-first-install-markers-v3'
 $PREVIOUS_INSTALL_STATE = if (Test-Path -LiteralPath $STATE_FILE) {
-    ([string](Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
+    (-join (Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
 } else { 'pending' }
 if (-not (Test-Path -LiteralPath $STATE_FILE)) {
     [System.IO.File]::WriteAllText($STATE_FILE, 'pending', [System.Text.UTF8Encoding]::new($false))
@@ -782,6 +782,9 @@ $script:InstallerLogPtToEn = [ordered]@{
     ' .env preservado' = ' .env preserved'
     'saída em logs\frontend-build.log' = 'output in logs\frontend-build.log'
     ' instalado em uma única resolução pip' = ' installed in a single pip resolution'
+    'Dependências existentes verificadas:' = 'Existing dependencies verified:'
+    'validar dependências existentes' = 'validate existing dependencies'
+    'verificar consistência antes de reutilizar' = 'check consistency before reuse'
     'Ambiente pip isolado para o venv (config global ignorada; PIP_REQUIRE_VIRTUALENV removido)' = 'pip environment isolated for the virtual environment (global config ignored; PIP_REQUIRE_VIRTUALENV removed)'
     'Arquivos de release aplicados' = 'Release files applied'
     ' arquivos, ' = ' files, '
@@ -1113,6 +1116,7 @@ $window.Dispatcher.add_UnhandledException({
     try {
         $ctl.LblStep.Text = 'Falha inesperada no instalador.'
         $ctl.LblPhase.Text = 'Falha inesperada no instalador.'
+        $ctl.BtnPrimary.Visibility = 'Visible'
         $ctl.BtnPrimary.IsEnabled = $true
         $ctl.BtnPrimary.Content = 'Fechar'
         $ctl.BtnPrimary.Tag = 'done'
@@ -1161,7 +1165,7 @@ function Stop-InstallerProcessTree([int]$ProcessId) {
 
 function Stop-RegisteredInstallerProcesses {
     try {
-        foreach ($proc in @($script:InstallControl.Processes)) {
+        foreach ($proc in $script:InstallControl.Processes.ToArray()) {
             if ($proc -and -not $proc.HasExited) { Stop-InstallerProcessTree ([int]$proc.Id) }
         }
     } catch {}
@@ -1197,7 +1201,7 @@ function Restore-InstallSelectionView {
     $ctl.BtnCancel.Content = 'Cancelar'
     $ctl.BtnPrimary.Visibility = 'Visible'
     $ctl.BtnPrimary.IsEnabled = $true
-    $currentState = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
+    $currentState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
 	$ctl.BtnPrimary.Content = if (Test-HubProjectInstalled) { 'Reparar' } elseif ($currentState -in @('done', 'idle', 'pending')) { 'Instalar' } else { 'Retomar' }
     $ctl.BtnPrimary.Tag = $null
     $ctl.Progress.Value = 0
@@ -1251,6 +1255,8 @@ function Request-InstallCancel([bool]$CloseAfterCancel = $false) {
     $window.Tag = 'cancelled'
     if ($CloseAfterCancel) {
         try { $window.Close() } catch {}
+    } elseif ($script:PendingInstallCleanup.Count) {
+        $window.Tag = 'cancelling'
     } else {
         Restore-InstallSelectionView
     }
@@ -1269,6 +1275,9 @@ function Complete-PendingInstallCleanup {
         try { if ($pending.PowerShell) { $pending.PowerShell.Dispose() } } catch {}
         try { if ($pending.Runspace) { $pending.Runspace.Dispose() } } catch {}
         $script:PendingInstallCleanup.RemoveAt($index)
+    }
+    if ($window.Tag -eq 'cancelling' -and -not $script:PendingInstallCleanup.Count) {
+        Restore-InstallSelectionView
     }
 }
 
@@ -1563,7 +1572,7 @@ $ctl.BtnPrimary.Add_Click({
         $ctl.InstallPanel.Visibility = 'Collapsed'
         $ctl.ConfigPanel.Visibility = 'Visible'
         $ctl.BtnCancel.Visibility = 'Collapsed'
-        $currentState = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
+        $currentState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
 		$ctl.BtnPrimary.Content = if (Test-HubProjectInstalled) { 'Reparar' } elseif ($currentState -in @('done', 'idle', 'pending')) { 'Instalar' } else { 'Retomar' }
         $ctl.BtnPrimary.Tag = $null
         $ctl.Progress.Value = 0
@@ -1620,19 +1629,13 @@ $ctl.BtnPrimary.Add_Click({
         default { @{ torchIndex='https://download.pytorch.org/whl/cpu'; llamaAsset='cpu'; cudaVer='CPU'; useOnnxGpu=$false; vendor='CPU' } }
     }
 
-    $cfg.previousState = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
+    $cfg.previousState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
     # Trocar para a tela de instalacao
     $window.Tag = 'installing'
     $script:InstallControl.CancelRequested = $false
     try { $script:InstallControl.Processes.Clear() } catch {}
     try { [System.IO.File]::WriteAllText($STATE_FILE, 'running', [System.Text.UTF8Encoding]::new($false)) } catch {}
-    $ctl.ConfigPanel.Visibility = 'Collapsed'
-    $ctl.InstallPanel.Visibility = 'Visible'
-    $ctl.BtnPrimary.IsEnabled = $false
-    $ctl.BtnCancel.Visibility = 'Visible'
-    $ctl.BtnCancel.IsEnabled  = $true
-    $ctl.BtnCancel.Content    = 'Cancelar'
-    $ctl.BtnClose.IsEnabled = $false
+    Show-InstallProgressView
 
     Stop-NeveRunningApp 'Instalar'
 
@@ -1642,6 +1645,9 @@ $ctl.BtnPrimary.Add_Click({
         param($cfg, $installPython311, $createDesktopShortcut, $vramGb, $detected, $ROOT, $VENV_DIR, $VENV_PY, $BACKEND, $LOG, $STATE_FILE, $PYTHON_EXE, $NODE_EXE, $NPM_EXE, $INSTALLER_REVISION, $SCRIPT_PATH, $INSTALL_CONTROL)
 
         # Helpers (definidas dentro do runspace)
+        # The WPF progress panel already reports each transfer. Avoid PS 5.1
+        # generating a second progress stream for downloads and ZIP extraction.
+        $ProgressPreference = 'SilentlyContinue'
         function Log([string]$m, [string]$k='info') {
             $line = if ($null -eq $m) { '' } else { [string]$m }
             try {
@@ -1784,7 +1790,7 @@ $ctl.BtnPrimary.Add_Click({
                 $p = New-Object System.Diagnostics.Process
                 $p.StartInfo = $psi
                 [void]$p.Start()
-                if ($INSTALL_CONTROL -and $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Add($p) }
+                if ($null -ne $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Add($p) }
                 Log ("[pid {0}] {1} iniciado (sem pipes de stdout/stderr para evitar fechamento do WPF)" -f $p.Id, $desc)
             } catch {
                 throw "Falha ao iniciar '$exe' para '$desc': $($_.Exception.Message)"
@@ -1812,7 +1818,7 @@ $ctl.BtnPrimary.Add_Click({
                 Log ("[exit {0}] {1} finalizado em {2:mm\:ss}" -f $p.ExitCode, $desc, $elapsed)
                 return $p.ExitCode
             } finally {
-                try { if ($INSTALL_CONTROL -and $INSTALL_CONTROL.Processes -and $p) { [void]$INSTALL_CONTROL.Processes.Remove($p) } } catch {}
+                try { if ($null -ne $INSTALL_CONTROL.Processes -and $p) { [void]$INSTALL_CONTROL.Processes.Remove($p) } } catch {}
                 try { $p.Dispose() } catch {}
             }
         }
@@ -1839,7 +1845,7 @@ $ctl.BtnPrimary.Add_Click({
             $process.StartInfo = $psi
             try {
                 [void]$process.Start()
-                if ($INSTALL_CONTROL -and $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Add($process) }
+                if ($null -ne $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Add($process) }
                 $stdout = $process.StandardOutput.ReadToEndAsync()
                 $stderr = $process.StandardError.ReadToEndAsync()
                 $startedAt = Get-Date
@@ -1866,7 +1872,7 @@ $ctl.BtnPrimary.Add_Click({
                 }
                 return $process.ExitCode
             } finally {
-                try { if ($INSTALL_CONTROL -and $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Remove($process) } } catch {}
+                try { if ($null -ne $INSTALL_CONTROL.Processes) { [void]$INSTALL_CONTROL.Processes.Remove($process) } } catch {}
                 try { $process.Dispose() } catch {}
             }
         }
@@ -2214,10 +2220,6 @@ $ctl.BtnPrimary.Add_Click({
                 try { if (Test-Path -LiteralPath $stageParent) { Remove-Item -LiteralPath $stageParent -Recurse -Force -EA SilentlyContinue } } catch {}
             }
         }
-        function Normalize-PythonPackageName([string]$name) {
-            if ([string]::IsNullOrWhiteSpace($name)) { return '' }
-            return (([string]$name).Trim().ToLowerInvariant() -replace '[-_.]+','-')
-        }
         function Get-RequirementPackageName([string]$spec) {
             if ([string]::IsNullOrWhiteSpace($spec)) { return '' }
             $name = ([string]$spec).Trim()
@@ -2243,7 +2245,7 @@ $ctl.BtnPrimary.Add_Click({
             Test-InstallCancelled
             $finalInstallState = if ($pythonDependencyFailures.Count -eq 0) { 'done' } else { 'incomplete' }
             Set-InstallState $finalInstallState
-            $recordedInstallState = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -ErrorAction SilentlyContinue)).Trim()
+            $recordedInstallState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -ErrorAction SilentlyContinue)).Trim()
             if ($recordedInstallState -ne $finalInstallState) {
                 throw 'Não foi possível confirmar o estado final da instalação. Verifique o acesso à pasta logs e retome pelo instalar.bat.'
             }
@@ -2266,6 +2268,7 @@ $ctl.BtnPrimary.Add_Click({
                     $script:Ctl.LblDoneSub.Text = 'O NeveAI está pronto para iniciar.'
                 }
                 $script:Ctl.BtnCancel.Visibility    = 'Collapsed'
+                $script:Ctl.BtnPrimary.Visibility   = 'Visible'
                 $script:Ctl.BtnPrimary.IsEnabled    = $true
                 $script:Ctl.BtnPrimary.Content      = if ($finalInstallState -eq 'done') { 'Iniciar' } else { 'Retomar' }
                 $script:Ctl.BtnPrimary.Tag          = if ($finalInstallState -eq 'done') { 'launch' } else { 'done' }
@@ -2370,7 +2373,7 @@ $ctl.BtnPrimary.Add_Click({
             $installedAsset = @(Get-Content -LiteralPath (Join-Path $ROOT 'llamacpp-server\version.txt') -EA SilentlyContinue)
             $npmReadyPath = Join-Path (Split-Path -Parent $LOG) 'npm-dependencies.sha256'
             $lockHash = (Get-FileHash -LiteralPath (Join-Path $ROOT 'package-lock.json') -Algorithm SHA256).Hash
-            $installedLockHash = ([string](Get-Content -LiteralPath $npmReadyPath -Raw -EA SilentlyContinue)).Trim()
+            $installedLockHash = (-join (Get-Content -LiteralPath $npmReadyPath -Raw -EA SilentlyContinue)).Trim()
             if ($cfg.previousState -in @('done','idle') -and
                 $lockHash -eq $installedLockHash -and
                 -not $installOnnxGpu -and $installedAsset.Count -ge 2 -and $installedAsset[1] -eq $cfg.llamaAsset -and
@@ -2676,43 +2679,6 @@ USER_AGENT=NeveAI
                 return $rc
             }
 
-            $installedPackagesPath = Join-Path (Split-Path -Parent $LOG) 'installed-python-packages.txt'
-            $script:InstalledPythonPackages = @{}
-            function Refresh-InstalledPackageCache {
-                $code = @'
-import importlib.metadata as metadata
-import sys
-
-def normalize(name: str) -> str:
-    return name.strip().lower().replace('_', '-').replace('.', '-')
-
-names = set()
-for dist in metadata.distributions():
-    name = dist.metadata.get('Name') or getattr(dist, 'name', '')
-    if name:
-        names.add(normalize(name))
-
-with open(sys.argv[1], 'w', encoding='utf-8') as file:
-    file.write('\n'.join(sorted(names)))
-'@
-                $rc = Run $VENV_PY @('-I','-c',$code,$installedPackagesPath) 'atualizar cache de pacotes Python instalados'
-                $script:InstalledPythonPackages = @{}
-                if ($rc -eq 0 -and (Test-Path -LiteralPath $installedPackagesPath)) {
-                    foreach ($pkg in Get-Content -LiteralPath $installedPackagesPath -EA SilentlyContinue) {
-                        $normalized = Normalize-PythonPackageName $pkg
-                        if ($normalized) { $script:InstalledPythonPackages[$normalized] = $true }
-                    }
-                }
-                return $rc
-            }
-            function Test-PythonPackageInstalled([string]$packageName) {
-                $normalized = Normalize-PythonPackageName $packageName
-                return ($normalized -and $script:InstalledPythonPackages.ContainsKey($normalized))
-            }
-            function Mark-PythonPackageInstalled([string]$packageName) {
-                $normalized = Normalize-PythonPackageName $packageName
-                if ($normalized) { $script:InstalledPythonPackages[$normalized] = $true }
-            }
             function Test-TorchReady {
                 $cudaRequired = if ($cfg.vendor -eq 'NVIDIA') { '1' } else { '0' }
                 $code = 'import sys; import torch, torchvision; sys.exit(0 if (sys.argv[1] != "1" or torch.cuda.is_available()) else 1)'
@@ -2798,11 +2764,9 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                 if ($repairRc -eq 0) { $rc = Invoke-PipInstall -InstallArgs @('--upgrade','pip','setuptools','wheel') -Desc 'pip/setuptools/wheel pós-reparo' }
                 if ($rc -ne 0) { throw "Falha ao preparar pip/setuptools/wheel após múltiplas rotas (exit $rc). Tentativas: $($script:LastPipFailures -join '; '). Veja logs\pip-install.log." }
             }
-            [void](Refresh-InstalledPackageCache)
-
             P 38 "Instalando PyTorch ($($cfg.cudaVer))"
             Set-InstallState 'installing_torch'
-            if ((Test-PythonPackageInstalled 'torch') -and (Test-PythonPackageInstalled 'torchvision') -and (Test-TorchReady)) {
+            if ((Test-Path -LiteralPath (Join-Path $VENV_DIR 'Lib\site-packages\torch')) -and (Test-TorchReady)) {
                 Log "[OK] PyTorch já instalado e válido; pulando"
             } else {
                 $torchIndexes = @($cfg.torchIndex)
@@ -2818,8 +2782,6 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                     $rc = Invoke-PipInstall -InstallArgs @('torch','torchvision','--index-url',$torchIndex) -Desc "PyTorch + torchvision ($label)"
                     if ($rc -eq 0) {
                         $torchInstalled = $true
-                        Mark-PythonPackageInstalled 'torch'
-                        Mark-PythonPackageInstalled 'torchvision'
                         break
                     }
                     $torchFailures += ("{0}: exit {1}" -f $label, $rc)
@@ -2828,7 +2790,6 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                     }
                 }
                 if (-not $torchInstalled) { throw "Falha ao instalar PyTorch sem comprometer a aceleração escolhida. Tentativas: $($torchFailures -join '; '). Veja logs\pip-install.log." }
-                [void](Refresh-InstalledPackageCache)
             }
             Log "[OK] PyTorch instalado"
 
@@ -2860,12 +2821,18 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
             Log "[OK] $reqName encontrado: $reqCount entradas"
             $failedRequirements = @()
             $pythonDependencyFailures = @()
-            Log "==> Instalando $reqName em lote para compartilhar resolução e downloads"
             Set-InstallState 'installing_backend_requirements_batch'
-            $batchRc = Invoke-PipInstall -InstallArgs @('-r', $req) -Desc "$reqName em lote"
-            if ($batchRc -eq 0) {
-                Log "[OK] $reqName instalado em uma única resolução pip"
+            if ($cfg.previousState -and $cfg.previousState -ne 'pending' -and
+                (Run $VENV_PY @($reqChecker, $req) 'validar dependências existentes') -eq 0 -and
+                (Invoke-PipCommand -PipArgs @('check') -Desc 'verificar consistência antes de reutilizar') -eq 0) {
+                $batchRc = 0
+                Log "[OK] Dependências existentes verificadas: $reqName"
             } else {
+                Log "==> Instalando $reqName em lote para compartilhar resolução e downloads"
+                $batchRc = Invoke-PipInstall -InstallArgs @('-r', $req) -Desc "$reqName em lote"
+                if ($batchRc -eq 0) { Log "[OK] $reqName instalado em uma única resolução pip" }
+            }
+            if ($batchRc -ne 0) {
                 Log "[!] Instalação em lote falhou (exit $batchRc). Ativando recuperação incremental apenas para os pacotes pendentes." 'warn'
                 $unmet = @(& $VENV_PY $reqChecker $req)
                 $knownUnmet = $LASTEXITCODE -eq 1 -and $unmet.Count -gt 0
@@ -2889,7 +2856,6 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                     Log ("[!] Falha em {0} linha {1}: {2} (exit {3}); sem fallback aplicável, continuando com as demais" -f $reqName, $entry.Line, $entry.Spec, $rc) 'warn'
                     continue
                 }
-                if ($entry.Package) { Mark-PythonPackageInstalled $entry.Package }
                 }
             }
 
@@ -2903,7 +2869,6 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                 $pendingPath = Join-Path (Split-Path -Parent $LOG) 'python-dependencies-pending.txt'
                 try { if (Test-Path -LiteralPath $pendingPath) { Remove-Item -LiteralPath $pendingPath -Force -EA SilentlyContinue } } catch {}
             }
-            [void](Refresh-InstalledPackageCache)
             Log "[OK] Etapa de dependências do backend concluída"
 
             P 77 'Preparando janela WebView2 Fixed'
@@ -3070,6 +3035,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
             $script:Window.Dispatcher.Invoke([Action]{
                 $script:Ctl.LblStep.Text = "Falha durante a instalação."
                 $script:Ctl.LblPhase.Text = "Falha durante a instalação."
+                $script:Ctl.BtnPrimary.Visibility = 'Visible'
                 $script:Ctl.BtnPrimary.IsEnabled = $true
                 $script:Ctl.BtnPrimary.Content   = 'Fechar'
                 $script:Ctl.BtnPrimary.Tag       = 'done'
@@ -3111,6 +3077,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as file:
                 $window.Dispatcher.Invoke([Action]{
                     $ctl.LblStep.Text = 'Falha fatal durante a instalação.'
                     $ctl.LblPhase.Text = 'Falha fatal durante a instalação.'
+                    $ctl.BtnPrimary.Visibility = 'Visible'
                     $ctl.BtnPrimary.IsEnabled = $true
                     $ctl.BtnPrimary.Content = 'Fechar'
                     $ctl.BtnPrimary.Tag = 'done'
@@ -4116,8 +4083,22 @@ function Set-HubHeaderState([string]$mode) {
 	$ctl.NavDiagnostics.Tag = if ($mode -eq 'build') { 'active' } else { $null }
 }
 
-function Update-HubInstallModeState {
-	$installed = Test-HubProjectInstalled
+function Show-InstallProgressView {
+    $ctl.SidebarPanel.Visibility = 'Collapsed'
+    $ctl.SidebarColumn.Width = [System.Windows.GridLength]::new(0)
+    $ctl.PageHeader.Visibility = 'Collapsed'
+    $ctl.PageHeaderRow.Height = [System.Windows.GridLength]::new(0)
+    $ctl.ConfigPanel.Visibility = 'Collapsed'
+    $ctl.InstallPanel.Visibility = 'Visible'
+    $ctl.BtnPrimary.IsEnabled = $false
+    $ctl.BtnPrimary.Visibility = 'Collapsed'
+    $ctl.BtnCancel.Visibility = 'Visible'
+    $ctl.BtnCancel.IsEnabled = $true
+    $ctl.BtnCancel.Content = 'Cancelar'
+    $ctl.BtnClose.IsEnabled = $false
+}
+
+function Update-HubInstallModeState([bool]$installed = (Test-HubProjectInstalled)) {
 	$firstInstallVisibility = if ($installed) { 'Collapsed' } else { 'Visible' }
 	$ctl.ChkInstallPython.Visibility = $firstInstallVisibility
 	$ctl.ChkDesktopShortcut.Visibility = $firstInstallVisibility
@@ -4137,7 +4118,7 @@ function Update-HubInstallModeState {
 		$ctl.BtnPrimary.Tag -ne 'done' -and
 		[string]$window.Tag -ne 'installing'
 	) {
-		$currentState = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
+		$currentState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -EA SilentlyContinue)).Trim()
 		$ctl.BtnPrimary.Content = Convert-InstallerText $(
 			if ($installed) { 'Reparar' }
 			elseif ($currentState -in @('done', 'idle', 'pending')) { 'Instalar' }
@@ -4160,7 +4141,7 @@ function Get-HubLegacyPageControl([string]$mode, [string]$name) {
 function Test-HubActivePageBusy {
 	switch ($script:HubActiveMode) {
 		'install' {
-			return ([string]$window.Tag -eq 'installing')
+			return ([string]$window.Tag -in @('installing', 'cancelling'))
 		}
 		'build' {
 			$workPanel = Get-HubLegacyPageControl 'build' 'WorkPanel'
@@ -4173,7 +4154,7 @@ function Test-HubActivePageBusy {
 }
 
 function Test-HubProjectInstalled {
-    $state = ([string](Get-Content -LiteralPath $STATE_FILE -Raw -ErrorAction SilentlyContinue)).Trim()
+    $state = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -ErrorAction SilentlyContinue)).Trim()
     if ($state -notin @('done', 'idle')) { return $false }
     $requiredPaths = @(
         (Join-Path $ROOT '.env'),
@@ -4234,8 +4215,20 @@ $script:HubBusyMonitorTimer.Interval = [TimeSpan]::FromMilliseconds(150)
 $script:HubBusyMonitorTimer.Add_Tick({
 	Complete-PendingInstallCleanup
 	$busy = Test-HubActivePageBusy
+	if ($busy -and $script:HubActiveMode -eq 'install') {
+		# Only the progress labels, cancel button and log change while installing.
+		Set-InstallerTextProperty $ctl.LblStep 'Text'
+		Set-InstallerTextProperty $ctl.LblPhase 'Text'
+		Set-InstallerTextProperty $ctl.BtnCancel 'Content'
+		Set-InstallerLogLanguage $ctl.LogBox
+		return
+	}
+	if ($ctl.SidebarPanel.Visibility -eq 'Collapsed') {
+		$ctl.SidebarColumn.Width = [System.Windows.GridLength]::new(210)
+		$ctl.SidebarPanel.Visibility = 'Visible'
+	}
 	$installed = Test-HubProjectInstalled
-	Update-HubInstallModeState
+	Update-HubInstallModeState $installed
 	Update-HubActionButtonStyles
 	$ctl.NavOverview.IsEnabled = (-not $busy) -or $script:HubActiveMode -eq 'install'
 	$ctl.NavDiagnostics.IsEnabled = $installed -and ((-not $busy) -or $script:HubActiveMode -eq 'build')

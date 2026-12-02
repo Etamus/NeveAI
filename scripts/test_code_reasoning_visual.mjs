@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'vite';
 import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 import { chromium } from '../logs/ui-image-26/node_modules/playwright/index.mjs';
@@ -14,9 +16,11 @@ await fs.mkdir(routeDir, {recursive:true});
 await fs.copyFile(new URL('./fixtures/code-reasoning.svelte',import.meta.url),routeFile,constants.COPYFILE_EXCL);
 let server;
 let browser;
+let cacheDir;
 const results = [];
 try {
-	server = await createServer({server:{port:5188,strictPort:true,watch:{ignored:['**/logs/**']}}});
+	cacheDir = await fs.mkdtemp(join(tmpdir(), 'neve-vite-code-reasoning-'));
+	server = await createServer({cacheDir,server:{port:5188,strictPort:true,watch:{ignored:['**/*']}}});
 	await server.listen();
 	browser = await chromium.launch({ignoreDefaultArgs:['--hide-scrollbars']});
 	for (const [name,viewport] of [['desktop',{width:1440,height:1000}],['mobile',{width:390,height:844}]]) {
@@ -26,12 +30,77 @@ try {
 		const errors = [];
 		page.on('pageerror', e => errors.push(e.message));
 		await page.goto('http://localhost:5188/__visual_test', {waitUntil:'domcontentloaded',timeout:90000});
-		await page.locator('.code-scroll').first().waitFor();
+		await page.locator('.code-scroll').first().waitFor({timeout:90000});
 		await page.evaluate(() => document.fonts.ready);
 		const scrollbar=await page.locator('.code-scroll').first().evaluate(el=>({visibility:getComputedStyle(el,'::-webkit-scrollbar-thumb').visibility,inset:el.closest('.code-body').getBoundingClientRect().right-el.getBoundingClientRect().right}));
 		assert.equal(scrollbar.visibility,'visible');
 		assert.equal(scrollbar.inset,4);
 		assert.equal(await page.locator('.cm-scroller').first().evaluate(el=>getComputedStyle(el,'::-webkit-scrollbar-thumb').visibility),'visible');
+		const outerScroll = page.locator('#fixture-scroll');
+		for (const block of [page.locator('.code-scroll').first(), page.locator('.cm-scroller').first()]) {
+			await block.evaluate(el => el.scrollIntoView({block:'center'}));
+			await block.hover();
+			await block.evaluate(el => el.scrollTop = el.scrollHeight);
+			const before = await outerScroll.evaluate(el => el.scrollTop);
+			await page.mouse.wheel(0, 100);
+			await page.waitForFunction(top => document.querySelector('#fixture-scroll').scrollTop > top, before);
+		}
+		const wheelRouting = await outerScroll.evaluate(outer => {
+			const blocks = [...outer.querySelectorAll('.code-scroll')];
+			const short = blocks.find(el => el.scrollHeight === el.clientHeight && el.scrollWidth === el.clientWidth);
+			const wide = blocks.find(el => el.scrollHeight === el.clientHeight && el.scrollWidth > el.clientWidth);
+			const tall = blocks[0];
+			tall.scrollTop = 0;
+			wide.scrollLeft = 0;
+			const reachesChat = (el, options) => {
+				let reached = false;
+				const onWheel = () => { reached = true; };
+				outer.addEventListener('wheel', onWheel);
+				el.dispatchEvent(new WheelEvent('wheel', {bubbles:true, ...options}));
+				outer.removeEventListener('wheel', onWheel);
+				return reached;
+			};
+			const inward = reachesChat(wide, {deltaY:80, shiftKey:true});
+			wide.scrollLeft = wide.scrollWidth;
+			return {
+				short:reachesChat(short, {deltaY:80}), above:reachesChat(tall, {deltaY:-80}),
+				inside:reachesChat(tall, {deltaY:80}), across:inward,
+				beyond:reachesChat(wide, {deltaY:80, shiftKey:true}), vertical:reachesChat(wide, {deltaY:80})
+			};
+		});
+		assert.deepEqual(wheelRouting, {short:true, above:true, inside:false, across:false, beyond:true, vertical:true});
+		const thought = page.locator('#slow-thought .reasoning-text');
+		await page.locator('#slow-thought button').click();
+		await thought.getByText('Line 23', {exact:true}).waitFor();
+		await thought.hover();
+		await thought.evaluate(el => el.scrollTop = el.scrollHeight);
+		const tail = await thought.evaluate(el => el.scrollTop);
+		await page.mouse.wheel(0, -12);
+		await page.waitForFunction(top => document.querySelector('#slow-thought .reasoning-text').scrollTop < top, tail);
+		const reading = await thought.evaluate(el => el.scrollTop);
+		for (let i = 1; i <= 3; i++) {
+			await page.locator('#append-thought').evaluate(el => el.click());
+			await page.waitForFunction(n => document.querySelector('#slow-thought .reasoning-text').textContent.split('Another line').length === n + 1, i);
+			await page.waitForTimeout(250);
+			assert.equal(await thought.evaluate(el => el.scrollTop), reading, 'Slow chunks moved the reading position');
+		}
+		await thought.hover();
+		await page.mouse.wheel(0, 10000);
+		const atTail = () => {
+			const el = document.querySelector('#slow-thought .reasoning-text');
+			return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
+		};
+		await page.waitForFunction(atTail);
+		await page.locator('#append-thought').evaluate(el => el.click());
+		await page.waitForFunction(() => document.querySelector('#slow-thought .reasoning-text').textContent.split('Another line').length === 5);
+		await page.waitForFunction(atTail);
+		const tool = page.locator('#tool-chevron button');
+		assert.equal(await tool.locator('svg').evaluate(el =>
+			Math.round(el.getBoundingClientRect().width / parseFloat(getComputedStyle(document.documentElement).fontSize) * 100)), 75);
+		await tool.click();
+		assert.equal(await tool.getAttribute('aria-expanded'), 'true');
+		await tool.click();
+		await page.locator('.code-scroll').first().evaluate(el => el.scrollTop = 0);
 		for (const mode of ['dark','light']) {
 			await page.evaluate(mode => document.documentElement.classList.toggle('dark',mode==='dark'),mode);
 			const wide=page.locator('.code-scroll').last();
@@ -107,8 +176,12 @@ try {
 	await fs.writeFile('logs/code-reasoning-results.json', JSON.stringify(results,null,2));
 	console.log(JSON.stringify(results));
 } finally {
-	await browser?.close();
-	await server?.close();
-	await fs.unlink(routeFile);
-	await fs.rmdir(routeDir);
+	try {
+		await browser?.close();
+		await server?.close();
+		await fs.unlink(routeFile);
+		await fs.rmdir(routeDir);
+	} finally {
+		if (cacheDir) await fs.rm(cacheDir, {recursive:true, force:true, maxRetries:3});
+	}
 }

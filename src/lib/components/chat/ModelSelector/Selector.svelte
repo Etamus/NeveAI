@@ -20,7 +20,7 @@
 	import type { Model } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import { getModels } from '$lib/apis';
-	import { unloadLocalModel, normalizeLlamaCppErrorMessage, LOCAL_MODEL_RUNTIME_EVENT, getLatestLocalModelRuntimeEvent, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
+	import { getLlamaCppStatus, unloadLocalModel, normalizeLlamaCppErrorMessage, LOCAL_MODEL_RUNTIME_EVENT, getLatestLocalModelRuntimeEvent, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
 	import { modelAvailability, refreshModelAvailability } from '$lib/stores/modelAvailability';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 
@@ -147,6 +147,21 @@
 		}
 	};
 	let showLoadSettings = false;
+	let showGpuPriority = false;
+	let gpuCapability: Promise<boolean> | undefined;
+	function readGpuCapability() {
+		return gpuCapability ??= getLlamaCppStatus(localStorage.token, AbortSignal.timeout(2500))
+			.then(status => status.cpu_only_runtime !== true)
+			.catch(() => { gpuCapability = undefined; return false; });
+	}
+	async function toggleLoadSettings() {
+		if (showLoadSettings) { showLoadSettings = false; return; }
+		const sequence = openingSequence;
+		const supported = await readGpuCapability();
+		if (destroyed || !show || sequence !== openingSequence) return;
+		showGpuPriority = supported;
+		showLoadSettings = true;
+	}
 	let openingScroll = false;
 	let openingAvailabilityPending = false;
 	let openingSequence = 0;
@@ -456,6 +471,7 @@
 		openingScroll = open;
 		const sequence = ++openingSequence;
 		if (!open) return;
+		void readGpuCapability();
 		void refreshCatalog();
 		openingAvailabilityPending = true;
 		void refreshModelAvailability().finally(() => { if (openingSequence === sequence) openingAvailabilityPending = false; });
@@ -565,7 +581,7 @@
 							{/each}
 						{/if}
 							<Tooltip content={$i18n.t('Predefinições')}>
-								<button type="button" aria-label={$i18n.t('Predefinições')} aria-pressed={showLoadSettings} class="flex size-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800" on:click|stopPropagation={() => { showLoadSettings = !showLoadSettings; }}>
+								<button type="button" aria-label={$i18n.t('Predefinições')} aria-pressed={showLoadSettings} class="flex size-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800" on:click|stopPropagation={toggleLoadSettings}>
 									<SettingsIcon className="size-4" />
 								</button>
 							</Tooltip>
@@ -575,7 +591,7 @@
 
 			{#if showLoadSettings}
 				<div data-model-load-settings use:fitLoadSettings class="max-h-[calc(100dvh-7rem)] overflow-y-auto py-1">
-					<LocalModelLoadSettings />
+					<LocalModelLoadSettings {showGpuPriority} />
 				</div>
 			{:else}
 			<div class="flex min-h-0 flex-1 flex-col px-1.5 group relative py-1">

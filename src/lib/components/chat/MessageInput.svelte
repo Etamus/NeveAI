@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { registerInlineImageDisplay } from '$lib/utils/inlineImageDisplay';
-	import { isWaitingForHardware, getLastChatUsage, getChatContextWindow, getUsagePromptTokens, getUsageTotalTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond } from '$lib/utils/chatUsage';
+	import { isWaitingForHardware, getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageTotalTokens } from '$lib/utils/chatUsage';
 	import { liveTokenUsage, sharedTokenUsage } from '$lib/utils/liveTokenUsage';
 	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { createTokenTotalSampler } from '$lib/utils/tokenTotalSampler';
@@ -485,6 +485,7 @@
 
 	// Latest measured usage on the current branch, including active generation.
 	$: lastUsage = getLastChatUsage(history);
+	$: usageDetails = getChatUsageDetails(history, lastUsage);
 	$: chatContextWindow = getChatContextWindow(history);
 	$: meterModel = history?.messages?.[history.currentId]?.model || atSelectedModel?.id || selectedModels[0];
 	$: meterReply = history?.messages?.[history.currentId];
@@ -2042,7 +2043,7 @@
 {/snippet}
 
 {#snippet usageIndicator()}
-{#if history?.currentId && !isWaitingForHardware(meterReply) && (lastUsage || chatContextWindow || sharedUsage) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+{#if history?.currentId && !isWaitingForHardware(meterReply) && (lastUsage || chatContextWindow || sharedUsage || usageDetails.input > 0 || usageDetails.speed !== null) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
 	{@const ownTokens = displayedTotals.own}
 	{@const contextWindow = chatContextWindow ?? sharedUsage?.capacity}
 	{@const tip = history.messages?.[history.currentId]}
@@ -2050,9 +2051,11 @@
 	{@const colorUsedTokens = tip?.role === 'assistant' && !finished && !tip.error}
 	{@const exhausted = finished && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
 	{@const activeShared = finished ? 0 : displayedTotals.liveShared}
+	{@const contextTokens = exhausted && contextWindow ? contextWindow : ownTokens}
 	{@const occupiedEstimate = ownTokens + activeShared}
 	{@const uncertain = !exhausted && !!contextWindow && occupiedEstimate > contextWindow}
 	{@const usageRatio = exhausted ? 1 : contextWindow && !uncertain ? occupiedEstimate / contextWindow : 0}
+	{@const remainingRatio = contextWindow && !uncertain ? 1 - usageRatio : null}
 	{@const splitLiveUsage = activeShared > 0}
 	{@const blueShare = splitLiveUsage ? activeShared / occupiedEstimate : 0}
 	{@const solidRatio = usageRatio * (1 - blueShare)}
@@ -2062,7 +2065,6 @@
 	{@const pressure = splitLiveUsage && contextWindow && !uncertain
 		? ownTokens / Math.max(1, contextWindow - activeShared) : usageRatio}
 	{@const warningColor = pressure > 0.9 ? '#ef4444' : pressure > 0.7 ? '#f59e0b' : undefined}
-	{@const tokensPerSecond = getUsageTokensPerSecond(lastUsage)}
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
 		class="relative flex items-center self-center"
@@ -2122,18 +2124,17 @@
 			>
 				<div class="flex items-center justify-between">
 					<span>{$i18n.t('Remaining usage')}</span>
-					<span class="font-semibold tabular-nums">{!contextWindow || uncertain ? '--' : remainingFormat.format(1 - usageRatio)}</span>
+					<span class="font-semibold tabular-nums">{remainingRatio === null ? '--' : remainingFormat.format(remainingRatio)}</span>
 				</div>
-				<div class="flex h-2 w-full my-2 overflow-hidden rounded-full bg-gray-200 dark:bg-white/15" aria-hidden="true">
-					<div class="relative h-full overflow-hidden rounded-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" style:background-color={warningColor} style="width: {usageRatio * 100}%">
-						{#if splitLiveUsage}
-							<div data-token-shared-segment class="ml-auto h-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {blueShare * 100}%" />
-						{/if}
-					</div>
+				<div dir="ltr" class="flex h-2 w-full my-2 overflow-hidden rounded-full bg-gray-200 dark:bg-white/15" aria-hidden="true">
+					<div class="h-full rounded-l-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" class:rounded-r-full={!splitLiveUsage} style:background-color={warningColor} style="width: {(remainingRatio ?? 0) * 100}%" />
+					{#if splitLiveUsage && contextWindow && remainingRatio !== null}
+						<div data-token-shared-segment class="h-full rounded-r-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {activeShared / contextWindow * 100}%" />
+					{/if}
 				</div>
 				<div class="relative top-[3px] flex items-center justify-between">
 					<span>{$i18n.t('Context')}</span>
-					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100"><span class={colorUsedTokens ? 'text-gray-500 dark:text-gray-400' : undefined} style:color={colorUsedTokens ? warningColor : undefined}>{contextWindow && ownTokens > contextWindow ? '--' : formatTokens(ownTokens)}</span> / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
+					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100"><span class={colorUsedTokens ? 'text-gray-500 dark:text-gray-400' : undefined} style:color={colorUsedTokens ? warningColor : undefined}>{contextWindow && contextTokens > contextWindow ? '--' : formatTokens(contextTokens)}</span> / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
 				</div>
 				{#each activeShared ? [activeShared] : [] as tokens ('shared')}
 					<div class="relative top-[3px] flex items-center justify-between pt-2.5" transition:slide={{duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180}}>
@@ -2141,16 +2142,22 @@
 						<span class="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{formatTokens(tokens)}</span>
 					</div>
 				{/each}
-				<div class="mt-4 space-y-2.5 border-t border-gray-200 pt-4 dark:border-white/10">
-					<div class="relative -top-[3px] flex items-center justify-between">
-						<span>{$i18n.t('Input')}</span>
-						<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatTokens(getUsagePromptTokens(lastUsage))}</span>
+				{#if usageDetails.input > 0 || usageDetails.speed !== null}
+					<div class="mt-4 space-y-2.5 border-t border-gray-200 pt-4 dark:border-white/10">
+						{#if usageDetails.input > 0}
+							<div class="relative -top-[3px] flex items-center justify-between">
+								<span>{$i18n.t('Input')}</span>
+								<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatTokens(usageDetails.input)}</span>
+							</div>
+						{/if}
+						{#if usageDetails.speed !== null}
+							<div class="relative -top-[3px] flex items-center justify-between">
+								<span>Tokens/s</span>
+								<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{usageDetails.speed}</span>
+							</div>
+						{/if}
 					</div>
-					<div class="relative -top-[3px] flex items-center justify-between">
-						<span>Tokens/s</span>
-						<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatUsageTokensPerSecond(tokensPerSecond)}</span>
-					</div>
-				</div>
+				{/if}
 			</div>
 		{/if}
 	</div>

@@ -162,7 +162,14 @@ try {
 	});
 	await last.locator('img').waitFor();
 	await pick(slots(edit).nth(1), ['new-right']);
-	await verify(() => page.locator('#confirm-edit-message-button').click(), ['front', 'new-right', 'left', 'new-back'], 'high', ['front','right','left','back']);
+	await slots(edit).nth(3).locator('img').waitFor();
+	await page.waitForFunction(()=>document.querySelectorAll('.user-message [data-model3d-view]:enabled img').length===4);
+	await slots(edit).evaluateAll(es=>{
+		const init = {dataTransfer:new DataTransfer(), bubbles:true, cancelable:true};
+		es[3].querySelector('img').dispatchEvent(new DragEvent('dragstart',init));
+		es[0].dispatchEvent(new DragEvent('drop',init));
+	});
+	await verify(() => page.locator('#confirm-edit-message-button').click(), ['new-back', 'new-right', 'left', 'front'], 'high', ['front','right','left','back']);
 	await page.goto(base + '/?temporary-chat=true');
 	await composer.waitFor();
 	if (!(await composerSlots.count())) {

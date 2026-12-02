@@ -36,6 +36,7 @@ from neveai.utils.gpu_selection import preferred_vulkan_device
 from neveai.utils.local_model_files import project_storage, model_removal_paths, import_model_stream
 from neveai.utils.auth import get_admin_user
 from neveai.utils.voice_priority import primary_gpu_work, prioritise_gpu_work
+from neveai.utils.llamacpp_updates import installed_backend, read_installed_runtime
 from neveai.utils.local_model_context import (
     AUTO_CONTEXT_CAP, bounded_context, context_memory_margin, is_memory_failure,
     plan_auto_context, runtime_context, require_gpu_device,
@@ -183,6 +184,11 @@ if sys.platform == "win32":
     LLAMACPP_SERVER_BIN = LLAMACPP_SERVER_DIR / "llama-server.exe"
 else:
     LLAMACPP_SERVER_BIN = LLAMACPP_SERVER_DIR / "llama-server"
+
+
+def is_cpu_only_runtime() -> bool:
+    info = read_installed_runtime(LLAMACPP_SERVER_DIR.parent / "version.txt")
+    return installed_backend(info) == "cpu"
 
 # Port for the llama-server subprocess
 LLAMACPP_BASE_PORT = 8281
@@ -765,6 +771,8 @@ class LocalModelManager:
                     raise FileNotFoundError(f"mmproj file not found: {mmproj_filename}")
 
         model_id = f"local/{filepath.stem}"
+        if prioritize_gpu and is_cpu_only_runtime():
+            prioritize_gpu = False
         if prioritize_gpu:
             await asyncio.to_thread(require_gpu_device, LLAMACPP_SERVER_DIR)
             n_gpu_layers = -1
@@ -1728,6 +1736,7 @@ async def get_llamacpp_status():
         "mmproj_count": len(model_manager.scan_mmproj_files()),
         "automatic_context": True,
         "gpu_priority_supported": True,
+        "cpu_only_runtime": is_cpu_only_runtime(),
     }
 
 
