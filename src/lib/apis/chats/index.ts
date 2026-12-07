@@ -1,6 +1,7 @@
 import { NEVEAI_API_BASE_URL } from '$lib/constants';
 import { getTimeRange } from '$lib/utils';
 import { getSidebarChatSort } from '$lib/utils/sidebarChatSort';
+import { orderedChatWrite, pendingChatWrite, postChatBody, sidebarWriteRevision } from './snapshot';
 
 // Before a task ID exists there may never be a server-side cancellation event.
 export const persistQueuedStop = async (token: string, chatId: string, messageId: string) => {
@@ -84,6 +85,7 @@ export const getChatList = async (
 	let error = null;
 	const searchParams = new URLSearchParams();
 	const sidebarSort = !include_pinned && !include_folders;
+	const revision = sidebarWriteRevision;
 	const order = sidebarSort ? getSidebarChatSort() : 'recent';
 	if (order === 'name') searchParams.set('sort', 'name');
 
@@ -127,7 +129,9 @@ export const getChatList = async (
 	if (!res) {
 		return [];
 	}
-	if (sidebarSort && order !== getSidebarChatSort()) return getChatList(token, page, include_pinned, include_folders);
+	if (sidebarSort && (revision !== sidebarWriteRevision || order !== getSidebarChatSort())) {
+		return getChatList(token, page, include_pinned, include_folders);
+	}
 
 	return res.map((chat) => ({
 		...chat,
@@ -343,6 +347,8 @@ export const getPinnedChatList = async (token: string = '') => {
 
 export const getChatById = async (token: string, id: string) => {
 	let error = null;
+	const pending = pendingChatWrite(id);
+	if (pending) await pending;
 
 	const res = await fetch(`${NEVEAI_API_BASE_URL}/chats/${id}`, {
 		method: 'GET',
@@ -530,38 +536,12 @@ export const updateChatFolderIdById = async (token: string, id: string, folderId
 
 
 export const updateChatById = async (token: string, id: string, chat: object) => {
-	let error = null;
-
-	const res = await fetch(`${NEVEAI_API_BASE_URL}/chats/${id}`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		},
-		body: JSON.stringify({
-			chat: chat
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+	const body = JSON.stringify({ chat });
+	return orderedChatWrite(id, async () => {
+		const res = await postChatBody(token, encodeURIComponent(id), body);
+		if (!res.ok) throw await res.json();
+		return res.json();
+	});
 };
 
 export const deleteChatById = async (token: string, id: string) => {

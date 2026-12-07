@@ -5,6 +5,21 @@ import { mappedArtifactImport } from '../utils/artifacts/importMap';
 import type { CompileRequest } from '../utils/artifacts/types';
 
 const ready = initialize({ wasmURL, worker: false });
+// Only the parser's actual error site may be replaced. Identical text in a JS
+// string, comment or template literal must survive even on a recovered page.
+function emptyServerData(source: string, diagnostic: import('esbuild-wasm').Message | undefined) {
+	const at = diagnostic?.location;
+	if (!at || at.file !== '__preview_entry.tsx' || diagnostic.text !== 'Expected identifier but found "?"') return;
+	const lines = source.split('\n');
+	const line = lines[at.line - 1];
+	if (!line || !/^[ \t]*(?:const|let|var)\s+[\w$]+[ \t]*=[ \t]*$/.test(line.slice(0, at.column - 1))) return;
+	const rhs = line.slice(at.column - 1);
+	const data = /^<\?!=\s*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|JSON\.stringify\(\s*[A-Za-z_$][\w$]*\s*\))\s*\?>(?=[ \t]*;?[ \t]*(?:\/\/[^\n]*)?\r?$)/.exec(rhs);
+	if (!data) return;
+	lines[at.line - 1] = line.slice(0, at.column - 1) + '{}' + rhs.slice(data[0].length);
+	return lines.join('\n');
+}
+
 let queue = Promise.resolve();
 self.onmessage = ({ data }: MessageEvent<CompileRequest>) => {
 	queue = queue.then(async () => {
@@ -16,9 +31,9 @@ self.onmessage = ({ data }: MessageEvent<CompileRequest>) => {
 				(data.react && !data.scripts.length
 					? `\nimport * as app from ${JSON.stringify('./' + data.entry)}; export { app };`
 					: '');
-			const result = await build({
+			const compile = (contents: string) => build({
 				stdin: {
-					contents: entry,
+					contents,
 					loader: 'tsx',
 					sourcefile: '__preview_entry.tsx',
 					resolveDir: '/'
@@ -95,6 +110,19 @@ self.onmessage = ({ data }: MessageEvent<CompileRequest>) => {
 					}
 				]
 			});
+			let source = entry;
+			let result: Awaited<ReturnType<typeof compile>>;
+			for (let attempt = 0; ; attempt++) {
+				try {
+					result = await compile(source);
+					break;
+				} catch (error) {
+					const patched = data.previewAppsScriptData && attempt < 4 &&
+						emptyServerData(source, error.errors?.[0]);
+					if (!patched) throw error;
+					source = patched;
+				}
+			}
 			self.postMessage({
 				id: data.id,
 				js: result.outputFiles.find((file) => file.path.endsWith('.js'))?.text ?? '',

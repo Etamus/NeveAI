@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getMeterMessageId } from './chatUsage';
 import { getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageContextWindow, getUsagePromptTokens, getUsageTotalTokens, formatUsageTokensPerSecond } from './chatUsage';
 
 describe('prompt token counts', () => {
@@ -107,6 +108,31 @@ describe('independent detail rows during generation', () => {
 });
 
 describe('live measured usage', () => {
+	it('reads successive Terminal calls as replacement contexts, including after reload', () => {
+		const reply = {role: 'assistant', project_agent: true, done: false,
+			usage: {input_tokens: 850, output_tokens: 70, total_tokens: 920, context_window: 1024, tokens_per_second: 42}};
+		const history = {currentId: 'terminal', messages: {terminal: reply}};
+		expect(getMeterMessageId(history)).toBe('terminal');
+		expect(getUsageTotalTokens(getLastChatUsage(history))).toBe(920);
+		reply.usage = {input_tokens: 120, output_tokens: 8, total_tokens: 128, context_window: 1024, tokens_per_second: 12};
+		for (const done of [false, true]) {
+			reply.done = done;
+			const saved = JSON.parse(JSON.stringify(history));
+			const usage = getLastChatUsage(saved);
+			expect(getUsageTotalTokens(usage)).toBe(128);
+			expect(getChatContextWindow(saved)).toBe(1024);
+			expect(getChatUsageDetails(saved, usage)).toEqual({input: 120, speed: '12'});
+		}
+	});
+
+	it('keeps the last displayable reading until a new one exists, including after interruption and reload', () => {
+		const messages = {a:{role:'assistant',done:true,generationInterrupted:true,usage:{prompt_tokens:20}},
+			b:{role:'user',parentId:'a'}, c:{role:'assistant',parentId:'b',usage:{prompt_tokens:0}}};
+		for (const currentId of ['a','b','c']) expect(getMeterMessageId(JSON.parse(JSON.stringify({messages,currentId})))).toBe('a');
+		messages.c.usage.prompt_tokens = 15;
+		expect(getMeterMessageId({messages,currentId:'c'})).toBe('c');
+		expect(getMeterMessageId({messages,currentId:'new'})).toBeNull();
+	});
 	it('uses active counts and speed before completion, on this branch only', () => {
 		const h = {currentId:'active',messages:{
 			previous:{role:'assistant',done:true,usage:{total_tokens:200}},

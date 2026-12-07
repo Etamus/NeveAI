@@ -65,6 +65,8 @@ try {
         Write-Fixture $STATE_FILE 'running'
         function Test-InstallCancelled {}
         function Set-InstallState($state) { [IO.File]::WriteAllText($STATE_FILE, $state) }
+        function Run($exe, $argv, $desc) { $script:AgentSetupArguments = $argv; return 1 }
+        function Log($message, $kind) { $script:AgentWarning = $kind }
         function P($percent,$phase) {}
         $script:Ctl = @{}
         foreach ($name in @('InstallPanel','DonePanel','LblSummary','LblDoneTitle','LblDoneSub','BtnCancel','BtnPrimary','BtnClose')) { $script:Ctl[$name] = @{} }
@@ -76,7 +78,12 @@ try {
         }
         Complete-Installation @('test') @('missing package')
         Assert-Test ($ctl.BtnPrimary.Tag -ne 'launch' -and [IO.File]::ReadAllText($STATE_FILE) -eq 'incomplete') 'incomplete install cannot launch'
+        $agentMarker = Join-Path $ROOT 'backend/project_agent/node_modules/.neve-runtime/ready.json'
+        Write-Fixture $agentMarker 'old'
         Complete-Installation @('test') @()
+        $setupPath = 'scripts\project_agent_runtime.py'
+        Assert-Test ((Test-Path -LiteralPath (Join-Path $repo $setupPath) -PathType Leaf) -and $script:AgentSetupArguments -contains (Join-Path $ROOT $setupPath)) 'installer invokes the shipped edit runtime bootstrap'
+        Assert-Test ($script:AgentSetupArguments -contains $ROOT -and $script:AgentWarning -eq 'warn' -and -not (Test-Path $agentMarker)) 'unavailable optional runtime is disabled and reported'
         Assert-Test ($ctl.BtnPrimary.Tag -eq 'launch' -and $ctl.BtnPrimary.Content -eq 'Iniciar' -and [IO.File]::ReadAllText($STATE_FILE) -eq 'done') 'verified install offers Start'
         $click = $ast.Find({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'Add_Click' -and $n.Expression.Extent.Text -eq '$ctl.BtnPrimary' -and $n.Extent.Text.Contains('Start-NeveInstalledApplication $ROOT')}, $true)
         $launchDir = Join-Path $ROOT 'launchers'

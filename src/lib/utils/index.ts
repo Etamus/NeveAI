@@ -1378,7 +1378,16 @@ async function ensurePDFjsLoaded() {
 	return window.pdfjsLib;
 }
 
-export const extractContentFromFile = async (file: File) => {
+export const extractContentFromFile = async (file: File, onProgress?: (percent: number) => void) => {
+	function readLocal<T extends string | ArrayBuffer>(binary: boolean): Promise<T> {
+		return new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onprogress = e => { if (e.lengthComputable && e.total) onProgress?.(Math.floor((binary ? 50 : 100) * e.loaded / e.total)); };
+			reader.onload = () => { onProgress?.(binary ? 50 : 100); resolve(reader.result as T); };
+			reader.onerror = () => reject(reader.error);
+			if (binary) reader.readAsArrayBuffer(file); else reader.readAsText(file);
+		});
+	}
 	// Known text file extensions for extra fallback
 	const textExtensions = [
 		'.txt',
@@ -1403,7 +1412,7 @@ export const extractContentFromFile = async (file: File) => {
 	// Uses pdfjs to extract text from PDF
 	async function extractPdfText(file: File) {
 		const pdfjsLib = await ensurePDFjsLoaded();
-		const arrayBuffer = await file.arrayBuffer();
+		const arrayBuffer = await readLocal<ArrayBuffer>(true);
 		const pdf = await pdfjsLib.getDocument({ ...pdfAssets(pdfjsLib.version), data: arrayBuffer }).promise;
 		let allText = '';
 		for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
@@ -1411,26 +1420,19 @@ export const extractContentFromFile = async (file: File) => {
 			const content = await page.getTextContent();
 			const strings = content.items.map((item: any) => item.str);
 			allText += strings.join(' ') + '\n';
+			onProgress?.(50 + Math.floor(50 * pageNum / pdf.numPages));
 		}
 		return allText;
 	}
 
-	// Reads file as text using FileReader
-	function readAsText(file: File) {
-		return new Promise((resolve, reject) => {
-			const reader = new FileReader();
-			reader.onload = () => resolve(reader.result);
-			reader.onerror = reject;
-			reader.readAsText(file);
-		});
-	}
-
+	
 	async function extractDocxText(file: File) {
 		const [arrayBuffer, { default: mammoth }] = await Promise.all([
-			file.arrayBuffer(),
+			readLocal<ArrayBuffer>(true),
 			import('mammoth')
 		]);
 		const result = await mammoth.extractRawText({ arrayBuffer });
+		onProgress?.(100);
 		return result.value; // plain text
 	}
 
@@ -1439,7 +1441,8 @@ export const extractContentFromFile = async (file: File) => {
 
 	if (ext === '.xlsb' || type.toLowerCase() === 'application/vnd.ms-excel.sheet.binary.macroenabled.12') {
 		const { readBinarySpreadsheet } = await import('./binarySpreadsheet');
-		const sheets = await readBinarySpreadsheet(await file.arrayBuffer());
+		const sheets = await readBinarySpreadsheet(await readLocal<ArrayBuffer>(true));
+		onProgress?.(100);
 		return sheets.map(sheet => [sheet.name, ...sheet.rows.map(([, values]) => values.join(' | '))].join('\n')).join('\n\n');
 	}
 
@@ -1458,12 +1461,12 @@ export const extractContentFromFile = async (file: File) => {
 
 	// Text check (plain or common text-based)
 	if (type.startsWith('text/') || textExtensions.includes(ext)) {
-		return await readAsText(file);
+		return await readLocal<string>(false);
 	}
 
 	// Fallback: try to read as text, if decodable
 	try {
-		return await readAsText(file);
+		return await readLocal<string>(false);
 	} catch (err) {
 		throw new Error('Unsupported or non-text file type: ' + (file.name || type));
 	}

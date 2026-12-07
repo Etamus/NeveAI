@@ -119,6 +119,11 @@ try {
 		await voice.click();
 		const preparing = page.getByText(/^(Preparing Neve|Preparando Neve)\.\.\.$/);
 		await preparing.waitFor();
+		const timer = page.getByRole('timer');
+		const profile = page.locator('.call-header .profile');
+		assert.equal(await timer.count(), 0);
+		assert.equal(await profile.isVisible(), false);
+		const stageBeforeReady = await page.locator('.orb-stage').boundingBox();
 		assert.equal(await page.getByRole('button',{name:/^(Clone voice|Clonar voz|Reset voice|Redefinir voz)$/i}).count(), 0);
 		const mute = page.getByRole('button',{name:/^(Mute|Mute microphone|Silenciar)$/i});
 		const end = page.getByRole('button',{name:/^(End|End voice mode|Encerrar)$/i});
@@ -145,6 +150,8 @@ try {
 		const defaultVoice = dialog.getByText(/^\s*(Default|Padrão)\s*$/);
 		const importedVoice = dialog.getByText(/^\s*(Cloned|Clonada)\s*$/);
 		await defaultVoice.waitFor();
+		assert(await timer.isVisible());
+		assert.deepEqual(await page.locator('.orb-stage').boundingBox(), stageBeforeReady);
 		assert.equal(await defaultVoice.locator('svg[aria-hidden="true"]').count(), 1);
 		await Promise.all([captured,playback]);
 		ws.on('framereceived', ({payload}) => {
@@ -191,6 +198,8 @@ try {
 		await (await chooser).setFiles(resolve('logs/haru-question-0.wav'));
 		const cloning = page.getByRole('status').filter({hasText:/^(Cloning voice|Clonando voz)\.\.\.$/});
 		await cloning.waitFor();
+		assert.equal(await timer.count(), 0);
+		assert.equal(await profile.isVisible(), false);
 		await mute.click();
 		assert.equal(await language.count(), 0);
 		assert.equal(await importVoice.count(), 0);
@@ -202,6 +211,7 @@ try {
 		await unmute.click();
 		await page.getByText(readyToTalk).waitFor();
 		await importedVoice.waitFor();
+		assert(await timer.isVisible());
 		assert.equal(await importedVoice.locator('svg[aria-hidden="true"]').count(), 1);
 		assert.equal(await defaultVoice.count(), 0);
 		assert.deepEqual(changes, ['stopped', 'import', 'started']);

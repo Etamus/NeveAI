@@ -133,7 +133,7 @@ try {
   await page.keyboard.press('Escape');await page.screenshot({path:`${output}/composer-${width}-${dark?'dark':'light'}.png`});
   await page.evaluate(()=>window.__mobileComposer.usage());
   const usageTrigger=page.locator('[data-token-usage-trigger]');
-  if(mobile)await usageTrigger.click();else await usageTrigger.hover();
+  await usageTrigger.click();
   const popup=page.locator('[data-token-usage-popup]');await popup.waitFor();
   const header=popup.locator(':scope > div').first();
   assert.match(await header.innerText(),/Utiliza[çc][ãa]o/);

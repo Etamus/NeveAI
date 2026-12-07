@@ -52,7 +52,7 @@ O instalador realiza automaticamente as seguintes ações:
 3. **Cria o ambiente virtual Python** (`backend/neveai/venv/`) e instala todas as dependências (PyTorch, FastAPI, ChromaDB, Whisper, etc.)
 4. **Instala as dependências Node.js** (`npm install`)
 5. **Compila e faz deploy do frontend** (`npm run build` + cópia para `backend/neveai/frontend/`)
-6. **Cria as pastas necessárias** (`models/`, `mmproj/`, `backend/data/`, `logs/`)
+6. **Cria as pastas necessárias** (`models/`, `components/{mmproj,dspark,engram}/`, `backend/data/`, `logs/`)
 7. **Cria o arquivo `.env`** com configurações padrão (se ainda não existir)
 
 ---
@@ -112,7 +112,7 @@ Os modelos são carregados dinamicamente pelo painel de modelos da interface. O 
 Coloque arquivos mmproj em:
 
 ```
-NeveAI\mmproj\
+NeveAI\components\mmproj\
 ```
 
 O backend auto-detecta o mmproj compatível pelo prefixo do nome do modelo (ex: `Qwen3.5 9B.gguf` → `Qwen3.5 9B Mmproj F16.gguf`).
@@ -157,7 +157,7 @@ NeveAI/
 │
 ├── build/                    # Saída do npm run build [gerado, não commitado]
 ├── models/                   # Arquivos .gguf
-├── mmproj/                   # Projeções multimodais .gguf
+├── components/               # mmproj/ (visão), dspark/ (rascunhos), engram/ (tabelas de embeddings)
 ├── llamacpp-server/
 │   └── bin/                  # Binários llama.cpp [baixados pelo instalar]
 ├── logs/                     # Logs de runtime [não commitado]
@@ -189,7 +189,7 @@ NeveAI/
 ### RAG (Retrieval-Augmented Generation)
 - Base de conhecimento vetorial com ChromaDB
 - Busca híbrida BM25 + semântica
-- OCR para PDFs e imagens escaneadas (RapidOCR)
+- OCR e busca local nos anexos
 - Embeddings locais (sentence-transformers) ou via API
 
 ### Outras Funcionalidades

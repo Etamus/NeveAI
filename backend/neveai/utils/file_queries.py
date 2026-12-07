@@ -2,13 +2,138 @@
 
 import hashlib
 import json
+import re
+import time
+from collections import OrderedDict
+from threading import Lock
 
+from fastapi import HTTPException
 from starlette.responses import JSONResponse, Response
 
-from sqlalchemy import JSON, cast, func
+from sqlalchemy import JSON, Text, and_, cast, func, or_
 from sqlalchemy.dialects.postgresql import JSONB
 
+from neveai.constants import ERROR_MESSAGES
 from neveai.models.files import File, FileModel, Files
+from neveai.models.chats import Chat, ChatMessage
+
+
+# Only identities/timestamps survive a request, never chat bodies. Cache by owner
+# and database; a cold worker or an evicted user can rebuild everything read-only.
+_artifact_indexes = OrderedDict()
+_artifact_lock = Lock()
+_artifact_marker = re.compile(r"```|<(?:html|svg)", re.I)
+
+
+def _saved_messages(payload):
+    if not isinstance(payload, dict):
+        return {}
+    history = payload.get("history")
+    messages = history.get("messages") if isinstance(history, dict) else None
+    if isinstance(messages, dict) and messages:
+        return {key: msg for key, msg in messages.items() if isinstance(msg, dict)}
+    saved = {}
+    if isinstance(payload.get("messages"), list):
+        for i, msg in enumerate(payload["messages"]):
+            if isinstance(msg, dict):
+                mid = str(msg.get("id") or f"legacy-{i}")
+                saved[mid] = msg
+    return saved
+
+
+def _legacy_sources(chat):
+    for mid, msg in _saved_messages(chat.chat).items():
+        if msg.get("role") != "assistant" or msg.get("done") is False:
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and _artifact_marker.search(content):
+            stamp = msg.get("timestamp")
+            created = int(stamp) if isinstance(stamp, (int, float)) and 0 <= stamp < 10**16 else chat.created_at
+            if created and created > 10_000_000_000:
+                created //= 1000
+            yield dict(id=f"{chat.id}-{mid}", chat_id=chat.id, created_at=created, updated_at=chat.updated_at), content
+
+
+def _artifact_candidate(user_id, db):
+    body = cast(ChatMessage.content, Text)
+    string = (func.json_type(ChatMessage.content) == "text" if db.get_bind().dialect.name == "sqlite"
+              else func.json_typeof(ChatMessage.content) == "string")
+    return and_(ChatMessage.user_id == user_id, ChatMessage.role == "assistant", ChatMessage.done.is_(True),
+                string, or_(body.contains("```"), body.ilike("%<html%"), body.ilike("%<svg%")))
+
+
+def _changed_sources(user_id, ids, db):
+    sources = {cid: {} for cid in ids}
+    chats = db.query(Chat.id, Chat.created_at, Chat.updated_at, Chat.chat).filter(Chat.user_id == user_id, Chat.id.in_(ids))
+    for chat in chats.yield_per(1):
+        for row, _ in _legacy_sources(chat):
+            sources[chat.id][row["id"]] = row
+    # Every normalized row supersedes its legacy copy, even a draft or a
+    # mismatched owner. Project the candidate flag, not the message content.
+    rows = db.query(ChatMessage.id, ChatMessage.chat_id, ChatMessage.created_at, ChatMessage.updated_at,
+                    _artifact_candidate(user_id, db).label("candidate")).join(Chat, Chat.id == ChatMessage.chat_id).filter(
+        Chat.user_id == user_id, Chat.id.in_(ids))
+    for mid, cid, created, updated, candidate in rows:
+        if candidate:
+            sources[cid][mid] = dict(id=mid, chat_id=cid, created_at=created, updated_at=updated)
+        else:
+            sources[cid].pop(mid, None)
+    return sources
+
+
+def artifact_source_rows(user_id, db):
+    key = (db.get_bind(), user_id)
+    with _artifact_lock:
+        old = _artifact_indexes.get(key, {})
+    revisions = db.query(Chat.id, Chat.created_at, Chat.updated_at, func.count(ChatMessage.id),
+                         func.max(ChatMessage.updated_at)).outerjoin(ChatMessage, ChatMessage.chat_id == Chat.id).filter(
+        Chat.user_id == user_id).group_by(Chat.id, Chat.created_at, Chat.updated_at)
+    now = int(time.time())
+    current, changed = {}, {}
+    for cid, created, updated, count, latest in revisions:
+        revision = (created, updated, count, latest)
+        if cid in old and old[cid][0] == revision:
+            current[cid] = old[cid]
+        else:
+            changed[cid] = revision
+    ids = list(changed)
+    for offset in range(0, len(ids), 100):
+        for cid, sources in _changed_sources(user_id, ids[offset:offset+100], db).items():
+            current[cid] = (changed[cid], tuple(sources.values()))
+    # Writes use second-resolution timestamps; don't reuse a still-changing second.
+    with _artifact_lock:
+        _artifact_indexes[key] = {cid: item for cid, item in current.items()
+                                  if max(item[0][1] or 0, item[0][3] or 0) < now}
+        _artifact_indexes.move_to_end(key)
+        if len(_artifact_indexes) > 8:
+            _artifact_indexes.popitem(last=False)
+    return sorted((dict(row) for _, rows in current.values() for row in rows),
+                  key=lambda row: (row["created_at"] or 0, row["id"]), reverse=True)
+
+
+def artifact_source_content(user_id, source_id, db):
+    owned = db.query(ChatMessage).join(Chat, Chat.id == ChatMessage.chat_id).filter(
+        Chat.user_id == user_id, ChatMessage.id == source_id)
+    row = owned.with_entities(ChatMessage.content).filter(_artifact_candidate(user_id, db)).first()
+    if row:
+        return row.content
+    if owned.with_entities(ChatMessage.id).first():
+        return None
+    # IDs can contain hyphens on both sides. Only inspect matching owned parents.
+    chats = db.query(Chat.id, Chat.created_at, Chat.updated_at, Chat.chat).filter(
+        Chat.user_id == user_id, func.substr(source_id, 1, func.length(Chat.id) + 1) == Chat.id + "-")
+    for chat in chats:
+        for row, content in _legacy_sources(chat):
+            if row["id"] == source_id:
+                return content
+    return None
+
+
+def artifact_source_response(user_id, source_id, db):
+    content = artifact_source_content(user_id, source_id, db)
+    if content is None:
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    return {"content": content}
 
 
 def file_process_state(id, db):

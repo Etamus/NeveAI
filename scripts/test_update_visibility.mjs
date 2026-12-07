@@ -39,13 +39,12 @@ try {
     await page.getByRole('menuitem').filter({ hasText: /Configura/ }).click();
     await page.route('**/api/updater/state',route=>route.fulfill({json:{status:'idle'}}));
     await page.getByRole('tab', { name: 'Atualizações', exact: true }).click();
-    const update = page.locator('#tab-updates button').filter({ hasText: /^Atualizar agora$/ });
-    await page.waitForTimeout(200);
-    assert.equal(await update.count(), project || (runtime && receive) ? 1 : 0);
-    if(project || (runtime && receive))assert(await update.isEnabled());
-    assert.equal(await page.locator('[data-update-component="neve"]').count(),0);
-    assert.equal(await page.locator('[data-update-component="llama"]').count(),runtime&&receive?1:0);
-    assert.equal(await page.locator('#tab-updates h3').innerText(),project?'Atualização disponível (v3.0.21)':runtime&&receive?'Atualização disponível':'Você está na versão mais recente');
+    const update = page.getByRole('button',{name:/Atualizar agora/});
+    const expected = Number(project) + Number(runtime && receive);
+    await page.locator('[data-update-component="neve"] h4').waitFor();
+    assert.equal(await update.count(), expected);
+    for (const button of await update.all()) assert(await button.isEnabled());
+    assert.equal(await page.locator('[data-update-component]').count(),2);
     if (project || (runtime&&receive)) {
       unavailable = true;
       const before = queries;
@@ -54,7 +53,7 @@ try {
       await page.getByRole('tab',{name:'Atualizações',exact:true}).click();
       await failed;
       assert(queries > before);
-      assert.equal(await update.count(), 1, 'A temporary failure must not erase a confirmed update');
+      assert.equal(await update.count(), expected, 'A temporary failure must not erase a confirmed update');
     }
     await page.screenshot({ path: `logs/window-updates-${name}.png` });
     assert.deepEqual(errors, []);

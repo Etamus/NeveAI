@@ -12,21 +12,24 @@ const isVisualMediaResponse = (message: any, history: any): boolean => {
 	return parent?.video_generation_features?.video_generation === true;
 };
 
-export const getLastChatUsage = (history: any) => {
+const findUsageMessageId = (history: any, accepts: (message: any) => boolean) => {
 	let id = history?.currentId;
 	const visited = new Set<string>();
 	while (id && !visited.has(id)) {
 		visited.add(id);
 		const message = history?.messages?.[id];
-		if (message?.role === 'assistant' && !isVisualMediaResponse(message, history) && message.usage &&
-			(message.done || ['prompt_tokens', 'input_tokens', 'prompt_n', 'completion_tokens',
-				'output_tokens', 'predicted_n', 'total_tokens'].some((key) => message.usage[key] != null))) {
-			return message.usage;
-		}
+		if (message?.role === 'assistant' && message.usage && !isVisualMediaResponse(message, history) && accepts(message)) return id;
 		id = message?.parentId;
 	}
 	return null;
 };
+
+export const getLastChatUsage = (history: any) => history?.messages?.[findUsageMessageId(history, message =>
+	message.done || ['prompt_tokens', 'input_tokens', 'prompt_n', 'completion_tokens',
+		'output_tokens', 'predicted_n', 'total_tokens'].some(key => message.usage[key] != null))]?.usage ?? null;
+
+export const getMeterMessageId = (history: any) => findUsageMessageId(history, ({usage}) =>
+	getUsagePromptTokens(usage) > 0 || (getUsageTokensPerSecond(usage) ?? 0) > 0);
 
 export const getUsageContextWindow = (usage: any): number | null => {
 	const value = Number(usage?.context_window);

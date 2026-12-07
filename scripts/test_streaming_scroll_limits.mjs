@@ -4,6 +4,7 @@ import {createServer} from 'vite';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {chromium} from '../logs/ui-image-26/node_modules/playwright/index.mjs';
+import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 
 const hook=`
 onMount(()=>{
@@ -27,9 +28,110 @@ onMount(()=>{
  };return()=>delete window.__scrollAudit;
 });`;
 const transcript=(count)=>{const messages={};let parent=null;for(let i=0;i<count;i++){const id='old-'+i;messages[id]={id,parentId:parent,childrenIds:[],role:i%2?'assistant':'user',content:'Previous paragraph. '.repeat(30),done:true,model:'layout-test'};if(parent)messages[parent].childrenIds=[id];parent=id;}if(parent)messages[parent].childrenIds=['prompt'];messages.prompt={id:'prompt',parentId:parent,childrenIds:['tail'],role:'user',content:'Write a detailed response.',done:true};messages.tail={id:'tail',parentId:'prompt',childrenIds:[],role:'assistant',model:'layout-test',content:'First paragraph.',done:false};return{messages,currentId:'tail'};};
+async function testWheelInChatMargin(page) {
+ const source='Paragraph before the code.\n\n'.repeat(35)+'```js\n// Start';
+ await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(8));
+ await page.evaluate(s=>window.__scrollAudit.chunk(s),source);
+ const code=page.locator('#message-tail pre.code-scroll');
+ await code.waitFor();
+ const point=await code.evaluate(pre=>{
+  const chat=pre.closest('#messages-container'), bounds=chat.getBoundingClientRect();
+  const shell=pre.closest('.code-shell').getBoundingClientRect();
+  const y=Math.round(bounds.top+bounds.height/2);
+  for(let x=Math.ceil(bounds.left+chat.clientLeft+1);x<shell.left;x++){
+   if(chat.contains(document.elementFromPoint(x,y)))return {x,y};
+  }
+  throw Error('No hit-testable chat margin to the left of the code');
+ });
+ await page.mouse.move(point.x,point.y);
+ await page.mouse.wheel(0,30000);
+ await page.waitForFunction(()=>{const {top,max}=window.__scrollAudit.state();return max-top<=1;});
+ // Keep the pointer beside the visible code at the bottom, not over a scrollbar or the composer.
+ const y=await code.evaluate((pre,x)=>{
+  const chat=pre.closest('#messages-container'), r=pre.getBoundingClientRect();
+  for(let y=Math.floor((r.top+r.bottom)/2);y<r.bottom;y++){
+   if(chat.contains(document.elementFromPoint(x,y)))return y;
+  }
+  throw Error('Code is not visible beside the chat margin');
+ },point.x);
+ await page.mouse.move(point.x,y);
+ await code.evaluate((pre,source)=>{
+  const chat=pre.closest('#messages-container'), shell=pre.closest('.code-shell');
+  let running=true,frame,phase;
+  const phases=[];
+  const sample=()=>{
+   phase?.frames.push({top:chat.scrollTop,max:chat.scrollHeight-chat.clientHeight,
+    inner:pre.scrollTop,length:pre.textContent.length});
+  };
+  const paint=()=>{sample();frame=requestAnimationFrame(paint);};
+  const wheel=e=>{
+   if(!phase)return;
+   const r=shell.getBoundingClientRect();
+   phase.wheels.push({dy:e.deltaY,margin:e.isTrusted && chat.contains(e.target) &&
+    !e.composedPath().includes(shell) && (e.clientX<r.left || e.clientX>=r.right),
+    beside:e.clientY>=r.top && e.clientY<r.bottom});
+  };
+  window.addEventListener('wheel',wheel,{capture:true,passive:true});
+  paint();
+  const stream=(async()=>{
+   for(let i=0;running;i++){
+    source+='\nconst line'+i+' = '+i+';';
+    await window.__scrollAudit.chunk(source);
+    await new Promise(r=>setTimeout(r,42));
+   }
+  })();
+  window.__marginAudit={
+   begin(name){sample();phase={name,frames:[],wheels:[]};phases.push(phase);sample();},
+   async stop(){sample();running=false;cancelAnimationFrame(frame);window.removeEventListener('wheel',wheel,true);
+    await stream;delete window.__marginAudit;return phases;}
+  };
+ },source);
+ const drive=async(name,delta,count)=>{
+  await page.evaluate(name=>window.__marginAudit.begin(name),name);
+  for(let i=0;i<count;i++){await page.mouse.wheel(0,delta);await page.waitForTimeout(70);}
+ };
+ let phases;
+ try{
+  await drive('growing-bottom',240,16);
+  await drive('at-bottom',96,4);
+  await drive('up',-60,4);
+  await drive('down',38,3);
+  await drive('up-again',-52,3);
+  await drive('back-to-bottom',96,5);
+  await drive('hold-bottom',96,4);
+  await drive('leave-bottom',-44,4);
+ }finally{
+  phases=await page.evaluate(()=>window.__marginAudit.stop());
+ }
+ const summary=[];
+ for(const {name,frames,wheels} of phases){
+  const first=frames[0],last=frames.at(-1);
+  assert(wheels.length && wheels.every(w=>w.margin),name+': wheel missed the chat margin');
+  assert(last.length>first.length,name+': active fence did not grow');
+  const direction=Math.sign(wheels[0].dy);
+  assert(frames.every(f=>f.inner===0),name+': wheel moved the code');
+  for(let i=1;i<frames.length;i++){
+   assert(direction*(frames[i].top-frames[i-1].top)>=-0.5,
+    name+': chat reversed at frame '+i+' ('+frames[i-1].top+' -> '+frames[i].top+')');
+  }
+  if(name==='growing-bottom'){
+   assert(last.max>first.max+60 && wheels.some(w=>w.beside),'did not exercise the growing lower limit beside the code');
+  }else if(name==='at-bottom' || name==='hold-bottom'){
+   assert(frames.every(f=>Math.abs(f.top-first.top)<=0.5 && f.max-f.top<=1),name+': chat drifted at the bottom');
+  }else{
+   const expected=Math.max(0,Math.min(last.max,first.top+wheels.reduce((sum,w)=>sum+w.dy,0)));
+   assert(Math.abs(last.top-expected)<=1 && direction*(last.top-first.top)>30,name+': chat did not follow the wheel');
+  }
+  if(name==='back-to-bottom')assert(last.max-last.top<=1,'did not reach the lower limit again');
+  summary.push({name,start:first.top,end:last.top,max:last.max,wheels:wheels.length,frames:frames.length});
+ }
+ await page.evaluate(()=>window.__scrollAudit.finish());
+ return summary;
+}
+
 let server,browser,host,native;const results=[];
 try{
- server=await createServer({plugins:[{name:'stream-scroll-audit',enforce:'pre',async load(id){if(id.endsWith('/src/lib/components/chat/Chat.svelte'))return(await fs.readFile(id,'utf8')).replace('void fitGenerationSpacerToViewport(desiredTop, true);','window.__positionRepairs?.push({at:performance.now(),from:messagesContainerElement.scrollTop,to:desiredTop});\nvoid fitGenerationSpacerToViewport(desiredTop, true);').replace('</script>',hook+'\n</script>');if(id.endsWith('/src/lib/utils/streamingTextFade.ts'))return(await fs.readFile(id,'utf8')).replace('if (!from) clear();','if (!from && previous) window.__fadeResets?.push({previous,text});\nif (!from) clear();');}}],server:{port:5188,strictPort:true,watch:{ignored:['**/logs/**','**/scripts/**','**/docs/**']}}});await server.listen();
+ server=await createServer({plugins:[{name:'stream-scroll-audit',enforce:'pre',async load(id){if(id.endsWith('/src/lib/components/chat/Chat.svelte'))return(await fs.readFile(id,'utf8')).replace('void fitGenerationSpacerToViewport(desiredTop, true);','window.__positionRepairs?.push({at:performance.now(),from:messagesContainerElement.scrollTop,to:desiredTop});\nvoid fitGenerationSpacerToViewport(desiredTop, true);').replace('</script>',hook+'\n</script>');if(id.endsWith('/src/lib/utils/streamingTextFade.ts'))return(await fs.readFile(id,'utf8')).replace('if (!from) clear();','if (!from && previous) window.__fadeResets?.push({previous,text});\nif (!from) clear();');}}],server:{port:5188,strictPort:true,hmr:false,watch:{ignored:['**/logs/**','**/scripts/**','**/docs/**']}}});await server.listen();
  if(process.env.SCROLL_NATIVE){
   const installed=JSON.parse(await fs.readFile('.desktop/installed.json','utf8'));
   host=spawn(path.resolve('.desktop',installed.host),['--root',process.cwd(),'--runtime',path.resolve('.desktop',installed.runtime),'--profile',path.resolve('logs/stream-native/profile'),'--url','http://localhost:5188'],{windowsHide:true,env:{...process.env,NEVE_WEBVIEW2_TEST_MODE:'1',NEVE_WEBVIEW2_DEBUG_PORT:'9233'}});
@@ -41,12 +143,166 @@ try{
   }
  }else browser=await chromium.launch({headless:!process.env.SCROLL_HEADED,ignoreDefaultArgs:['--hide-scrollbars'],args:process.env.SCROLL_SMOOTH?['--enable-smooth-scrolling']:[]});
  for(const viewport of process.env.SCROLL_NATIVE?[{width:1440,height:1000}]:[{width:1440,height:1000},{width:390,height:844}]){
-  const page=process.env.SCROLL_NATIVE?browser.contexts()[0].pages()[0]:await browser.newPage({viewport});
+  const touchCodeTest=!!process.env.SCROLL_CODE_ONLY && !process.env.SCROLL_NATIVE && viewport.width===390;
+  const page=process.env.SCROLL_NATIVE?browser.contexts()[0].pages()[0]:await browser.newPage({viewport,hasTouch:touchCodeTest});
   if(process.env.SCROLL_NATIVE)await page.setViewportSize(viewport);
   if(process.env.SCROLL_CPU){const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.SCROLL_CPU)});}
   page.setDefaultTimeout(60000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.route('**/api/**',r=>r.request().method()==='GET'||r.request().url().includes('/auths/')?r.continue():r.fulfill({json:{}}));
+  if(process.env.SCROLL_OFFLINE)await installMobileOfflineApi(page);
+  else await page.route('**/api/**',r=>r.request().method()==='GET'||r.request().url().includes('/auths/')?r.continue():r.fulfill({json:{}}));
   await page.goto('http://localhost:5188',{waitUntil:'domcontentloaded',timeout:90000});await page.waitForFunction(()=>window.__scrollAudit);await page.evaluate(()=>document.fonts.ready);
+  if(process.env.SCROLL_CODE_ONLY){
+   results.push({kind:'active-code-chat-margin',viewport:viewport.width,phases:await testWheelInChatMargin(page)});
+   await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(12));
+   const delimiter=viewport.width===390?'~~~':'```';
+   const activeSource=delimiter+'js\n'+Array.from({length:120},(_,i)=>'const value'+i+' = '+i+';').join('\n');
+   await page.evaluate(s=>window.__scrollAudit.chunk(s),activeSource);
+   const activeCode=page.locator('#message-tail pre.code-scroll');
+   await activeCode.waitFor();
+   await page.locator('#message-tail .copy-code-button').focus();
+   await activeCode.hover();
+   const exercise=async(input,source,gesture)=>{
+    const samples=activeCode.evaluate(async (pre,source)=>{
+     const viewport=pre.closest('#messages-container');
+     const frames=[];
+     let frame;
+     const sample=()=>{
+      frames.push({inner:pre.scrollTop,outer:viewport.scrollTop,length:pre.textContent.length});
+      frame=requestAnimationFrame(sample);
+     };
+     sample();
+     try{
+      for(let i=0;i<32;i++){
+       source+=i===8?'\nconst example = "```";':'\n// next '+i;
+       await window.__scrollAudit.chunk(source);
+       await new Promise(r=>setTimeout(r,24));
+      }
+      return {frames,source};
+     }finally{cancelAnimationFrame(frame);}
+    },source);
+    const [{frames,source:next}]=await Promise.all([samples,gesture()]);
+    const inner=input!=='PageUp';
+    const key=inner?'inner':'outer', direction=input==='wheel-down'?1:-1;
+    const moving=frames.filter((f,i)=>i && direction*(f[key]-frames[i-1][key])>0.5);
+    assert(moving.length>=2 && moving.at(-1).length>moving[0].length,input+': code must grow during actual scrolling');
+    assert(direction*(frames.at(-1)[key]-frames[0][key])>30,input+': reading position was not retained');
+    assert(frames.every((f,i)=>!i || direction*(f[key]-frames[i-1][key])>=-1),input+': reading position reversed between frames');
+    if(inner){
+     assert(frames.every(f=>Math.abs(f.outer-frames[0].outer)<=1),'inner wheel moved transcript');
+     assert(Math.abs(frames.at(-1).inner-frames[0].inner-direction*6*64)<=1,input+': code moved farther than the gesture');
+    }
+    results.push({kind:'active-code',input,viewport:viewport.width,start:frames[0][key],end:frames.at(-1)[key],movingFrames:moving.length});
+    return next;
+   };
+   let continued=activeSource;
+   for(const delta of [64,-64]){
+    continued=await exercise(delta>0?'wheel-down':'wheel-up',continued,async()=>{
+     for(let i=0;i<6;i++){await page.mouse.wheel(0,delta);await page.waitForTimeout(80);}
+    });
+   }
+   await exercise('PageUp',continued,async()=>{
+    for(let i=0;i<2;i++){await page.waitForTimeout(120);await page.keyboard.press('PageUp');}
+   });
+   await page.evaluate(()=>window.__scrollAudit.finish());
+   for(const input of ['keyboard','scrollbar']){
+    const source='```js\nconst url = "'+'long-path/'.repeat(100)+'";\n```\n\n'+'Following paragraph.\n\n'.repeat(100)+'```js\n// Streaming';
+    await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(0));
+    await page.evaluate(s=>window.__scrollAudit.chunk(s),source);
+    await page.locator('#message-tail pre.code-scroll').nth(1).waitFor({state:'attached'});
+    await page.locator('#message-tail .code-shell button').first().focus();
+    const before=await page.evaluate(()=>window.__scrollAudit.state());
+    await page.evaluate(()=>{window.__scrollWrites=[];});
+    const stream=page.evaluate(async s=>{for(let i=0;i<24;i++){s+='\nconst n'+i+' = '+i+';';await window.__scrollAudit.chunk(s);await new Promise(r=>setTimeout(r,20));}},source);
+    if(input==='keyboard')await page.keyboard.press('PageDown');
+    else {
+     const v=page.locator('#messages-container');
+     const {x,y}=await v.evaluate(e=>{const b=e.getBoundingClientRect();return {x:b.right-4,y:b.top+(e.scrollTop+e.clientHeight/2)*e.clientHeight/e.scrollHeight};});
+     await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x,y+90,{steps:6});await page.mouse.up();
+    }
+    await stream;
+    const after=await page.evaluate(()=>window.__scrollAudit.state());
+    const writes=await page.evaluate(()=>window.__scrollWrites);
+    results.push({input,viewport:viewport.width,before,after,writes});
+    console.log(JSON.stringify({input,viewport:viewport.width,before:before.top,after:after.top,writes:writes.map(w=>[w.from,w.to])}));
+    assert(after.top>before.top+20 && !writes.length, input+' should move the transcript without rollback');
+   }
+   await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(0));
+   const fence='```js\n'+Array.from({length:48},(_,i)=>'const v'+i+' = '+i+';').join('\n');
+   await page.evaluate(s=>window.__scrollAudit.chunk(s),fence);
+   const code=page.locator('#message-tail .code-scroll');await code.waitFor();
+   const point=await code.evaluate(e=>{const c=e.getBoundingClientRect(),v=document.querySelector('#messages-container').getBoundingClientRect();return {x:c.left+c.width/2,y:(Math.max(c.top,v.top)+Math.min(c.bottom,v.bottom))/2};});
+   await page.mouse.move(point.x,point.y);
+   const reading=()=>page.evaluate(()=>window.__scrollAudit.state());
+   const initial=await reading();
+   const append=page.evaluate(async s=>{for(let i=0;i<20;i++){s+='\n// streamed line '+i;await window.__scrollAudit.chunk(s);await new Promise(r=>setTimeout(r,18));}},fence);
+   let innerTop=0;
+   for(let i=0;i<4;i++){await page.mouse.wheel(0,70);await page.waitForTimeout(70);const next=await code.evaluate(e=>e.scrollTop);assert(next>=innerTop,'streaming fence rewound the inner scroll');innerTop=next;}
+   await append;assert(innerTop>0,'manual wheel must move inside a growing code fence');
+   const source=fence+Array.from({length:20},(_,i)=>'\n// streamed line '+i).join('')+'\n```\n\n'+'Following paragraph.\n\n'.repeat(100);
+   await page.evaluate(s=>window.__scrollAudit.chunk(s),source);
+   for(let n=0;n<16;n++){
+    if(await code.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1))break;
+    await page.mouse.wheel(0,100);await page.waitForTimeout(90);
+   }
+   assert(await code.evaluate(e=>e.scrollTop>0&&e.scrollHeight-e.clientHeight-e.scrollTop<=1),'wheel must reach the bottom of the nested code');
+   assert(Math.abs((await reading()).top-initial.top)<=1,'inner code scrolling moved transcript');
+   const stream=page.evaluate(async s=>{window.__scrollWrites=[];for(let i=0;i<25;i++){s+=' more';await window.__scrollAudit.chunk(s);await new Promise(r=>setTimeout(r,16));}},source);
+   await page.mouse.wheel(0,100);await stream;await page.waitForTimeout(120);
+   const down=await reading();
+   assert(down.moved&&down.top>initial.top+20,'wheel at code boundary must scroll the transcript during streaming: '+JSON.stringify({initial,down}));
+   assert.deepEqual(await page.evaluate(()=>window.__scrollWrites),[],'a layout observer rewound downward scrolling');
+   await page.mouse.wheel(0,-80);await page.waitForTimeout(100);
+   await page.evaluate(()=>window.__scrollAudit.finish());
+   if(touchCodeTest){
+    await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(0));
+    await page.evaluate(s=>window.__scrollAudit.chunk(s),source);
+    await code.waitFor();
+    const cdp=await page.context().newCDPSession(page);
+    const swipe=async()=>{
+     const {x,y}=await code.evaluate(e=>{
+      const b=e.getBoundingClientRect();
+      return {x:b.x+b.width/2,y:b.top+b.height*0.7};
+     });
+     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+     for(let i=1;i<=8;i++){
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-i*12}]});
+      await page.waitForTimeout(16);
+     }
+     await page.waitForTimeout(120);
+     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    };
+    const before=await reading();
+    await page.evaluate(()=>{window.__scrollWrites=[];});
+    const streamDuringSwipe=source=>page.evaluate(async s=>{
+     for(let i=0;i<30;i++){s+=' next';await window.__scrollAudit.chunk(s);await new Promise(r=>setTimeout(r,24));}
+     return s;
+    },source);
+    const [touchSource]=await Promise.all([streamDuringSwipe(source),swipe()]);
+    const inner=await code.evaluate(e=>e.scrollTop);
+    assert(inner>0 && Math.abs((await reading()).top-before.top)<=1,'touch inside code must move only the block');
+    // Start a fresh touch sequence at the bottom so the browser can chain to the transcript.
+    await code.evaluate(e=>{e.scrollTop=e.scrollHeight;});
+    await Promise.all([streamDuringSwipe(touchSource),swipe()]);
+    const after=await reading();
+    assert(after.top>before.top+20,'touch at code boundary must move the transcript');
+    assert.deepEqual(await page.evaluate(()=>window.__scrollWrites),[],'streaming rewound a touch gesture');
+    results.push({kind:'touch-code',viewport:viewport.width,inner,before,after});
+    await cdp.detach();
+    await page.evaluate(()=>window.__scrollAudit.finish());
+   }
+   const fixture=transcript(0);Object.assign(fixture.messages.tail,{content:'',error:{content:'Test failure: invalid input'},done:true});
+   await page.evaluate(v=>window.__scrollAudit.seed(v),fixture);
+   const notice=page.locator('#message-tail p[role=status]').filter({hasText:'Test failure: invalid input'});
+   await notice.waitFor({timeout:4000});
+   const appearance=e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderTopWidth,s.paddingTop,s.paddingLeft,s.fontSize,s.color,!!e.querySelector('svg')];};
+   const errorStyle=await notice.evaluate(appearance);
+   delete fixture.messages.tail.error;fixture.messages.tail.finish_reason='context_limit';
+   await page.evaluate(v=>window.__scrollAudit.seed(v),fixture);
+   const tokenWarning=page.locator('#message-tail p[role=status]');
+   assert.deepEqual(errorStyle,await tokenWarning.evaluate(appearance),'error styling should match the token warning');
+   results.push({viewport:viewport.width,kind:'manual-code-wheel-and-error',initial,down});
+   assert.deepEqual(errors,[]);await page.close();continue;
+  }
   if(process.env.SCROLL_STOP_ONLY){
    await page.route('**/api/tasks/stop/fixture',async r=>{await new Promise(resolve=>setTimeout(resolve,250));await r.fulfill({json:{}});});
    for(const count of [0,8]){

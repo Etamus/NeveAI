@@ -480,6 +480,11 @@ input[type='range']::-moz-range-thumb {
 	outline: none;
 }
 
+#floating-message-input::placeholder {
+	color: #676767;
+	opacity: 1;
+}
+
 .ProseMirror p.is-editor-empty:first-child::before {
 	content: attr(data-placeholder);
 	float: left;
@@ -650,7 +655,7 @@ input[type='range']::-moz-range-thumb {
 }
 
 @media (prefers-color-scheme: dark) {
-	.ProseMirror p.is-editor-empty:first-child::before {
+	.ProseMirror p.is-editor-empty:first-child::before, #floating-message-input::placeholder {
 		color: #757575;
 	}
 }

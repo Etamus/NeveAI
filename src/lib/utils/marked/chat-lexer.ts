@@ -46,14 +46,16 @@ marked.use(...extensions());
 // Other consumers can mutate global marked without affecting the main lexer.
 const chatMarked = new Marked(...extensions());
 
-export const lexChatMarkdown = (source: string): TokensList => {
+function separateStructuredBlocks(source: string): string {
 	// Structured output is a separate block, not a lazy continuation of a list.
 	// Keep literal examples inside code untouched, including unfinished fences.
-	const separated = source.replace(/^<details\s+type="(?:reasoning|tool_calls|code_interpreter)"[^>]*>\r?\n/gm,
-		(tag, offset) => offset > 0 && !source.slice(0, offset).endsWith('\n\n') &&
+	return source.replace(/^<details\s+type="(?:reasoning|tool_calls|code_interpreter)"[^>]*>\r?\n/gm,
+		(tag, offset) => offset > 0 && !source.endsWith('\n\n', offset) &&
 			!isWithinCodeBlock(source, offset) ? '\n' + tag : tag);
-	return chatMarked.lexer(separated);
-};
+}
+
+const lexBlocks = (source: string): TokensList => chatMarked.lexer(source);
+export const lexChatMarkdown = (source: string): TokensList => lexBlocks(separateStructuredBlocks(source));
 
 function equalToken(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
@@ -70,20 +72,68 @@ function equalToken(a: unknown, b: unknown): boolean {
 	);
 }
 
-export function createChatMarkdownParser(lexer = lexChatMarkdown) {
+// Definitions can change earlier inline tokens. Display math can close across
+// blocks, and its start hook changes where Marked clips earlier paragraphs.
+const documentWideSyntax = /\]:|\$\$|\\\[|\\begin\{equation\}/;
+const unindentedLetter = /\p{L}/u;
+type Checkpoint = { count: number; end: number; anchor: string };
+
+function advanceCheckpoint(source: string, tail: TokensList, prior?: Checkpoint): Checkpoint | undefined {
+	let offset = prior?.end ?? 0;
+	let end = offset;
+	let count = 0;
+	for (let i = 0; i + 1 < tail.length; i++) {
+		const { type, raw } = tail[i];
+		// Don't translate Marked's CRLF/tab normalization or synthesized raw
+		// back to source offsets. Inline HTML can carry link/raw state across
+		// blocks; only code and completed details have opaque bodies.
+		if (!source.startsWith(raw, offset)) break;
+		if (raw.includes('<') && type !== 'code' && type !== 'details') break;
+		offset += raw.length;
+		// A blank line *inside* a token isn't a boundary. Even between tokens
+		// a loose list could resume with indentation or a new bullet. Keep a
+		// witness character from the following unindented line in the anchor.
+		if (source.endsWith('\n\n', offset) && unindentedLetter.test(source.charAt(offset))) {
+			end = offset;
+			count = i + 1;
+		}
+	}
+	return count
+		? { count: (prior?.count ?? 0) + count, end, anchor: source.slice(0, end + 1) }
+		: prior;
+}
+
+export function createChatMarkdownParser(lexer = lexBlocks) {
 	let previousSource: string | undefined;
 	let previous: TokensList | undefined;
-	return (source: string): TokensList => {
-		if (source === previousSource && previous) return previous;
-		const next = lexer(source);
-		// Raw equality misses forward link definitions changing nested inline tokens.
+	let wasStreaming = false;
+	let checkpoint: Checkpoint | undefined;
+	return (source: string, streaming = false): TokensList => {
+		// A live-to-finished transition must run the canonical lexer even if the
+		// final text is byte-for-byte identical to the last prepared snapshot.
+		if (source === previousSource && previous && streaming === wasStreaming) return previous;
+		// This normalization needs the original fence context, even for a tail lex.
+		const markdown = separateStructuredBlocks(source);
+		const canCheckpoint = streaming && !documentWideSyntax.test(markdown);
+		if (checkpoint && (!canCheckpoint || !markdown.startsWith(checkpoint.anchor))) checkpoint = undefined;
+		const keep = checkpoint?.count ?? 0;
+		const tail = lexer(markdown.slice(checkpoint?.end ?? 0));
+		// Raw equality alone misses forward definitions changing nested inline tokens.
 		if (previous) {
-			for (let i = 0; i < next.length; i++) {
-				if (equalToken(previous[i], next[i])) next[i] = previous[i];
+			for (let i = 0; i < tail.length; i++) {
+				if (equalToken(previous[keep + i], tail[i])) tail[i] = previous[keep + i];
 			}
 		}
+		let next = tail;
+		if (keep && previous) {
+			next = previous.slice(0, keep) as TokensList;
+			for (const token of tail) next.push(token);
+			next.links = tail.links;
+		}
+		if (canCheckpoint) checkpoint = advanceCheckpoint(markdown, tail, checkpoint);
 		previousSource = source;
 		previous = next;
+		wasStreaming = streaming;
 		return next;
 	};
 }

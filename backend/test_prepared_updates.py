@@ -98,6 +98,121 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.manager.start(['neve'],'other-admin')
         self.assertEqual((self.root/'version.txt').read_text(),'v1.0.0')
 
+    async def test_parallel_download_cancel_is_scoped_and_removes_files(self):
+        started = {k:asyncio.Event() for k in ('neve.zip','llama.zip')}
+        release = {'tag_name':'b101','assets':[{'name':'llama-b101-bin-win-cpu-x64.zip','browser_download_url':'https://github.com/llama.zip'}]}
+        finish = asyncio.Event()
+        async def download(client, url, path, progress):
+            path.write_bytes(b'partial')
+            progress(.1)
+            started[path.name].set()
+            await finish.wait()
+            payload = archive('llama-server.exe')
+            path.write_bytes(payload)
+            return hashlib.sha256(payload).hexdigest(),len(payload)
+        with patch.object(self.manager,'_neve_release',AsyncMock(return_value={'tag_name':'v1.1.0','zipball_url':'https://github.com/neve.zip'})), patch.object(self.manager,'_llama_releases',AsyncMock(return_value=[release])), patch.object(self.manager,'_download',side_effect=download):
+            job = await self.manager.start(['neve','llama'],'owner')
+            folder = self.manager.directory / job['id']
+            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in started.values())),5)
+            for jid, owner in [(job['id'],'other'), ('old-job','owner')]:
+                with self.assertRaises(ValueError):
+                    await self.manager.cancel(jid,'neve',owner)
+            state = await self.manager.cancel(job['id'],'neve','owner')
+            self.assertEqual(state['targets'],['llama'])
+            self.assertFalse((folder/'neve.zip').exists())
+            self.assertTrue((folder/'llama.zip').exists())
+            finish.set()
+            await self.manager.task
+            self.assertEqual(self.manager.state('owner')['status'],'ready')
+            self.assertEqual(self.manager.state('owner')['versions'],{'llama':'b101'})
+
+    async def test_neve_transfers_first_even_if_llama_release_resolves_first(self):
+        llama_resolved, allow_neve, neve_bytes, llama_bytes = (asyncio.Event() for _ in range(4))
+        order = []
+        async def neve(client):
+            await allow_neve.wait()
+            return {'tag_name':'v2.0','zipball_url':'https://github.com/neve.zip'}
+        async def llama(client):
+            llama_resolved.set()
+            return [{'tag_name':'b101','assets':[{'name':'llama-b101-bin-win-cpu-x64.zip','browser_download_url':'https://github.com/llama.zip'}]}]
+        async def transfer(client,url,path,progress):
+            order.append(path.name)
+            if path.name == 'neve.zip':
+                await neve_bytes.wait()
+                progress(.1)
+                await llama_bytes.wait()
+            else:
+                llama_bytes.set()
+            data = archive(None if path.name == 'neve.zip' else 'llama-server.exe')
+            path.write_bytes(data)
+            return hashlib.sha256(data).hexdigest(),len(data)
+        with patch.object(self.manager,'_neve_release',neve), patch.object(self.manager,'_llama_releases',llama), patch.object(self.manager,'_download',transfer):
+            state = await self.manager.start(['llama','neve'],'owner')
+            self.assertEqual(set(state['components']),{'neve','llama'})
+            await asyncio.wait_for(llama_resolved.wait(),5)
+            self.assertEqual(order,[])
+            allow_neve.set()
+            await asyncio.sleep(0)
+            self.assertEqual(order,['neve.zip'])
+            neve_bytes.set()
+            await asyncio.wait_for(self.manager.task,5)
+            self.assertEqual(order,['neve.zip','llama.zip'])
+            self.assertEqual(self.manager.state('owner')['status'],'ready')
+
+    async def test_cancelling_neve_before_first_byte_unblocks_llama(self):
+        checking = asyncio.Event()
+        async def neve(client):
+            checking.set()
+            await asyncio.Event().wait()
+        async def llama(client):
+            return [{'tag_name':'b101','assets':[{'name':'llama-b101-bin-win-cpu-x64.zip','browser_download_url':'https://github.com/llama.zip'}]}]
+        async def transfer(client,url,path,progress):
+            self.assertEqual(path.name,'llama.zip')
+            data=archive('llama-server.exe')
+            path.write_bytes(data)
+            return hashlib.sha256(data).hexdigest(),len(data)
+        with patch.object(self.manager,'_neve_release',neve), patch.object(self.manager,'_llama_releases',llama), patch.object(self.manager,'_download',transfer):
+            job=await self.manager.start(['neve','llama'],'owner')
+            await asyncio.wait_for(checking.wait(),5)
+            await self.manager.cancel(job['id'],'neve','owner')
+            await asyncio.wait_for(self.manager.task,5)
+            state=self.manager.state('owner')
+            self.assertEqual(state['targets'],['llama'])
+            self.assertEqual(state['status'],'ready')
+
+    async def test_cancel_last_joins_transfer_before_returning_idle(self):
+        started = asyncio.Event()
+        async def download(client,url,path,progress):
+            path.write_bytes(b'partial')
+            started.set()
+            await asyncio.Event().wait()
+        with patch.object(self.manager,'_neve_release',AsyncMock(return_value={'tag_name':'v1.1.0','zipball_url':'https://github.com/pkg.zip'})), patch.object(self.manager,'_download',side_effect=download):
+            job=await self.manager.start(['neve'],'owner')
+            await asyncio.wait_for(started.wait(),5)
+            result=await self.manager.cancel(job['id'],'neve','owner')
+            self.assertEqual(result['status'],'idle')
+            self.assertTrue(self.manager.task.done())
+            self.assertFalse((self.manager.directory/job['id']/'neve.zip').exists())
+
+    async def test_cancel_during_verification_releases_zip_before_cleanup(self):
+        loop = asyncio.get_running_loop()
+        verifying = asyncio.Event()
+        async def download(client, url, path, progress):
+            path.write_bytes(archive())
+            return 'fixture', path.stat().st_size
+        def verify(path, kind, stop):
+            with path.open('rb'):
+                loop.call_soon_threadsafe(verifying.set)
+                if not stop.wait(5):
+                    raise AssertionError('verification did not receive cancellation')
+                validate_archive(path, stop)
+        with patch.object(self.manager,'_neve_release',AsyncMock(return_value={'tag_name':'v2.0','zipball_url':'https://github.com/pkg.zip'})), patch.object(self.manager,'_download',side_effect=download), patch('neveai.utils.prepared_updates.validate_package',side_effect=verify):
+            job = await self.manager.start(['neve'],'owner')
+            await asyncio.wait_for(verifying.wait(),5)
+            state = await asyncio.wait_for(self.manager.cancel(job['id'],'neve','owner'),2)
+            self.assertEqual(state['status'],'idle')
+            self.assertFalse((self.manager.directory/job['id']/'neve.zip').exists())
+
     async def test_no_downgrade_and_no_download_for_current_release(self):
         with patch.object(self.manager,'_neve_release',AsyncMock(return_value={'tag_name':'v1.0.0','zipball_url':'https://github.com/pkg.zip'})), patch.object(self.manager,'_download',AsyncMock()) as download:
             await self.manager.start(['neve'],'owner');await self.manager.task

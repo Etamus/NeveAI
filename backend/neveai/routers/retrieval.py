@@ -239,6 +239,8 @@ async def get_status(request: Request):
 def can_merge_chunks(a: Document, b: Document) -> bool:
     if a.metadata.get("source") != b.metadata.get("source"):
         return False
+    if a.metadata.get("page") != b.metadata.get("page"):
+        return False
 
     a_file_id = a.metadata.get("file_id")
     b_file_id = b.metadata.get("file_id")
@@ -453,13 +455,11 @@ def save_docs_to_vector_db(
     ]
 
     try:
-        if VECTOR_DB_CLIENT.has_collection(collection_name=collection_name):
+        exists = VECTOR_DB_CLIENT.has_collection(collection_name=collection_name)
+        if exists:
             log.info(f"collection {collection_name} already exists")
 
-            if overwrite:
-                VECTOR_DB_CLIENT.delete_collection(collection_name=collection_name)
-                log.info(f"deleting existing collection {collection_name}")
-            elif add is False:
+            if not overwrite and add is False:
                 log.info(
                     f"collection {collection_name} already exists, overwrite is False and add is False"
                 )
@@ -477,14 +477,38 @@ def save_docs_to_vector_db(
         # This allows the main loop to stay responsive to health checks during long operations
         embedding_timeout = RAG_EMBEDDING_TIMEOUT
         from neveai.retrieval.attachment_processing import embedding_text
+        from neveai.retrieval import document_encoder
+
+        from neveai.retrieval.upload_progress import milestone
+        milestone((metadata or {}).get("file_id"), 50)
+        index_profile = None
+        if document_encoder.is_file_index(collection_name):
+            if exists:
+                collection = VECTOR_DB_CLIENT.client.get_collection(name=collection_name)
+                index_profile = (collection.metadata or {}).get("neve_document_encoder")
+            elif (metadata or {}).get("file_id") == collection_name[5:] and (
+                request.app.state.config.RAG_EMBEDDING_MODEL == "sentence-transformers/all-MiniLM-L6-v2"
+                and not request.app.state.config.RAG_EMBEDDING_ENGINE
+            ):
+                index_profile = document_encoder.profile_for_new_index(sum(map(len, texts)))
+            if index_profile not in (None, document_encoder.PROFILE):
+                raise ValueError("Modelo de busca do índice não reconhecido.")
+
+        inputs = [embedding_text(text, doc.metadata) for text, doc in zip(texts, docs)]
+        async def encode_documents():
+            nonlocal index_profile
+            if index_profile:
+                try:
+                    return await document_encoder.encode(inputs, query=False)
+                except Exception:
+                    if exists:
+                        raise  # Never mix embedding spaces in an existing index.
+                    log.warning("Multilingual encoder unavailable; indexing with the configured model", exc_info=True)
+                    index_profile = None
+            return await embedding_function(inputs, prefix=RAG_EMBEDDING_CONTENT_PREFIX, user=user)
 
         future = asyncio.run_coroutine_threadsafe(
-            embedding_function(
-                [embedding_text(text, doc.metadata)
-                 for text, doc in zip(texts, docs)],
-                prefix=RAG_EMBEDDING_CONTENT_PREFIX,
-                user=user,
-            ),
+            encode_documents(),
             request.app.state.main_loop,
         )
         try:
@@ -493,7 +517,11 @@ def save_docs_to_vector_db(
             future.cancel()
             raise
         log.info(f"embeddings generated {len(embeddings)} for {len(texts)} items")
+        milestone((metadata or {}).get("file_id"), 75)
         encoded_at = time.monotonic()
+        if index_profile:
+            for entry in metadatas:
+                entry["embedding_config"] = {"engine": "onnx-cpu", "model": index_profile}
 
         items = [
             {
@@ -506,9 +534,12 @@ def save_docs_to_vector_db(
         ]
 
         log.info(f"adding to collection {collection_name}")
+        if overwrite and exists:
+            VECTOR_DB_CLIENT.delete_collection(collection_name=collection_name)
         VECTOR_DB_CLIENT.insert(
             collection_name=collection_name,
             items=items,
+            **({"index_profile": index_profile} if index_profile else {}),
         )
 
         log.info("Attachment index ready: collection=%s chunks=%s elapsed=%.3fs",
@@ -548,6 +579,9 @@ def process_file(
         file = Files.get_file_by_id_and_user_id(form_data.file_id, user.id, db=db)
 
     if file:
+        clipboard_index = (file.meta or {}).get("clipboard_index")
+        clipboard = clipboard_index in ("deferred", "indexed")
+        deferred_clipboard = clipboard_index == "deferred"
         try:
 
             collection_name = form_data.collection_name
@@ -559,6 +593,9 @@ def process_file(
                 # Update the content in the file
                 # Usage: /files/{file_id}/data/content/update, /files/ (audio file upload pipeline)
 
+                if clipboard_index == "indexed":
+                    Files.update_file_metadata_by_id(file.id, {"clipboard_index": "deferred"}, db=db)
+                    deferred_clipboard = True
                 try:
                     # /files/{file_id}/data/content/update
                     VECTOR_DB_CLIENT.delete_collection(
@@ -582,6 +619,16 @@ def process_file(
                 ]
 
                 text_content = form_data.content
+            elif clipboard:
+                # Knowledge can index the original text directly, without building or
+                # re-splitting an intermediate file-{id} collection.
+                text_content = (file.data or {}).get("content")
+                if not isinstance(text_content, str) or not text_content:
+                    raise ValueError(ERROR_MESSAGES.EMPTY_CONTENT)
+                docs = [Document(page_content=text_content, metadata={
+                    "name": file.filename, "source": file.filename,
+                    "file_id": file.id, "created_by": file.user_id,
+                })]
             elif form_data.collection_name:
                 # Check if the file has already been processed and save the content
                 # Usage: /knowledge/{id}/file/add, /knowledge/{id}/file/update
@@ -657,13 +704,25 @@ def process_file(
                     ]
                 text_content = " ".join([doc.page_content for doc in docs])
 
+            from neveai.retrieval.upload_progress import milestone
+            milestone(file.id, 25)
             log.info("Attachment extracted: file_id=%s characters=%s elapsed=%.3fs",
                      file.id, len(text_content), time.monotonic() - processing_started)
-            Files.update_file_data_by_id(
-                file.id,
-                {"content": text_content},
-                db=db,
-            )
+            if not clipboard or form_data.content:
+                extracted_data = {"content": text_content}
+                if (file.data or {}).get("error"):
+                    extracted_data["error"] = None  # A retry must not retain the previous failure.
+                if not form_data.collection_name and (
+                    file.filename.lower().endswith(".pdf") or (file.meta or {}).get("content_type") == "application/pdf"
+                ):
+                    from neveai.retrieval.pdf_pages import PAGE_MAP, page_map
+                    previous_meta = (file.data or {}).get("metadata") or {}
+                    fields = {k: v for k, v in previous_meta.items()
+                              if k not in {PAGE_MAP, "partial_pages", "partial_page_count"}}
+                    if not form_data.content:
+                        fields.update(page_map(docs))
+                    extracted_data["metadata"] = fields
+                Files.update_file_data_by_id(file.id, extracted_data, db=db)
             hash = calculate_sha256_string(text_content)
 
             if request.app.state.config.BYPASS_EMBEDDING_AND_RETRIEVAL:
@@ -693,6 +752,7 @@ def process_file(
                             "hash": hash,
                         },
                         add=(True if form_data.collection_name else False),
+                        overwrite=deferred_clipboard and collection_name == f"file-{file.id}",
                         user=user,
                     )
                     log.info(f"added {len(docs)} items to collection {collection_name}")
@@ -704,6 +764,8 @@ def process_file(
                                 file.id,
                                 {
                                     "collection_name": collection_name,
+                                    **({"clipboard_index": "indexed"} if deferred_clipboard
+                                       and collection_name == f"file-{file.id}" else {}),
                                 },
                                 db=session,
                             )
@@ -728,15 +790,11 @@ def process_file(
 
         except Exception as e:
             log.exception(e)
-            # Fresh session for error status update.
-            with get_db() as session:
-                Files.update_file_data_by_id(
-                    file.id,
-                    {"status": "failed"},
-                    db=session,
-                )
-                # Clear the hash so the file can be re-uploaded after fixing the issue
-                Files.update_file_hash_by_id(file.id, None, db=session)
+            # A failed optional index does not invalidate an already extracted paste.
+            if not clipboard or form_data.content:
+                with get_db() as session:
+                    Files.update_file_data_by_id(file.id, {"status": "failed"}, db=session)
+                    Files.update_file_hash_by_id(file.id, None, db=session)
 
             if "No pandoc was found" in str(e):
                 raise HTTPException(
@@ -1235,13 +1293,28 @@ async def query_doc_handler(
     _validate_collection_access([form_data.collection_name], user)
 
     try:
+        from neveai.retrieval.document_encoder import is_file_index
+        from neveai.retrieval.file_search import search_file
+        config = request.app.state.config
+        hybrid = config.ENABLE_RAG_HYBRID_SEARCH and form_data.hybrid is not False
+        threshold = form_data.r if form_data.r is not None else config.RELEVANCE_THRESHOLD
+        if is_file_index(form_data.collection_name) and (
+            not hybrid or not (request.app.state.RERANKING_FUNCTION or threshold or config.ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS)
+        ):
+            k = form_data.k or config.TOP_K
+            weight = 0. if form_data.hybrid is False else None
+            if hybrid:
+                k = min(k, form_data.k_reranker or config.TOP_K_RERANKER)
+                weight = form_data.hybrid_bm25_weight if form_data.hybrid_bm25_weight is not None else config.HYBRID_BM25_WEIGHT
+            return await search_file(VECTOR_DB_CLIENT, form_data.collection_name, [form_data.query],
+                                     lambda value, prefix: request.app.state.EMBEDDING_FUNCTION(value, prefix=prefix, user=user),
+                                     k, lexical_weight=weight)
         if request.app.state.config.ENABLE_RAG_HYBRID_SEARCH and (
             form_data.hybrid is None or form_data.hybrid
         ):
             collection_results = {}
-            collection_results[form_data.collection_name] = VECTOR_DB_CLIENT.get(
-                collection_name=form_data.collection_name
-            )
+            collection_results[form_data.collection_name] = await asyncio.to_thread(
+                VECTOR_DB_CLIENT.get, collection_name=form_data.collection_name)
             return await query_doc_with_hybrid_search(
                 collection_name=form_data.collection_name,
                 collection_result=collection_results[form_data.collection_name],
@@ -1271,7 +1344,7 @@ async def query_doc_handler(
                     if form_data.hybrid_bm25_weight is not None
                     else request.app.state.config.HYBRID_BM25_WEIGHT
                 ),
-                user=user,
+                enable_enriched_texts=config.ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS,
             )
         else:
             query_embedding = await request.app.state.EMBEDDING_FUNCTION(
@@ -1356,6 +1429,7 @@ async def query_collection_handler(
                     query, prefix=prefix, user=user
                 ),
                 k=form_data.k if form_data.k else request.app.state.config.TOP_K,
+                file_weight=0. if form_data.hybrid is False else None,
             )
 
     except Exception as e:

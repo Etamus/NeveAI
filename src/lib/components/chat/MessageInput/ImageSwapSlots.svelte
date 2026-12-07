@@ -4,6 +4,7 @@
 	import Upload from '$lib/components/icons/Upload.svelte';
 	import AttachmentRemoveButton from '$lib/components/common/AttachmentRemoveButton.svelte';
 	import Settings from '$lib/components/icons/Settings.svelte';
+	import { attachmentProgressTip, progressLabel } from '$lib/utils/attachmentProgressTip';
 	import AttachmentThumbnail from '$lib/components/common/AttachmentThumbnail.svelte';
 	import ImageModeThumbnail from './ImageModeThumbnail.svelte';
 	import {imageModeFiles,imageModeSource,imageSwapSlots,imageModeHasEditor,imageModeHasPreview,imageModeAttachmentLimit,type ImageModeOptions} from '$lib/utils/imageModes';
@@ -87,12 +88,12 @@
 	{#each slots as slot,index (slot.file?key(slot.file):`empty-${slot.role}`)}
 		{@const compactReference=!slot.file&&attachedImages.length>0&&slot.role==='reference'}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="group group/attachment relative h-[62px] {compactReference?'w-[84px]':'w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700" on:pointermove={releaseRemoveSuppression} on:pointerleave={()=>suppressRemoveAt=null} on:dragover|preventDefault on:drop|preventDefault={event=>{target=slot;const source=event.dataTransfer?.getData('application/neve-image-slot');if(source)move(source,slot);else upload(Array.from(event.dataTransfer?.files??[]));}}>
+		<div use:attachmentProgressTip={progressLabel(slot.file, $i18n.t)} class="group group/attachment relative h-[62px] {compactReference?'w-[84px]':'w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700" on:pointermove={releaseRemoveSuppression} on:pointerleave={()=>suppressRemoveAt=null} on:dragover|preventDefault on:drop|preventDefault={event=>{target=slot;const source=event.dataTransfer?.getData('application/neve-image-slot');if(source)move(source,slot);else upload(Array.from(event.dataTransfer?.files??[]));}}>
 			<button type="button" data-image-slot={index===0?'base':`reference-${index}`} class="flex size-full items-center {compactReference?'justify-start gap-1.5 pl-3 pr-5':'gap-2 px-2 text-left'} rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" disabled={disabled||busy} aria-label={`${$i18n.t('Selecionar')} ${$i18n.t(slot.label)}`} on:click={event=>choose(slot,event)}>
 				<span class="slot-content grid {compactReference?'size-5 -translate-x-[3px]':'size-10'} shrink-0 place-items-center overflow-hidden rounded text-gray-400">
 					{#if slot.file&&(slot.file.status==='uploading'||imageModeSource(slot.file))}
 						{#if slot.file.status!=='uploading'&&imageModeHasPreview(options)}<ImageModeThumbnail file={slot.file} {options} />
-						{:else}<AttachmentThumbnail pending={slot.file.status==='uploading'} className="size-full object-cover" draggable={true} on:loading={event=>thumbnailPending(slot.file,event.detail)} on:dragstart={event=>event.dataTransfer?.setData('application/neve-image-slot',key(slot.file))} src={imageModeSource(slot.file)} alt={$i18n.t(slot.label)} />{/if}
+						{:else}<AttachmentThumbnail showLoadingSpinner={false} pending={slot.file.status==='uploading'} className="size-full object-cover" draggable={true} on:loading={event=>thumbnailPending(slot.file,event.detail)} on:dragstart={event=>event.dataTransfer?.setData('application/neve-image-slot',key(slot.file))} src={imageModeSource(slot.file)} alt={$i18n.t(slot.label)} />{/if}
 					{:else if attachedImages.length}<span class="text-lg leading-none">+</span>
 					{:else}<Upload className="size-4" />{/if}
 				</span><span class="slot-content {compactReference?'flex size-5 shrink-0 -translate-x-[3px] items-center justify-center':''} min-w-0 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">

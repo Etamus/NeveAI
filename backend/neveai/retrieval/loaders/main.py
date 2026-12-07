@@ -4,8 +4,62 @@ import sys
 
 from pathlib import Path as _Path
 
-from langchain_community.document_loaders import (BSHTMLLoader, Docx2txtLoader, OutlookMessageLoader, PyPDFLoader, TextLoader, UnstructuredEPubLoader, UnstructuredODTLoader, UnstructuredPowerPointLoader, UnstructuredRSTLoader, UnstructuredXMLLoader)
+from langchain_community.document_loaders import (BSHTMLLoader, Docx2txtLoader, OutlookMessageLoader, TextLoader, UnstructuredEPubLoader, UnstructuredODTLoader, UnstructuredPowerPointLoader, UnstructuredRSTLoader, UnstructuredXMLLoader)
 from langchain_core.documents import Document
+
+
+class ZipInventoryLoader:
+    """List archive members without decompressing files or feeding binary bytes to a text detector."""
+    def __init__(self, path):
+        self.path = path
+
+    def load(self):
+        import zipfile
+
+        with open(self.path, "rb") as source:
+            # Bound ZipFile's central-directory allocation, including ZIP64 archives.
+            end = zipfile._EndRecData(source)
+            if not end:
+                raise ValueError("Invalid ZIP archive")
+            if end[zipfile._ECD_SIZE] > 8 * 1024 * 1024 or end[zipfile._ECD_ENTRIES_TOTAL] > 50000:
+                raise ValueError("ZIP central directory exceeds the attachment limit")
+            from neveai.retrieval.upload_progress import extraction_progress
+            extraction_progress(8)
+            with zipfile.ZipFile(source) as archive:
+                items = archive.infolist()
+                extraction_progress(17)
+                rows = ["ZIP inventory (names and uncompressed sizes only):"]
+                rows.extend(f"{i.filename!r}: {i.file_size} bytes" for i in items if not i.is_dir())
+        return [Document(page_content="\n".join(rows), metadata={"source": str(self.path)})]
+
+
+class PDFTextLoader:
+    def __init__(self, path, mode, extract_images):
+        if mode not in {"page", "single"}:
+            raise ValueError("mode must be single or page")
+        self.path, self.mode, self.extract_images = path, mode, extract_images
+
+    def load(self):
+        from neveai.utils.pdf_document_text import read_pdf_document
+
+        result = read_pdf_document(self.path, strict=False, extract_images=self.extract_images)
+        meta = {**result["metadata"], "source": str(self.path)}
+        pages = result["pages"]
+        if partial := result["partial_pages"]:
+            meta["partial_pages"] = ",".join(map(str, partial[:200]))
+            meta["partial_page_count"] = len(partial)
+        if self.mode == "single":
+            if result["ocr_pages"]:
+                meta["ocr_pages"] = ",".join(map(str, result["ocr_pages"]))
+            return [Document(page_content="\n\f".join(p["text"] for p in pages), metadata=meta)]
+        return [
+            Document(
+                page_content=p["text"],
+                metadata={**meta, "page": p["number"] - 1, "page_label": p["page_label"],
+                          **{k: p[k] for k in ("ocr", "ocr_confidence", "extraction_issue") if k in p}},
+            )
+            for p in pages
+        ]
 
 
 class VisibleMarkupLoader:
@@ -217,23 +271,6 @@ class Loader:
         loader = self._get_loader(filename, file_content_type, file_path)
         docs = loader.load()
 
-        if filename.lower().endswith('.pdf'):
-            from neveai.retrieval.pdf_layout import has_fragmented_pdf_text
-            if any(has_fragmented_pdf_text(doc.page_content) for doc in docs):
-                # Preserve positioned lines and paragraphs rather than one word per line.
-                try:
-                    from pypdf import PdfReader
-                    pages = PdfReader(file_path).pages
-                    if len(docs) == len(pages):
-                        for doc, page in zip(docs, pages):
-                            if has_fragmented_pdf_text(doc.page_content):
-                                doc.page_content = page.extract_text(extraction_mode='layout') or doc.page_content
-                    elif len(docs) == 1:
-                        doc = docs[0]
-                        doc.page_content = '\n\n'.join(page.extract_text(extraction_mode='layout') for page in pages) or doc.page_content
-                except Exception:
-                    logging.getLogger(__name__).debug('PDF layout fallback', exc_info=True)
-
         return [
             Document(
                 page_content=ftfy.fix_text(doc.page_content), metadata=doc.metadata
@@ -251,6 +288,9 @@ class Loader:
 
     def _get_loader(self, filename: str, file_content_type: str, file_path: str):
         file_ext = filename.split(".")[-1].lower()
+        if file_ext == "pdf" or (file_content_type or "").partition(";")[0].strip().lower() == "application/pdf":
+            return PDFTextLoader(file_path, self.kwargs.get("PDF_LOADER_MODE", "page"),
+                                 self.kwargs.get("PDF_EXTRACT_IMAGES", False))
         legacy_ext = file_ext if file_ext in {"doc", "xls", "ppt"} else None
         if not legacy_ext and file_ext not in {"docx", "xlsx", "pptx", "xlsb", "xlsm", "csv"}:
             legacy_ext = {"application/msword": "doc", "application/vnd.ms-excel": "xls",
@@ -263,12 +303,6 @@ class Loader:
             return VisibleMarkupLoader(file_path, file_ext)
         if file_ext in {"db", "sqlite", "sqlite3"}:
             return SQLiteLoader(file_path, file_ext)
-        if file_ext == "pdf":
-            return PyPDFLoader(
-                file_path,
-                extract_images=self.kwargs.get("PDF_EXTRACT_IMAGES"),
-                mode=self.kwargs.get("PDF_LOADER_MODE", "page"),
-            )
         if file_ext in {"xlsb", "xlsm"} or (file_content_type or "").lower() in {
             "application/vnd.ms-excel.sheet.binary.macroenabled.12",
             "application/vnd.ms-excel.sheet.macroenabled.12",
@@ -306,4 +340,6 @@ class Loader:
             return OutlookMessageLoader(file_path)
         if file_ext == "odt":
             return UnstructuredODTLoader(file_path)
+        if file_ext == "zip" or file_content_type in {"application/zip", "application/x-zip-compressed"}:
+            return ZipInventoryLoader(file_path)
         return TextLoader(file_path, autodetect_encoding=True)

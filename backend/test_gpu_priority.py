@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from neveai.utils import local_model_context as context
+from neveai.utils import hub_storage
 from neveai.utils.llamacpp_updates import installed_backend, read_installed_runtime
 from neveai.utils.voice_priority import prioritise_gpu_work
 
@@ -27,15 +28,17 @@ def manager_fixture(root):
     info=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='_LoadedModelInfo')
     cpu_only=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='is_cpu_only_runtime')
     ns=dict(asyncio=asyncio,logging=logging,time=time,Optional=Optional,Path=Path,os=os,sys=sys,httpx=httpx,subprocess=subprocess,prioritise_gpu_work=prioritise_gpu_work,
-            log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,LLAMACPP_SERVER_DIR=root/'bin',LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
-            installed_backend=installed_backend,read_installed_runtime=read_installed_runtime,
+            log=logging.getLogger(__name__),MODELS_DIR=root,MMPROJ_DIR=root,DSPARK_DIR=root/'components'/'dspark',LLAMACPP_SERVER_DIR=root/'bin',LLAMACPP_SERVER_BIN=root/'server.exe',LLAMACPP_HOST='127.0.0.1',
+            hub_storage=hub_storage,installed_backend=installed_backend,read_installed_runtime=read_installed_runtime,
             _normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
             preferred_vulkan_device=lambda x:None,plan_auto_context=Mock(return_value=(8192,-1)),require_gpu_device=Mock(),
             AUTO_CONTEXT_CAP=context.AUTO_CONTEXT_CAP,bounded_context=context.bounded_context,is_memory_failure=context.is_memory_failure,
             runtime_context=context.runtime_context,context_memory_margin=context.context_memory_margin,
             _get_http_client=lambda port:SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'default_generation_settings':{'n_ctx':8192}}))),
             _speculative_decoding_args=lambda x:[],_token_prediction_args=lambda x:[])
-    compiled=ast.Module(body=[cpu_only,info,ast.ClassDef(name='LocalModelManager',bases=[],keywords=[],body=methods,decorator_list=[])],type_ignores=[])
+    spec_helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {
+        '_normalize_token_prediction','_normalize_speculative_decoding','_speculative_decoding_args','_token_prediction_args'}]
+    compiled=ast.Module(body=[cpu_only,*spec_helpers,info,ast.ClassDef(name='LocalModelManager',bases=[],keywords=[],body=methods,decorator_list=[])],type_ignores=[])
     exec(compile(ast.fix_missing_locations(compiled),str(path),'exec'),ns)
     manager=ns['LocalModelManager']()
     manager._cleanup_stale=Mock();manager.auto_detect_mmproj=lambda filename:None

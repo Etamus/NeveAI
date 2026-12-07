@@ -33,6 +33,10 @@ try {
 			await menu.hover();
 			await page.mouse.move(1100,680);
 			assert(await menu.isVisible());
+			await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+			await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+			assert(await menu.isVisible(), 'Menu lost after blur/focus: '+id);
+			assert(await row.locator('a.selected').count(), 'Row lost selection: '+id);
 			assert.equal(await row.locator('.sidebar-chat-actions').evaluate(el=>getComputedStyle(el).opacity),'1',id);
 			assert(await more.isVisible());
 			assert(await row.locator('button[aria-pressed]').first().isVisible());
@@ -45,6 +49,15 @@ try {
 			await menu.waitFor({state:'hidden'});
 			assert.equal(await row.locator('.sidebar-chat-actions').evaluate(el=>getComputedStyle(el).opacity),'1','Closed with pointer on '+id);
 		}
+		const folder=page.locator('#folder-project-button');
+		await folder.hover();
+		await folder.getByRole('button',{name:/More|Mais/}).click();
+		await page.getByRole('menu').last().waitFor();
+		await page.mouse.move(1100,680);
+		await page.evaluate(()=>{window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('focus'));});
+		assert((await folder.getAttribute('class')).includes('selected'));
+		assert(await folder.getByRole('button',{name:/More|Mais/}).isVisible());
+		await page.keyboard.press('Escape');
 		await page.locator('[id^="model-selector-"][id$="-button"]').first().click();
 		const presets=page.locator('[data-model-selector-tools] button').last();
 		await presets.click();
@@ -63,10 +76,11 @@ try {
 		release();
 		await page.waitForFunction(()=>window.bounds.length>=12);
 		const frames=await page.evaluate(()=>window.bounds);
-		assert(frames.every(([y,h,gpu])=>y===frames[0][0] && h===frames[0][1] && gpu===!cpu),JSON.stringify(frames));
+		assert(frames.every(([y,h,gpu])=>y===frames[0][0] && h===frames[0][1] && gpu),JSON.stringify(frames));
 		await presets.click();
 		await presets.click();
-		assert.equal(await page.locator('#load-setting-gpu-priority').count(),cpu?0:1);
+		assert.equal(await page.locator('#load-setting-gpu-priority').isDisabled(),cpu);
+		assert(await page.locator('#load-setting-engram').isDisabled());
 		await page.close();
 		console.log('PASS: project, pinned, normal menus; stable presets on '+(cpu?'CPU':'GPU'));
 	}

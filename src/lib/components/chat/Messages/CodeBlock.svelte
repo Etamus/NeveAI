@@ -14,6 +14,7 @@
 	import { getContext, onMount, tick, onDestroy } from 'svelte';
 	import { config } from '$lib/stores';
 	import OrbitingSpheres from '$lib/components/common/OrbitingSpheres.svelte';
+	import ErrorDisplay from './Error.svelte';
 
 	import PyodideWorker from '$lib/workers/pyodide.worker?worker';
 	import { executeCode } from '$lib/apis/utils';
@@ -473,11 +474,7 @@
 			{:else}
 				<div class="p-3">
 					{#if renderError}
-						<div
-							class="flex gap-2.5 border px-4 py-3 border-red-600/10 bg-red-600/10 rounded-lg mb-2"
-						>
-							{renderError}
-						</div>
+						<ErrorDisplay content={renderError} />
 					{/if}
 					<pre class="code-scroll" on:wheel={handleCodeWheel}>{code}</pre>
 				</div>
@@ -683,6 +680,8 @@
 		white-space: pre;
 		max-height: 366px;
 		overflow: auto;
+		/* Highlighting replaces spans inside this independent scroll container. */
+		overflow-anchor: none;
 		margin: 0;
 		border-radius: 0;
 		padding: 18px 24px 24px;

@@ -69,36 +69,25 @@ export default function (options = {}) {
 	};
 }
 
-function katexStart(src, displayMode: boolean) {
+function blockKatexStart(src: string) {
+	// Marked asks about the entire remaining document for every paragraph.
+	// Only position zero or the first character after LF can start block math.
+	const candidates = /(?:^|\n)[$\\]/g;
+	while (candidates.exec(src)) {
+		const i = candidates.lastIndex - 1;
+		if (blockRule.test(src.slice(i))) return i;
+	}
+}
+
+function inlineKatexStart(src: string) {
 	for (let i = 0; i < src.length; i++) {
 		const ch = src.charCodeAt(i);
-		// A closing delimiter inside a line must not split the paragraph into a new block.
-		if (displayMode && i > 0 && src.charAt(i - 1) !== '\n') continue;
-
-		if (ch === 36 /* $ */) {
-			// Display mode requires $$, skip single $ for display
-			if (displayMode && src.charAt(i + 1) !== '$') {
-				continue;
-			}
-			if ((i === 0 || ALLOWED_SURROUNDING_CHARS_REGEX.test(src.charAt(i - 1))) &&
-				(!displayMode || blockRule.test(src.slice(i)))) {
-				return i;
-			}
-		} else if (ch === 92 /* \ */) {
+		if (ch !== 36 /* $ */ && ch !== 92 /* \ */) continue;
+		if (ch === 92) {
 			const next = src.charAt(i + 1);
-			// Only consider \ if followed by a valid math delimiter start
-			if (displayMode) {
-				// Display: \[ or \begin{equation}
-				if (next !== '[' && next !== 'b') continue;
-			} else {
-				// Inline: \( or \ce{ or \pu{
-				if (next !== '(' && next !== 'c' && next !== 'p') continue;
-			}
-			if ((i === 0 || ALLOWED_SURROUNDING_CHARS_REGEX.test(src.charAt(i - 1))) &&
-				(!displayMode || blockRule.test(src.slice(i)))) {
-				return i;
-			}
+			if (next !== '(' && next !== 'c' && next !== 'p') continue;
 		}
+		if (i === 0 || ALLOWED_SURROUNDING_CHARS_REGEX.test(src.charAt(i - 1))) return i;
 	}
 }
 
@@ -127,9 +116,7 @@ function inlineKatex(options) {
 	return {
 		name: 'inlineKatex',
 		level: 'inline',
-		start(src) {
-			return katexStart(src, false);
-		},
+		start: inlineKatexStart,
 		tokenizer(src, tokens) {
 			return katexTokenizer(src, tokens, false);
 		},
@@ -143,9 +130,7 @@ function blockKatex(options) {
 	return {
 		name: 'blockKatex',
 		level: 'block',
-		start(src) {
-			return katexStart(src, true);
-		},
+		start: blockKatexStart,
 		tokenizer(src, tokens) {
 			return katexTokenizer(src, tokens, true);
 		},

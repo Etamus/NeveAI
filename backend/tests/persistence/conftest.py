@@ -15,6 +15,8 @@ if "neveai.internal.db" in sys.modules:
 STORAGE = tempfile.TemporaryDirectory(prefix="neveai-persistence-tests-")
 os.environ.update(
     DATA_DIR=STORAGE.name,
+    STATIC_DIR=str(Path(STORAGE.name) / "static"),
+    FRONTEND_BUILD_DIR=str(Path(STORAGE.name) / "frontend"),
     DATABASE_URL=f"sqlite:///{Path(STORAGE.name).as_posix()}/test.db",
     ENABLE_DB_MIGRATIONS="false",
     DATABASE_ENABLE_SQLITE_WAL="false",

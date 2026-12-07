@@ -10,6 +10,8 @@
 	const dispatch = createEventDispatcher();
 
 	import { toast } from 'svelte-sonner';
+	import { validSelection } from '$lib/utils/chatIntegration';
+	import { models } from '$lib/stores';
 	import { getChatList, updateChatById } from '$lib/apis/chats';
 	import { lockHistoryScroll, observeHistoryBoundary, waitForHistoryLayout } from '$lib/utils/historyScrollLock';
 
@@ -416,9 +418,11 @@
 	const editMessage = async (messageId, { content, files, meshFeatures = null }, submit = true) => {
 		const mediaFeatures=meshFeatures ?? history.messages[messageId]?.standalone_media_features;
 		const editingLesson = history.messages[messageId]?.guided_learning === true;
-		if ((selectedModels ?? []).filter((id) => id).length === 0 && !standaloneMedia(mediaFeatures)) {
+		const original = history.messages[messageId];
+		const selection = original?.composerIntegration;
+		if (!atSelectedModel && (selectedModels ?? []).filter((id) => id).length === 0 && !standaloneMedia(mediaFeatures)) {
 			toast.error($i18n.t('Model not selected'));
-			return;
+			return false;
 		}
 		if (history.messages[messageId].role === 'user') {
 			if (submit) {
@@ -434,6 +438,7 @@
 					childrenIds: [],
 					role: 'user',
 					content: userPrompt,
+					...(validSelection(selection) ? { composerIntegration: structuredClone(selection) } : {}),
 					...(editingLesson ? { guided_learning: true } : {}),
 					...(videoFeatures ? { video_generation_features: videoFeatures } : {}),
 					...(mediaFeatures ? {standalone_media_features:mediaFeatures} : {}),

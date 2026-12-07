@@ -52,7 +52,7 @@ try {
 			const id = 'attachment-' + ++uploads;
 			await r.fulfill({ json: { id, filename: file.name, meta: { content_type: file.type, size: file.size }, data: { content: 'Test document.' } } });
 		});
-		await page.route('**/files/attachment-*/process/status?*', r => r.fulfill({ body: 'data: {"status":true}\n\n', contentType: 'text/event-stream' }));
+		await page.route('**/files/attachment-*/process/status?*', r => r.fulfill({ body: 'data: {"status":"completed"}\n\n', contentType: 'text/event-stream' }));
 		await page.route('**/files/attachment-*/content', r => r.fulfill({ body: png, contentType: 'image/png' }));
 		await page.route('**/test-image.png', r => r.fulfill({ body: png, contentType: 'image/png' }));
 		const paste = async () => page.evaluate(async () => {

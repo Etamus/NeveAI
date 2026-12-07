@@ -62,7 +62,7 @@ try{
    assert(record.usage.cache_n>0,'The reproduction must actually reuse a KV prefix');
    assert.equal(record.finish_reason,'length');
    assert.equal(record.usage.total_tokens,record.usage.context_window);
-   await page.locator('[data-token-usage-trigger]').hover();
+   await page.locator('[data-token-usage-trigger]').click();
    assert((await page.locator('[data-token-usage-popup]').innerText()).includes('100.0%'));
    await page.screenshot({path:'logs/context-cache-live-full.png'});
    await page.mouse.move(1,1);

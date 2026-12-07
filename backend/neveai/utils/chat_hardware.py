@@ -170,7 +170,7 @@ def classify(model_id, local, features, files, messages, profile, *, preparing=F
         # These runtimes deliberately put the conversation model in standby.
         standalone = any(features.get(k) for k in ("stable_diffusion", "model3d_generation", "video_generation"))
         return Work("", 4 * GIB, generating_model=None if standalone else llm, standalone_media=standalone)
-    if files or any(features.get(k) for k in ("web_search", "deep_search", "file_generation")):
+    if files or any(features.get(k) for k in ("web_search", "deep_search", "file_generation", "artifact_edit")):
         return Work("", 2 * GIB, generating_model=llm)
     if local:
         # Vision/attachments can reload the encoder, or initialize other local models.

@@ -1,4 +1,5 @@
 import { NEVEAI_API_BASE_URL } from '$lib/constants';
+
 import { splitStream } from '$lib/utils';
 
 export const getGeneratedFiles = async (
@@ -37,7 +38,8 @@ export const uploadFile = async (
 	token: string,
 	file: File,
 	metadata?: object | null,
-	process?: boolean | null
+	process?: boolean | null,
+	onProgress?: (percent: number) => void
 ) => {
 	const data = new FormData();
 	data.append('file', file);
@@ -52,14 +54,9 @@ export const uploadFile = async (
 
 	let error = null;
 
-	const res = await fetch(`${NEVEAI_API_BASE_URL}/files/?${searchParams.toString()}`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: data
-	})
+	const url = `${NEVEAI_API_BASE_URL}/files/?${searchParams.toString()}`;
+	const headers = new Headers({ Accept: 'application/json', authorization: `Bearer ${token}` });
+	const res = await fetch(url, { method: 'POST', headers, body: data })
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
 			return res.json();
@@ -74,7 +71,8 @@ export const uploadFile = async (
 		throw error;
 	}
 
-	if (res) {
+	if (res && process !== false) {
+		onProgress?.(0);
 		const status = await getFileProcessStatus(token, res.id);
 
 		if (status && status.ok) {
@@ -83,44 +81,26 @@ export const uploadFile = async (
 				.pipeThrough(splitStream('\n'))
 				.getReader();
 
+			let finished = false;
 			while (true) {
 				const { value, done } = await reader.read();
 				if (done) {
 					break;
 				}
 
-				try {
-					let lines = value.split('\n');
-
-					for (const line of lines) {
-						if (line !== '') {
-							console.log(line);
-							if (line === 'data: [DONE]') {
-								console.log(line);
-							} else {
-								let data = JSON.parse(line.replace(/^data: /, ''));
-								console.log(data);
-
-								if (data?.error) {
-									console.error(data.error);
-									res.error = data.error;
-								}
-
-								if (res?.data) {
-									res.data = data;
-								}
-							}
-						}
-					}
-				} catch (error) {
-					console.log(error);
+				const line = value.trim();
+				if (!line.startsWith('data:') || line === 'data: [DONE]') continue;
+				const data = JSON.parse(line.slice(5));
+				if (data.status === 'failed' || data.status === 'not_found' || data.error) {
+					throw new Error(data.error || 'Attachment preparation failed');
 				}
-			}
-		}
-	}
+				if (Number.isFinite(data.progress)) onProgress?.(data.progress);
+				if (data.status === 'completed') { finished = true; onProgress?.(100); }
+				res.data = { ...res.data, ...data };
 
-	if (error) {
-		throw error;
+			}
+			if (!finished) throw new Error('Attachment preparation did not finish');
+		}
 	}
 
 	return res;

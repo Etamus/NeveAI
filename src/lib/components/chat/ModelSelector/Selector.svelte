@@ -20,6 +20,7 @@
 	import type { Model } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import { getModels } from '$lib/apis';
+	import { getCatalogRevision } from '$lib/apis/llamacpp';
 	import { getLlamaCppStatus, unloadLocalModel, normalizeLlamaCppErrorMessage, LOCAL_MODEL_RUNTIME_EVENT, getLatestLocalModelRuntimeEvent, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
 	import { modelAvailability, refreshModelAvailability } from '$lib/stores/modelAvailability';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
@@ -96,22 +97,75 @@
 
 
 	let show = false;
-	let catalogPending = false;
+	let selectedDismiss = false;
+	const closeAfterSelection = () => { selectedDismiss = true; show = false; };
 	let destroyed = false;
-	async function refreshCatalog() {
-		if (catalogPending) return;
-		catalogPending = true;
+	let catalogPending = false;
+	let catalogWatch: AbortController | undefined;
+	let catalogRetry: ReturnType<typeof setTimeout>;
+	let fallbackForOpening = false;
+	async function refreshCatalog(watch: AbortController) {
 		const token = localStorage.token;
 		const previous = $models;
+		catalogPending = true;
 		try {
-			const next = await getModels(token, $config?.features?.enable_direct_connections && ($settings?.directConnections ?? null));
-			if (!destroyed && previous === $models && token === localStorage.token) models.set(next);
-		} catch {
-			// Keep the current list available and retry on the next opening.
+			const next = await getModels(token, $config?.features?.enable_direct_connections && ($settings?.directConnections ?? null), false, true, watch.signal);
+			if (watch.signal.aborted || previous !== $models || token !== localStorage.token) return false;
+			models.set(next);
+			return true;
 		} finally {
-			catalogPending = false;
+			if (watch === catalogWatch) catalogPending = false;
 		}
 	}
+	function stopCatalogWatch() {
+		clearTimeout(catalogRetry);
+		catalogWatch?.abort();
+		catalogWatch = undefined;
+		catalogPending = false;
+	}
+	function observeCatalog(open: boolean) {
+		stopCatalogWatch();
+		if (!open) fallbackForOpening = false;
+		if (!open || destroyed || document.hidden || fallbackForOpening) return;
+		const watch = catalogWatch = new AbortController();
+		const { signal } = watch;
+		let revision = '';
+		let retryDelay = 1000;
+		catalogPending = true;
+		const poll = async () => {
+			try {
+				while (!signal.aborted) {
+					const next = await getCatalogRevision(revision, signal).catch(error => {
+						if (revision) throw error;
+						return null;
+					});
+					if (signal.aborted) return;
+					if (next === null) {
+						// An older backend gets one refresh per opening, then no more requests.
+						try {
+							if (!revision) await refreshCatalog(watch);
+						} finally {
+							if (!signal.aborted) fallbackForOpening = true;
+						}
+						return;
+					}
+					if (next !== revision && !await refreshCatalog(watch)) break;
+					revision = next;
+					retryDelay = 1000;
+				}
+			} catch {
+				// Retry the last applied revision; a timeout or reconnect alone is not a change.
+			} finally {
+				if (watch === catalogWatch) catalogPending = false;
+			}
+			if (!signal.aborted && !fallbackForOpening) {
+				catalogRetry = setTimeout(poll, retryDelay);
+				retryDelay = Math.min(30_000, retryDelay * 2);
+			}
+		};
+		void poll();
+	}
+	$: if (typeof document !== 'undefined') observeCatalog(show);
 	let unloading = false;
 	let unloadingSelectionId = '';
 	let runtimeBusy = false;
@@ -126,7 +180,9 @@
 			if (!runtimeBusy) void refreshModelAvailability();
 		};
 		window.addEventListener(LOCAL_MODEL_RUNTIME_EVENT, runtimeChanged);
-		return () => { dismiss(); window.removeEventListener(LOCAL_MODEL_RUNTIME_EVENT, runtimeChanged); };
+		const visibility = () => observeCatalog(show);
+		document.addEventListener('visibilitychange', visibility);
+		return () => { dismiss(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener(LOCAL_MODEL_RUNTIME_EVENT, runtimeChanged); };
 	});
 	const unloadSelection = async (item: (typeof items)[number]) => {
 		if (unloading || unloadDisabled) return;
@@ -170,6 +226,8 @@
 
 	let selectedModel: (typeof items)[number] | '' = '';
 	$: selectedModel = items.find((item) => item.value === value) ?? '';
+	$: selectedRuntimeId = selectedModel ? runtimeId(selectedModel) : '';
+	$: engramModelId = ($models.find(m => m.id === selectedRuntimeId)?.llamacpp ?? (selectedModel ? selectedModel.model.llamacpp : null))?.has_engram ? selectedRuntimeId : '';
 
 	let searchValue = '';
 
@@ -273,7 +331,10 @@
 	}
 	$: if (openingScroll && show && listContainer && (value || $modelAvailability.known)) {
 		const node = listContainer, list = filteredItems, loaded = loadedIds, pending = catalogPending || openingAvailabilityPending;
-		tick().then(() => revealLoaded(node, list, loaded, pending));
+		const sequence = openingSequence;
+		tick().then(() => {
+			if (sequence === openingSequence && node === listContainer) revealLoaded(node, list, loaded, pending);
+		});
 	}
 	const fitLoadSettings = (node: HTMLElement) => {
 		let frame = 0;
@@ -281,8 +342,7 @@
 			frame = 0;
 			const viewport = window.visualViewport;
 			const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-			const limit = node.scrollHeight;
-			const height = Math.max(34, Math.min(limit, bottom - node.getBoundingClientRect().top - 16));
+			const height = Math.max(34, bottom - node.getBoundingClientRect().top - 16);
 			node.style.maxHeight = `${height}px`;
 		};
 		const schedule = () => {
@@ -328,6 +388,7 @@
 	let sortableSignature = '';
 	let sortableSyncVersion = 0;
 	let sortableDomOrder: ChildNode[] = [];
+	let holdTimer: ReturnType<typeof setTimeout>;
 	let suppressNextModelClick = false;
 
 	$: canReorderModels =
@@ -338,6 +399,7 @@
 		filteredItems.length > 1;
 
 	const destroySortable = () => {
+		clearTimeout(holdTimer);
 		if (sortable) {
 			sortable.destroy();
 			sortable = null;
@@ -435,7 +497,7 @@
 			dataIdAttr: 'data-value',
 			draggable: '[data-model-selector-row="true"]',
 			delay: 180,
-			delayOnTouchOnly: false,
+			delayOnTouchOnly: true,
 			fallbackOnBody: true,
 			fallbackClass: 'model-selector-drag-fallback',
 			forceFallback: true,
@@ -443,8 +505,13 @@
 			ghostClass: 'model-selector-drag-ghost',
 			chosenClass: 'model-selector-drag-chosen',
 			dragClass: 'model-selector-drag-active',
-			onChoose: () => {
+			onChoose: ({ item }) => {
 				sortableDomOrder = Array.from(listContainer.childNodes);
+				holdTimer = setTimeout(() => item.classList.add('model-selector-held'), 180);
+			},
+			onUnchoose: ({ item }) => {
+				clearTimeout(holdTimer);
+				item.classList.remove('model-selector-held');
 			},
 			onEnd: async (event) => {
 				suppressNextModelClick = true;
@@ -460,6 +527,7 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		stopCatalogWatch();
 		sortableSyncVersion += 1;
 		destroySortable();
 	});
@@ -471,8 +539,8 @@
 		openingScroll = open;
 		const sequence = ++openingSequence;
 		if (!open) return;
+		selectedDismiss = false;
 		void readGpuCapability();
-		void refreshCatalog();
 		openingAvailabilityPending = true;
 		void refreshModelAvailability().finally(() => { if (openingSequence === sequence) openingAvailabilityPending = false; });
 		searchValue = '';
@@ -514,10 +582,12 @@
 
 	<DropdownMenu.Content
 		data-model-selector-content="true"
+		aria-busy={catalogPending}
 		class="{$mobile ? 'z-[1000000001]' : 'z-40'} {$mobile
 			? `w-full`
 			: `${className}`} max-w-[calc(100vw-1rem)] justify-start rounded-lg backdrop-blur-2xl bg-white/95 dark:bg-gray-850/95 dark:text-white border border-gray-200/50 dark:border-gray-700/50 shadow-xl outline-hidden"
-		transition={modelMenuTransition}
+		inTransition={modelMenuTransition}
+		outTransition={(node) => selectedDismiss ? { duration: 0 } : modelMenuTransition(node)}
 		side="bottom"
 		align={$mobile ? 'center' : 'start'}
 		sideOffset={6}
@@ -544,7 +614,7 @@
 						on:keydown={async (e) => {
 							if (e.code === 'Enter' && filteredItems.length > 0) {
 								value = filteredItems[selectedModelIdx].value;
-								show = false;
+								closeAfterSelection();
 								return; // dont need to scroll on selection
 							} else if (e.code === 'ArrowDown') {
 								e.stopPropagation();
@@ -591,7 +661,7 @@
 
 			{#if showLoadSettings}
 				<div data-model-load-settings use:fitLoadSettings class="max-h-[calc(100dvh-7rem)] overflow-y-auto py-1">
-					<LocalModelLoadSettings {showGpuPriority} />
+					<LocalModelLoadSettings {showGpuPriority} {engramModelId} />
 				</div>
 			{:else}
 			<div class="flex min-h-0 flex-1 flex-col px-1.5 group relative py-1">
@@ -621,7 +691,6 @@
 								{item}
 								{index}
 								{value}
-								reorderEnabled={canReorderModels}
 								{favoriteModelHandler}
 								canUnload={loadedIds.has(runtimeId(item))}
 								unloading={unloading && unloadingSelectionId === item.value}
@@ -632,7 +701,7 @@
 									value = item.value;
 									selectedModelIdx = index;
 
-									show = false;
+									closeAfterSelection();
 								}}
 							/>
 						{/each}
@@ -665,7 +734,8 @@
 		opacity: 0.55;
 	}
 
-	:global(.model-selector-drag-chosen),
+	:global(.model-selector-held),
+	:global(.model-selector-drag-ghost),
 	:global(.model-selector-drag-active) {
 		cursor: grabbing !important;
 	}

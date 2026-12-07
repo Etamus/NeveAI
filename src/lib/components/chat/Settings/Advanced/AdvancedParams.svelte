@@ -73,7 +73,7 @@
 					type="button"
 					class="text-xs text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition px-2 py-0.5 rounded-md border border-gray-200 dark:border-gray-700"
 					disabled={isParamDisabled('temperature')}
-					on:click={() => { params.temperature = 0.8; }}
+					on:click={() => { params.temperature = 0.7; }}
 				>{$i18n.t('Default')}</button>
 			{:else}
 				<JanNumberControl bind:value={params.temperature} min={0} max={2} step={0.05} disabled={isParamDisabled('temperature')} />
@@ -97,7 +97,7 @@
 					type="button"
 					disabled={isParamDisabled('temperature')}
 					on:click={() => {
-						params.temperature = (params?.temperature ?? null) === null ? 0.8 : null;
+						params.temperature = (params?.temperature ?? null) === null ? 0.7 : null;
 					}}
 				>
 					{#if (params?.temperature ?? null) === null}

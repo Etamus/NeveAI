@@ -77,6 +77,7 @@
 	export let thinkingEnabled = true;
 	export let thinkingExtendedEnabled = true;
 	export let thinkingUnlimitedEnabled = false;
+	export let thinkingMaximumEnabled = false;
 
 	export let onUpload: Function = (e) => {};
 	export let onSelect = (e) => {};
@@ -106,19 +107,35 @@
 		'file_generation'
 	] as SuggestionIntegration[];
 	$: suggestedIntegrations = getIntegrationSuggestions($integrationSuggestionUsage[$user?.id ?? ''], allowedSuggestions, $dismissedSuggestions[$user?.id ?? '']);
-	$: showIntegrationSuggestions = ($settings?.enableSuggestions ?? true) && !prompt && !fileGenerationEnabled && !$temporaryChatEnabled && !$selectedFolder && !webSearchEnabled && !deepSearchEnabled &&
+	$: showIntegrationSuggestions = ($settings?.enableSuggestions ?? true) && !prompt && !files.length && !fileGenerationEnabled && !$temporaryChatEnabled && !$selectedFolder && !webSearchEnabled && !deepSearchEnabled &&
 		!learningEnabled && !stableDiffusionEnabled && !musicGenerationEnabled &&
 		!videoGenerationEnabled && !model3dEnabled && selectedToolIds.length === 0;
 	$: greeting = userName
 		? $i18n.t('What would you like to explore today, {{name}}?', { name: userName })
 		: $i18n.t('What would you like to explore today?');
+
+	function rememberCompactSlot(node: HTMLElement) {
+		const measure = () => {
+			if (!node.querySelector('#message-input-container.flex-row')) return;
+			const h = node.getBoundingClientRect().height;
+			if (h > 0) {
+				node.style.setProperty('--resting-home-height', h + 'px');
+				node.style.setProperty('--resting-stack-height', node.firstElementChild!.getBoundingClientRect().height + 'px');
+				node.dataset.restingSlot = '';
+			}
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(node);
+		measure();
+		return { destroy: () => observer.disconnect() };
+	}
 </script>
 
-<div class="chat-placeholder m-auto w-full max-w-6xl px-2 @2xl:px-20 -translate-y-20 py-24 text-center">
+<div use:rememberCompactSlot class:project-home={!!$selectedFolder} class="chat-placeholder m-auto w-full max-w-6xl px-2 @2xl:px-20 -translate-y-20 py-24 text-center">
 	<div
 		class="w-full text-3xl text-gray-800 dark:text-gray-100 text-center flex items-center gap-4"
 	>
-		<div class="w-full flex flex-col justify-center items-center">
+		<div class="welcome-stack w-full flex flex-col justify-center items-center">
 			{#if $selectedFolder}
 				<FolderTitle
 					folder={$selectedFolder}
@@ -134,7 +151,7 @@
 					}}
 				/>
 			{:else}
-				<div class="flex w-full max-w-full flex-col items-center justify-center px-5 mb-8">
+				<div class="welcome-heading flex w-full max-w-full flex-col items-center justify-center px-5 mb-8">
 					<div
 						class="max-w-full break-words whitespace-normal sm:overflow-hidden sm:text-ellipsis sm:whitespace-nowrap pb-1 {$temporaryChatEnabled ? 'text-3xl' : 'text-[1.75rem]'} leading-[1.25]"
 						in:fade={{ duration: 100 }}
@@ -183,6 +200,7 @@
 					bind:thinkingEnabled
 					bind:thinkingExtendedEnabled
 					bind:thinkingUnlimitedEnabled
+					bind:thinkingMaximumEnabled
 					bind:atSelectedModel
 					bind:showCommands
 					bind:dragged
@@ -232,6 +250,25 @@
 </div>
 
 <style>
+	/* End the expanded stack at the resting slot; if space runs out let it grow in flow. */
+	:global(.chat-placeholder[data-resting-slot]:not(.project-home):has(#message-input-container.flex-col)) {
+		align-self: flex-start;
+		margin-block: 0;
+		min-height: calc(50% + var(--resting-home-height) / 2);
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
+	}
+	:global(.chat-placeholder[data-resting-slot]:not(.project-home):has(#message-input-container.flex-col)) .welcome-stack {
+		display: grid;
+		grid-template: auto minmax(0.625rem, 1fr) auto / minmax(0, 1fr);
+		min-height: var(--resting-stack-height);
+		justify-items: center;
+	}
+	:global(.chat-placeholder[data-resting-slot]:not(.project-home):has(#message-input-container.flex-col)) .welcome-heading {
+		margin-bottom: 0;
+	}
+	.welcome-stack > .welcome-heading + div { grid-row: 3; }
 	:global(html:not(.dark)) .chat-placeholder :global(#message-input-container) {
 		box-shadow: none;
 	}
@@ -239,12 +276,8 @@
 		grid-template-columns: 36px minmax(0, 1fr);
 		padding-inline: calc(0.625rem + 1px);
 	}
-	:global(.chat-placeholder:has(#message-input-container.flex-col)) .suggestion-row {
-		padding-inline: calc(0.375rem + 1px);
-	}
 	@media (max-width: 767px) {
 		.suggestion-row { grid-template-columns: 38px minmax(0, 1fr); padding-inline: calc(0.5rem + 1px); }
-		:global(.chat-placeholder:has(#message-input-container.flex-col)) .suggestion-row { padding-inline: calc(0.625rem + 1px); }
 		.chat-placeholder { transform: none; translate: none; padding-block: 2rem; }
 		.chat-placeholder :global(.text-\[1\.75rem\]),
 		.chat-placeholder :global(.text-3xl) { font-size: 1.375rem; }

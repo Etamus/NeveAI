@@ -2,7 +2,8 @@ import logging
 from typing import Optional, Any
 
 from neveai.models.users import UserModel
-from neveai.models.files import Files
+from neveai.internal.db import get_db_context
+from neveai.models.files import File
 from neveai.models.knowledge import Knowledges
 from neveai.models.groups import Groups
 from neveai.models.models import Models
@@ -22,10 +23,10 @@ def has_access_to_file(
     - Knowledge bases (ownership or access grants)
     - Shared workspace models that attach the file directly
 
-    NOTE: This does NOT check direct file ownership — callers should check
-    file.user_id == user.id separately before calling this.
+    The owner also has access. Checking access must not load the extracted document.
     """
-    file = Files.get_file_by_id(file_id, db=db)
+    with get_db_context(db) as session:
+        file = session.query(File.id, File.user_id, File.meta).filter(File.id == file_id).first()
     log.debug(f"Checking if user has {access_type} access to file")
     if not file:
         return False

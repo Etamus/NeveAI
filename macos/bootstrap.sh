@@ -36,6 +36,11 @@ PY="$HERE/.runtime/venv/bin/python"
 MODE="${1:-doctor}"
 shift || true
 mkdir -p "$HERE/.runtime/logs" "$TMPDIR"
+# A working installer can take the runtime lock when the user confirms repair.
+# Merely opening its window should not change packages used by a running app.
+if [ "$MODE" = install ] && [ -x "$PY" ] && "$PY" -c 'import AppKit, WebKit, packaging, webview' 2>/dev/null; then
+    exec "$PY" "$HERE/manage.py" "$MODE" "$@"
+fi
 if [ "$MODE" = install ]; then
     if [ ! -x "$UV" ]; then
         printf '[1/4] Baixando UV nativo e verificando checksum...\n'

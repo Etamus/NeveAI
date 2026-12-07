@@ -239,6 +239,7 @@
 	};
 
 	let selectedTab = 'general';
+	let updateJob = { status: 'idle' };
 
 	// Function to handle sideways scrolling
 	const scrollHandler = (event) => {
@@ -279,7 +280,7 @@
 
 <Modal size="md" bind:show keepMounted mobileFullscreen mobileStep={mobileSettingsPage ? selectedTab : ''} onMobileStepBack={() => mobileSettingsPage = false}>
 	<div class="settings-shell text-gray-700 dark:text-gray-100" class:mobile-settings-detail={mobileSettingsPage}>
-		<div class="flex justify-between items-center px-5 pt-4 pb-3 border-b border-gray-200/30 dark:border-gray-700/20">
+		<div class="flex justify-between items-center px-5 pt-4 pb-3">
 			<div class="flex min-w-0 items-center gap-2 text-lg font-semibold dark:text-gray-100">
 				<MobileModalTitle>{$mobile && mobileSettingsPage ? $i18n.t(selectedTab === 'about' ? 'About' : allSettings.find(tab => tab.id === selectedTab)?.title ?? 'Settings') : $i18n.t('Settings')}</MobileModalTitle>
 			</div>
@@ -298,7 +299,7 @@
 			<div
 				role="tablist"
 				id="settings-tabs-container"
-				class="tabs flex min-w-0 shrink-0 flex-row overflow-x-auto gap-1 px-3 py-3 md:px-3 md:gap-0.5 md:flex-col md:flex-none md:w-44 md:min-h-[22rem] md:max-h-[22rem] dark:text-gray-200 text-sm text-left md:border-r border-gray-200/30 dark:border-gray-700/20"
+				class="tabs relative flex min-w-0 shrink-0 flex-row overflow-x-auto gap-1 px-3 py-3 md:px-3 md:gap-0.5 md:flex-col md:flex-none md:w-44 md:min-h-[22rem] md:max-h-[22rem] dark:text-gray-200 text-sm text-left md:after:absolute md:after:inset-y-3 md:after:end-0 md:after:border-e md:after:border-gray-200/30 dark:md:after:border-gray-700/20 md:after:pointer-events-none"
 			>
 
 				{#if filteredSettings.length > 0}
@@ -409,7 +410,7 @@
 				{:else if selectedTab === 'notifications'}
 					<Notifications {saveSettings} />
 				{:else if selectedTab === 'updates'}
-					<Updates {saveSettings} />
+					<Updates {saveSettings} bind:job={updateJob} />
 				{:else if selectedTab === 'about'}
 					<About />
 				{/if}

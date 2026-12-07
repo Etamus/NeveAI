@@ -12,6 +12,7 @@
 	export let alt = '';
 	export let deferLoading = false;
 	export let attachmentLoading = false;
+	export let showLoadingSpinner = true;
 
 	export let className = ` w-full ${($settings?.highContrastMode ?? false) ? '' : 'outline-hidden focus:outline-hidden'}`;
 	export let containerClassName = 'w-fit';
@@ -49,7 +50,7 @@
 		aria-label={$i18n.t('Show image preview')}
 		type="button"
 	>
-		{#if attachmentLoading}<AttachmentThumbnail src={_src} {alt} className={imageClassName} loadingBackground={true} />
+		{#if attachmentLoading}<AttachmentThumbnail {showLoadingSpinner} src={_src} {alt} className={imageClassName} loadingBackground={true} />
 		{:else}<img src={_src} loading={deferLoading ? 'lazy' : 'eager'} data-chat-image-sized={deferLoading ? '' : undefined} {alt} class={imageClassName} draggable="false" data-cy="image" />{/if}
 	</button>
 

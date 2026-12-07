@@ -26,6 +26,7 @@ try {
 		default_models:model,features:{auth:false,enable_websocket:true}}}));
 	const block = done => '<details type="reasoning" done="' + done + '" duration="1">\n<summary>Pensando...</summary>\n&gt; Parcial\n</details>\n';
 	const cases = [
+		['repair', null, '', [{action:'artifact_edit', step:1, description:'Read excerpt.', done:true}], 'Edição interrompida.'],
 		['video', 'video_generation', '', [], 'Criação interrompida.'],
 		['file', 'file_generation', '', [{action:'file_generation',done:false}], 'Preparação interrompida.'],
 		['web', 'web_search', '', [{action:'web_search',done:false}], 'Busca interrompida.'],
@@ -40,8 +41,18 @@ try {
 		['failure', 'web_search', '', [{action:'web_search',done:false}]]]) {
 		const ask = { id:'ask', role:'user', parentId:null, content:id, childrenIds:['reply'], composerIntegration:{native,tools:[]}, guided_learning:native==='guided_learning' };
 		const reply = { id:'reply', role:'assistant', parentId:'ask', childrenIds:[], content, statusHistory, model, done:id==='away' };
+		if (id==='repair') reply.artifact_edit = true;
+		if (id==='llm') reply.usage={prompt_tokens:25,predicted_n:60,predicted_per_second:32,context_window:8192};
 		chats.set(id, { id, title:id, updated_at:1700000000, chat:{models:[model],history:{currentId:'reply',messages:{ask,reply}}} });
 	}
+	const handoff=structuredClone(chats.get('llm'));
+	handoff.id=handoff.title='handoff';
+	const turns=handoff.chat.history.messages;
+	turns.previous={...turns.reply,id:'previous',parentId:null,childrenIds:['ask'],done:true};
+	turns.ask.content='handoff';
+	turns.ask.parentId='previous';
+	turns.reply.usage={prompt_tokens:0,context_window:32768};
+	chats.set('handoff',handoff);
 	await page.route('**/api/v1/chats/?**', r => r.fulfill({json:[...chats.values()]}));
 	await page.route(/\/api\/v1\/chats\/[^/?]+$/, r => {
 		const chat = chats.get(new URL(r.request().url()).pathname.split('/').at(-1));
@@ -83,8 +94,24 @@ try {
 		await verify(null);
 		await visit(id);
 		await verify(label);
+		if (id==='llm') {
+			const meter=page.locator('[data-token-usage-trigger]:visible');
+			await meter.click();
+			await page.locator('[data-token-usage-popup]').getByText('32',{exact:true}).waitFor();
+			await meter.click();
+		}
 	}
 	assert.deepEqual(stops, cases.map(([id]) => id));
+	await visit('handoff');
+	await page.locator('[data-token-usage-trigger]:visible').click();
+	const popup=page.locator('[data-token-usage-popup]');
+	await popup.getByText('32',{exact:true}).waitFor();
+	socket.send('42'+JSON.stringify(['events',{chat_id:'handoff',message_id:'reply',data:{
+		type:'chat:completion',data:{usage:{prompt_tokens:77,predicted_n:8,predicted_per_second:45,context_window:32768}}
+	}}]));
+	await popup.getByText('45',{exact:true}).waitFor();
+	await popup.getByText('77',{exact:true}).waitFor();
+	await page.locator('[data-token-usage-trigger]:visible').click();
 	await visit('failure');
 	await page.getByRole('button', {name:/^(Parar|Stop)$/}).waitFor();
 	const send = (type, data) => socket.send('42' + JSON.stringify(['events',
@@ -98,7 +125,7 @@ try {
 	await page.evaluate(() => localStorage.setItem('neveai.language', 'en-US'));
 	await page.goto(home + '/c/away');
 	for (const [id, text] of Object.entries({video:'Creation',file:'Preparation',web:'Search',deep:'Research',
-		lesson:'Explanation',llm:'Reasoning'})) {
+		lesson:'Explanation',llm:'Reasoning',repair:'File edit'})) {
 		await visit(id);
 		await verify(text + ' interrupted.');
 	}

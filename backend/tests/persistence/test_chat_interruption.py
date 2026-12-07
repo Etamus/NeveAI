@@ -50,6 +50,24 @@ def test_stop_persisted_before_notification_and_survives_reopen():
     assert not Chats.get_chat_by_id(chat.id).chat["history"]["messages"]["reply"]["generationInterrupted"]
 
 
+def test_stop_keeps_partial_usage_through_cancel_event_and_reload():
+    chat = create_chat()
+    usage = {"prompt_tokens": 25, "predicted_per_second": 60, "context_window": 8192}
+    Chats.set_message_interrupted(chat.id, "reply", True, {"content": "partial", "usage": usage})
+    emit(chat.id, [{"type": "chat:tasks:cancel", "data": {"interrupted": True}}])
+    assert Chats.get_chat_by_id(chat.id).chat["history"]["messages"]["reply"]["usage"] == usage
+
+
+def test_correction_stop_between_steps_survives_reload():
+    steps = [{"action": "artifact_edit", "step": 1, "description": "Read excerpt.", "done": True}]
+    chat = create_chat(artifact_edit=True, statusHistory=steps, content="")
+    snapshots = emit(chat.id, [{"type": "chat:tasks:cancel", "data": {"interrupted": True}}])
+    for history in [*snapshots, Chats.get_chat_by_id(chat.id).chat["history"]]:
+        reply = history["messages"]["reply"]
+        assert reply["done"] and reply["generationInterrupted"] and reply["artifact_edit"]
+        assert reply["statusHistory"] == steps and history["currentId"] == "other"
+
+
 def test_exception_cleanup_is_not_a_user_stop():
     chat = create_chat(error={"content": "failure"})
     snapshots = emit(chat.id, [{"type": "chat:message:error", "data": {"error": {"content": "failure"}}},

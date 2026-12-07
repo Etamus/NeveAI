@@ -8,6 +8,8 @@
 	import { NEVEAI_BASE_URL, DEFAULT_CAPABILITIES } from '$lib/constants';
 
 	import { getTools } from '$lib/apis/tools';
+	import type { LocalModel } from '$lib/apis/llamacpp';
+	import { localModelFileLabel } from '$lib/utils/localModelNames';
 
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
 	import Tags from '$lib/components/common/Tags.svelte';
@@ -25,12 +27,13 @@
 	export let onBack: null | Function = null;
 	const closeEditor = async () => {
 		savingOnClose = true;
-		if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
-		if (initialized && edit) await submitHandler();
+		if (autoSaveTimer) await submitHandler();
+		await saveQueue;
 		onBack?.();
 	};
 
 	export let model: any = null;
+	export let localModel: LocalModel | undefined = undefined;
 	export let edit = false;
 
 	export let preset = true;
@@ -44,12 +47,13 @@
 
 	let loaded = false;
 	let autoSaveTimer: any = null;
+	let saveQueue: Promise<void> = Promise.resolve();
 	let initialized = false;
 	let savingOnClose = false;
 	let isCatalogIconLocked = false;
 
 	function debouncedSave() {
-		if (!initialized || !edit) return;
+		if (!initialized || !edit || savingOnClose) return;
 		if (knowledge.some((item: any) => item.status === 'uploading')) return;
 		clearTimeout(autoSaveTimer);
 		autoSaveTimer = setTimeout(submitHandler, 300);
@@ -64,12 +68,10 @@
 	onDestroy(() => {
 		if (autoSaveTimer) {
 			clearTimeout(autoSaveTimer);
+			if (!savingOnClose) void submitHandler();
 		}
 		if (modelNameWidthRaf !== null && typeof window !== 'undefined') {
 			window.cancelAnimationFrame(modelNameWidthRaf);
-		}
-		if (initialized && edit && !savingOnClose) {
-			submitHandler();
 		}
 	});
 
@@ -88,9 +90,10 @@
 	const MODEL_NAME_MAX_CHARS = 50;
 	const MODEL_NAME_DISPLAY_MAX_CHARS = 30;
 	$: originalModelId = id.replace(/^local\//, '');
-	$: originalModelIdDisplay = edit && Array.from(originalModelId).length > 40
-		? Array.from(originalModelId).slice(0, 40).join('') + '...'
-		: originalModelId;
+	$: originalName = edit && localModel ? localModelFileLabel(localModel.filename, localModel.display_name) : originalModelId;
+	$: originalModelIdDisplay = edit && Array.from(originalName).length > 40
+		? Array.from(originalName).slice(0, 40).join('') + '...'
+		: originalName;
 	let modelNameSizerElement: HTMLSpanElement | null = null;
 	let modelNameInputElement: HTMLInputElement | null = null;
 	let fittedModelName = '';
@@ -226,6 +229,8 @@
 	let tts = { voice: '' };
 
 	const submitHandler = async () => {
+		clearTimeout(autoSaveTimer);
+		autoSaveTimer = null;
 		loading = true;
 
 		info.id = id;
@@ -258,7 +263,7 @@
 		info.access_grants = accessGrants;
 		info.meta.capabilities = { ...DEFAULT_CAPABILITIES };
 		info.meta.capabilities.toggle_reasoning = true;
-		defaultFeatureIds = defaultFeatureIds.filter((featureId) => featureId !== 'toggle_reasoning');
+		const savedFeatureIds = defaultFeatureIds.filter((featureId) => !['toggle_reasoning', 'project_agent', 'artifact_edit'].includes(featureId));
 
 		if (description.trim() !== '') {
 			info.meta.description = description;
@@ -291,8 +296,8 @@
 		}
 
 
-		if (defaultFeatureIds.length > 0) {
-			info.meta.defaultFeatureIds = defaultFeatureIds;
+		if (savedFeatureIds.length > 0) {
+			info.meta.defaultFeatureIds = savedFeatureIds;
 		} else {
 			if (info.meta.defaultFeatureIds) {
 				delete info.meta.defaultFeatureIds;
@@ -333,14 +338,19 @@
 			}
 		});
 
-		try {
-			await onSubmit(info);
-			success = true;
-		} catch (e) {
-			console.error('onSubmit error:', e);
-		} finally {
-			loading = false;
-		}
+		// Serialize immutable form snapshots so an earlier autosave cannot undo a later rename.
+		const snapshot = JSON.parse(JSON.stringify(info));
+		saveQueue = saveQueue.then(async () => {
+			try {
+				await onSubmit(snapshot);
+				success = true;
+			} catch (e) {
+				console.error('onSubmit error:', e);
+			} finally {
+				loading = false;
+			}
+		});
+		await saveQueue;
 	};
 
 	const refreshModelEditorResources = async () => {
@@ -421,7 +431,7 @@
 			capabilities = { ...capabilities, ...(model?.meta?.capabilities ?? {}) };
 			capabilities.toggle_reasoning = true;
 			defaultFeatureIds = (model?.meta?.defaultFeatureIds ?? []).filter(
-				(featureId) => featureId !== 'toggle_reasoning'
+				(featureId) => !['toggle_reasoning', 'project_agent', 'artifact_edit'].includes(featureId)
 			);
 			builtinTools = model?.meta?.builtinTools ?? {};
 			tts = { voice: model?.meta?.tts?.voice ?? '' };

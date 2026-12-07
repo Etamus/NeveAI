@@ -1,4 +1,5 @@
 import chromadb
+from chromadb.errors import NotFoundError
 import logging
 from chromadb import Settings
 from chromadb.utils.batch_utils import create_batches
@@ -60,17 +61,11 @@ class ChromaClient(VectorDBBase):
             )
 
     def has_collection(self, collection_name: str) -> bool:
-        # Check if the collection exists based on the collection name.
-        collections = self.client.list_collections()
-        return any(
-            (
-                collection.name
-                if hasattr(collection, "name")
-                else str(collection)
-            )
-            == collection_name
-            for collection in collections
-        )
+        try:
+            self.client.get_collection(name=collection_name)
+            return True
+        except NotFoundError:
+            return False
 
     def delete_collection(self, collection_name: str):
         # Delete the collection based on the collection name.
@@ -148,11 +143,14 @@ class ChromaClient(VectorDBBase):
             )
         return None
 
-    def insert(self, collection_name: str, items: list[VectorItem]):
+    def insert(self, collection_name: str, items: list[VectorItem], index_profile=None):
         # Insert the items into the collection, if the collection does not exist, it will be created.
-        collection = self.client.get_or_create_collection(
-            name=collection_name, metadata={"hnsw:space": "cosine"}
-        )
+        settings = {"hnsw:space": "cosine"}
+        if index_profile:
+            settings["neve_document_encoder"] = index_profile
+        collection = self.client.get_or_create_collection(name=collection_name, metadata=settings)
+        if (collection.metadata or {}).get("neve_document_encoder") != index_profile:
+            raise ValueError("O índice de documentos foi criado com outro modelo de busca.")
 
         ids = [item["id"] for item in items]
         documents = [item["text"] for item in items]

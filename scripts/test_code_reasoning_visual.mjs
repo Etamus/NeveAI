@@ -20,7 +20,7 @@ let cacheDir;
 const results = [];
 try {
 	cacheDir = await fs.mkdtemp(join(tmpdir(), 'neve-vite-code-reasoning-'));
-	server = await createServer({cacheDir,server:{port:5188,strictPort:true,watch:{ignored:['**/*']}}});
+	server = await createServer({cacheDir,server:{host:'127.0.0.1',port:0,strictPort:false,watch:{ignored:['**/*']}}});
 	await server.listen();
 	browser = await chromium.launch({ignoreDefaultArgs:['--hide-scrollbars']});
 	for (const [name,viewport] of [['desktop',{width:1440,height:1000}],['mobile',{width:390,height:844}]]) {
@@ -29,7 +29,7 @@ try {
 		page.setDefaultTimeout(15000);
 		const errors = [];
 		page.on('pageerror', e => errors.push(e.message));
-		await page.goto('http://localhost:5188/__visual_test', {waitUntil:'domcontentloaded',timeout:90000});
+		await page.goto(server.resolvedUrls.local[0] + '__visual_test', {waitUntil:'domcontentloaded',timeout:90000});
 		await page.locator('.code-scroll').first().waitFor({timeout:90000});
 		await page.evaluate(() => document.fonts.ready);
 		const scrollbar=await page.locator('.code-scroll').first().evaluate(el=>({visibility:getComputedStyle(el,'::-webkit-scrollbar-thumb').visibility,inset:el.closest('.code-body').getBoundingClientRect().right-el.getBoundingClientRect().right}));
@@ -71,7 +71,7 @@ try {
 		assert.deepEqual(wheelRouting, {short:true, above:true, inside:false, across:false, beyond:true, vertical:true});
 		const thought = page.locator('#slow-thought .reasoning-text');
 		await page.locator('#slow-thought button').click();
-		await thought.getByText('Line 23', {exact:true}).waitFor();
+		await thought.getByText(/Line 23$/).waitFor();
 		await thought.hover();
 		await thought.evaluate(el => el.scrollTop = el.scrollHeight);
 		const tail = await thought.evaluate(el => el.scrollTop);
@@ -94,6 +94,20 @@ try {
 		await page.locator('#append-thought').evaluate(el => el.click());
 		await page.waitForFunction(() => document.querySelector('#slow-thought .reasoning-text').textContent.split('Another line').length === 5);
 		await page.waitForFunction(atTail);
+		const heights = await page.locator('#slow-thought').evaluate(async root => {
+			const grid = root.querySelector('[aria-hidden="false"].grid');
+			const height = () => grid.getBoundingClientRect().height;
+			const samples = [height()];
+			document.querySelector('#finish-thought').click();
+			const start = performance.now();
+			do {
+				await new Promise(resolve => requestAnimationFrame(resolve));
+				samples.push(height());
+			} while (performance.now()-start < 350);
+			return samples;
+		});
+		assert(heights[0]>0 && heights.at(-1)===0 && heights.some(h=>h>0 && h<heights[0]-1), 'Expected animated collapse: '+heights);
+		assert(heights.every((h,i)=>!i || h<=heights[i-1]+1), 'Reasoning grew during collapse: '+heights);
 		const tool = page.locator('#tool-chevron button');
 		assert.equal(await tool.locator('svg').evaluate(el =>
 			Math.round(el.getBoundingClientRect().width / parseFloat(getComputedStyle(document.documentElement).fontSize) * 100)), 75);
@@ -167,8 +181,10 @@ try {
 		assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
 		assert(await page.locator('.code-scroll').last().evaluate(el => el.scrollWidth > el.clientWidth));
 		await page.locator('#fixture-parsed .reasoning-header').click();
-		await page.getByText('First paragraph.',{exact:true}).waitFor();
-		assert.equal(await page.locator('#fixture-parsed blockquote').evaluate(el => getComputedStyle(el).borderLeftWidth),'0px');
+		const parsed = page.locator('#fixture-parsed .reasoning-text [dir="auto"]');
+		await parsed.waitFor();
+		assert.equal(await parsed.textContent(), 'First paragraph.\n\nSecond paragraph.');
+		assert.equal(await parsed.locator('*').count(), 0);
 		assert.equal(await page.locator('#fixture-interpreter').evaluate(el => getComputedStyle(el).borderTopWidth),'0px');
 		assert.deepEqual(errors,[]);
 		await page.close();

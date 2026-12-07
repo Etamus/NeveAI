@@ -33,11 +33,15 @@ try {
 		await codePreview.waitFor({ timeout: 30000 });
 		assert.equal(await page.locator('[data-artifact-preview]').count(), 0);
 		assert.equal(workerRequests.length, 0, 'Compiler must not load before an explicit preview');
+		await resultsCard.locator('[data-artifact-open]').first().hover();
 		const download = page.waitForEvent('download');
 		await resultsCard.getByRole('button', { name: /^(Baixar|Download):/ }).first().click();
 		assert.match((await download).suggestedFilename(), /\.html$/);
 		assert.equal(await page.locator('[data-artifact-preview]').count(), 0);
 		await resultsCard.locator('[data-artifact-open]').first().click();
+		await page.mouse.move(1, 1);
+		assert.equal(await resultsCard.locator('.save').first().evaluate(el => getComputedStyle(el).opacity), '0',
+			'Click focus must not keep the download control visible after the pointer leaves');
 		const frame = page.frameLocator('[data-artifact-preview] iframe');
 		await frame.locator('#built-count').waitFor({ timeout: 45000 });
 		await frame.locator('#built-count').click();
@@ -45,8 +49,12 @@ try {
 		assert.equal(await frame.locator('h1').innerText(), 'Production TSX');
 		assert.equal(await frame.locator('h1').evaluate(node => getComputedStyle(node).color), 'rgb(12, 110, 80)');
 		const toolbar = page.locator('#artifacts-container');
-		await toolbar.getByRole('button', { name: /^(Tela cheia|Open in full screen)$/ }).click();
+		const expand = toolbar.getByRole('button', { name: /^(Expandir|Expand)$/ });
+		await expand.hover();
+		await toolbar.locator('.tippy-content').filter({hasText:/^(Expandir|Expand)$/}).waitFor();
+		await expand.click();
 		await page.waitForFunction(() => document.fullscreenElement?.id === 'artifacts-container');
+		assert.equal(await toolbar.getByRole('button', {name: /^(Restaurar|Restore view)$/}).locator('svg path').getAttribute('d'), 'M5 14H10V19M19 10H14V5');
 		for (const label of [/^(Baixar|Download)$/, /^(Restaurar|Restore view)$/, /^(Fechar|Close)$/]) {
 			await toolbar.getByRole('button', { name: label }).hover();
 			await toolbar.locator('.tippy-content').filter({ hasText: label }).waitFor();
@@ -56,7 +64,7 @@ try {
 		await page.waitForFunction(() => !document.fullscreenElement);
 		assert.equal(await frame.locator('#built-count').innerText(), 'Count 1');
 		await page.screenshot({ path: `logs/artifacts-built-${width}.png` });
-		await toolbar.getByRole('button', { name: /^(Tela cheia|Open in full screen)$/ }).click();
+		await toolbar.getByRole('button', { name: /^(Expandir|Expand)$/ }).click();
 		await page.waitForFunction(() => document.fullscreenElement?.id === 'artifacts-container');
 		await toolbar.getByRole('button', { name: /^(Fechar|Close)$/ }).click();
 		await toolbar.waitFor({state:'hidden'});

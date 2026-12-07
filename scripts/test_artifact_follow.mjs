@@ -218,11 +218,8 @@ try {
 			document.dispatchEvent(new Event('visibilitychange'));
 		});
 		await frameLocator.locator('#react').filter({ hasText: 'Resumed compiler' }).waitFor();
-		await page
-			.locator(
-				'#artifacts-container button[title="Code"],#artifacts-container button[title="Código"]'
-			)
-			.click();
+		await page.locator('[data-artifact-menu]').click();
+		await page.getByRole('menuitem', {name:/^(Code|Código)$/}).click();
 		await page.waitForTimeout(200);
 		assert.equal(await page.locator('[data-artifact-preview] iframe').count(), 0);
 		assert.equal(page.workers().length, 0, 'Code tab must not keep preview compiler workers');

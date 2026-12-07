@@ -28,6 +28,7 @@
 	import AcademicCap from '$lib/components/icons/AcademicCap.svelte';
 
 	import type { MediaAttachmentPolicy } from '$lib/utils/mediaAttachmentPolicy';
+	import type { ChatIntegrationId } from '$lib/utils/chatIntegration';
 
 	const i18n = getContext('i18n');
 
@@ -120,16 +121,6 @@
 		selectedToolIds = selectedToolIds.filter((id) => tools && Object.keys(tools).includes(id));
 	};
 
-	type IntegrationId =
-		| 'web_search'
-		| 'deep_search'
-		| 'guided_learning'
-		| 'file_generation'
-		| 'stable_diffusion'
-		| 'music_generation'
-		| 'video_generation'
-		| 'model3d_generation';
-
 	const clearNativeIntegrations = () => {
 		webSearchEnabled = false;
 		deepSearchEnabled = false;
@@ -151,7 +142,7 @@
 			? 'bg-gray-100 hover:bg-gray-100 dark:bg-gray-800/70 dark:hover:bg-gray-800/70'
 			: 'hover:bg-gray-50 dark:hover:bg-gray-800/50';
 
-	const isNativeIntegrationEnabled = (integration: IntegrationId) => {
+	const isNativeIntegrationEnabled = (integration: ChatIntegrationId) => {
 		switch (integration) {
 			case 'web_search':
 				return webSearchEnabled;
@@ -159,6 +150,7 @@
 				return deepSearchEnabled;
 			case 'guided_learning':
 				return learningEnabled;
+
 			case 'file_generation':
 				return fileGenerationEnabled;
 			case 'stable_diffusion':
@@ -172,7 +164,7 @@
 		}
 	};
 
-	const toggleNativeIntegration = (integration: IntegrationId) => {
+	const toggleNativeIntegration = (integration: ChatIntegrationId) => {
 		const enable = !isNativeIntegrationEnabled(integration);
 		clearNativeIntegrations();
 		selectedToolIds = [];
@@ -193,6 +185,7 @@
 			case 'guided_learning':
 				learningEnabled = true;
 				break;
+
 			case 'file_generation':
 				fileGenerationEnabled = true;
 				break;

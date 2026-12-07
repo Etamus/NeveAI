@@ -73,7 +73,7 @@ describe('chat Markdown lexer', () => {
 		const parse = createChatMarkdownParser();
 		for (let end = 0; end <= source.length; end++) {
 			const prefix = source.slice(0, end);
-			expect(parse(prefix)).toEqual(reference.lexer(prefix));
+			expect(parse(prefix, true)).toEqual(reference.lexer(prefix));
 		}
 		expect(parse(source)).toEqual(reference.lexer(source));
 	});
@@ -81,7 +81,7 @@ describe('chat Markdown lexer', () => {
 	it('handles replacements, truncations, clearing and replay, not just appends', () => {
 		const parse = createChatMarkdownParser();
 		for (const source of [...documents, '', '```open\ntext', 'revised', documents[0], '']) {
-			expect(parse(source)).toEqual(reference.lexer(source));
+			expect(parse(source, true)).toEqual(reference.lexer(source));
 		}
 	});
 

@@ -16,6 +16,7 @@ import re
 import ast
 import unicodedata
 import io
+from heapq import nlargest
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -55,7 +56,8 @@ from neveai.utils.files import (
     get_image_base64_from_url,
     get_image_url_from_base64,
 )
-from neveai.routers.files import upload_file_handler
+from neveai.routers.files import CLIPBOARD_FILENAME, clipboard_retrieval_records, upload_file_handler
+from neveai.utils.db_work import db_work
 
 
 from neveai.models.users import UserModel
@@ -1085,7 +1087,9 @@ def get_source_context(
     """
     Build <source> tag context string from citation sources.
     """
+    from html import escape
     context_string = ""
+    noted_partial = set()
     if source_ids is None:
         source_ids = {}
     for source in sources:
@@ -1097,10 +1101,23 @@ def get_source_context(
                 source_ids[source_id] = len(source_ids) + 1
             src_name = source.get("source", {}).get("name")
             body = doc if include_content else ""
+            attrs = ""
+            pdf_name = str(src_name or meta.get("name") or meta.get("source") or "").casefold()
+            if pdf_name.endswith(".pdf") and type(meta.get("page")) is int and meta["page"] >= 0:
+                attrs += f' page="{meta["page"] + 1}"'
+            partial = str(meta.get("partial_pages") or "")
+            if (0 < len(partial) <= 1800 and source_id not in noted_partial
+                    and re.fullmatch(r"[0-9]{1,8}(?:,[0-9]{1,8}){0,199}", partial)):
+                noted_partial.add(source_id)
+                pages = partial.split(",", 16)[:16]
+                attrs += f' partially_read_pages="{",".join(pages)}"'
+                count = meta.get("partial_page_count")
+                if type(count) is int and count > len(pages):
+                    attrs += f' partially_read_page_count="{count}"'
             context_string += (
                 f'<source id="{source_ids[source_id]}"'
-                + (f' name="{src_name}"' if src_name else "")
-                + f">{body}</source>\n"
+                + (f' name="{escape(str(src_name), quote=True)}"' if src_name else "")
+                + f"{attrs}>{body}</source>\n"
             )
     return context_string
 
@@ -2054,6 +2071,59 @@ def _is_pasted_text_attachment(item: dict) -> bool:
         "Texto colado",
         "Texto colado.txt",
     }
+
+
+def _inline_clipboard_turns(messages, parent_message, user):
+    """Restore clipboard text on its own user turn before the model sees the conversation."""
+    last_user = get_last_user_message_item(messages)
+    consumed = set()
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        files = message.get("files")
+        if files is None and message is last_user:
+            files = (parent_message or {}).get("files")
+        texts, seen = [], set()
+        for item in files or []:
+            if not isinstance(item, dict) or item.get("pastedText") is not True:
+                continue
+            if item.get("_contextManuallySet") and item.get("context") != "full":
+                continue
+            file_id = item.get("id")
+            if not isinstance(file_id, str) or not file_id or file_id in seen:
+                continue
+            seen.add(file_id)
+            record = Files.get_file_by_id_and_user_id(file_id, user.id)
+            if not record or record.filename != CLIPBOARD_FILENAME:
+                if message is last_user:
+                    raise ValueError("Não foi possível acessar o texto colado.")
+                continue
+            try:
+                text = Path(Storage.get_file(record.path)).read_bytes().decode("utf-8") if record.path else None
+            except (OSError, UnicodeError):
+                text = None
+            if text is None:
+                text = (record.data or {}).get("content")
+            if not isinstance(text, str) or not text:
+                if message is last_user:
+                    raise ValueError("Não foi possível ler o texto colado.")
+                continue
+            texts.append(text)
+            consumed.add(file_id)
+        if texts:
+            content = message.get("content") or ""
+            paste = "\n\n".join(texts)
+            if isinstance(content, list):
+                parts = list(content)
+                index = next((i for i, part in enumerate(parts) if part.get("type") == "text"), None)
+                if index is None:
+                    parts.insert(0, {"type": "text", "text": paste})
+                else:
+                    parts[index] = {**parts[index], "text": "\n\n".join(filter(None, (parts[index].get("text"), paste)))}
+                message["content"] = parts
+            else:
+                message["content"] = "\n\n".join(filter(None, (content, paste)))
+    return consumed
 
 
 def _apply_paste_only_turn(
@@ -6378,7 +6448,7 @@ final file body.
     if response_format:
         payload["response_format"] = response_format
 
-    for key in ("reasoning_mode", "reasoning_extended", "reasoning_unlimited", "no_think"):
+    for key in ("reasoning_mode", "reasoning_extended", "reasoning_unlimited", "reasoning_maximum", "no_think"):
         if key in body:
             payload[key] = body[key]
 
@@ -6848,7 +6918,8 @@ def _get_accessible_file_content(
     if not isinstance(metadata, dict):
         metadata = {}
 
-    return content.strip(), name or "Arquivo", metadata
+    from neveai.retrieval.pdf_pages import PAGE_MAP
+    return (content if PAGE_MAP in metadata else content.strip()), name or "Arquivo", metadata
 
 
 def _pasted_text_chat_title(message: Optional[dict], user: UserModel) -> str:
@@ -6880,10 +6951,12 @@ def _build_file_source(
         "source": name,
         **metadata,
     }
+    from neveai.retrieval.pdf_pages import source_pages
+    documents, page_metadata = source_pages(content, source_metadata)
     return {
         "source": source_item,
-        "document": content,
-        "metadata": [dict(source_metadata) for _ in content],
+        "document": documents,
+        "metadata": page_metadata,
     }
 
 
@@ -6925,11 +6998,11 @@ def _get_small_file_sources(
     ]
 
 
-def _split_file_content(content: str) -> list[str]:
+def _split_file_content(content: str):
     if len(content) <= FILE_RETRIEVAL_FALLBACK_CHUNK_CHARS:
-        return [content]
+        yield content
+        return
 
-    chunks = []
     start = 0
     overlap = 200
     while start < len(content):
@@ -6938,11 +7011,12 @@ def _split_file_content(content: str) -> list[str]:
             boundary = content.rfind("\n", start + 1, end)
             if boundary > start + FILE_RETRIEVAL_FALLBACK_CHUNK_CHARS // 2:
                 end = boundary
-        chunks.append(content[start:end].strip())
+        chunk = content[start:end].strip()
+        if chunk:
+            yield chunk
         if end >= len(content):
             break
         start = max(end - overlap, start + 1)
-    return [chunk for chunk in chunks if chunk]
 
 
 def _build_file_fallback_sources(
@@ -6954,6 +7028,10 @@ def _build_file_fallback_sources(
         if payload is not None:
             payloads.append((item, *payload))
 
+    return _rank_file_passages(payloads, queries, max_chunks)
+
+
+def _rank_file_passages(payloads, queries, max_chunks, *, clipboard=False):
     if not payloads:
         return []
 
@@ -6963,21 +7041,28 @@ def _build_file_fallback_sources(
         if term
     }
     budget_per_file = max(
-        1_500, FILE_RETRIEVAL_FALLBACK_MAX_CHARS // len(payloads)
+        0 if clipboard else 1_500, FILE_RETRIEVAL_FALLBACK_MAX_CHARS // len(payloads)
     )
     chunks_per_file = max(1, max_chunks // len(payloads))
     sources = []
 
+    def score(pair):
+        text = pair[1].casefold()
+        if weights is not None:
+            return sum(weight for term, weight in weights.items() if term in text), -pair[0]
+        return sum(text.count(term) for term in query_terms), -pair[0]
+
     for item, content, name, metadata in payloads:
-        chunks = _split_file_content(content)
-        ranked_chunks = sorted(
-            enumerate(chunks),
-            key=lambda pair: (
-                sum(pair[1].casefold().count(term) for term in query_terms),
-                -pair[0],
-            ),
-            reverse=True,
-        )
+        weights = None
+        if clipboard and len(query_terms) > 1:
+            # A rare reference should beat boilerplate repeated in every passage.
+            frequencies = dict.fromkeys(query_terms, 0)
+            for chunk in _split_file_content(content):
+                text = chunk.casefold()
+                for term in query_terms:
+                    frequencies[term] += term in text
+            weights = {term: 1 / count for term, count in frequencies.items() if count}
+        ranked_chunks = nlargest(chunks_per_file, enumerate(_split_file_content(content)), key=score)
 
         selected = []
         selected_chars = 0
@@ -6997,6 +7082,52 @@ def _build_file_fallback_sources(
             )
 
     return sources
+
+
+def _resolve_clipboard_sources(files, records, query, k, full_context):
+    remaining, focused, sources = [], [], []
+    indexed_focus = False
+    seen = set()
+    for item in files:
+        file_id = item.get("id")
+        if item.get("type") != "file" or not isinstance(file_id, str) or file_id not in records:
+            remaining.append(item)
+            continue
+        if not records[file_id] or file_id in seen:
+            continue
+        seen.add(file_id)
+        state, content = records[file_id]
+        ref = {"type": "file", "id": file_id, "name": CLIPBOARD_FILENAME}
+        full = item.get("context") == "full" or (full_context and not item.get("_contextManuallySet"))
+        if state == "indexed" and content is None:
+            if full:
+                ref["context"] = "full"
+            else:
+                indexed_focus = True
+            remaining.append(ref)
+        elif isinstance(content, str) and content:
+            if full:
+                sources.append(_build_file_source(ref, [content], CLIPBOARD_FILENAME, {}))
+            else:
+                focused.append((ref, content, CLIPBOARD_FILENAME, {}))
+
+    # Search the whole stored text, but bound the query, retained chunks and total output.
+    sources.extend(_rank_file_passages(focused, [query[:512]], min(k or 1, 4), clipboard=True))
+    return remaining, sources, indexed_focus
+
+
+async def _clipboard_retrieval_sources(request, files, messages, user):
+    ids = {f["id"] for f in files if f.get("type") == "file" and isinstance(f.get("id"), str)}
+    if not ids:
+        return files, [], False
+    config = request.app.state.config
+    full_context = config.RAG_FULL_CONTEXT or config.BYPASS_EMBEDDING_AND_RETRIEVAL
+    records = await db_work(clipboard_retrieval_records, ids, full_context, user)
+    if not records:
+        return files, [], False
+    return await asyncio.to_thread(
+        _resolve_clipboard_sources, files, records, get_last_user_message(messages) or "", config.TOP_K, full_context,
+    )
 
 
 def _file_research_evidence(sources: list[dict]) -> list[dict]:
@@ -7052,6 +7183,8 @@ async def chat_completion_files_handler(
         from neveai.utils.document_markup import is_markup_document
         from neveai.utils.generated_files import is_sqlite_document
 
+        files, clipboard_sources, indexed_focus = await _clipboard_retrieval_sources(request, files, body["messages"], user)
+
         # These formats must never use old raw-text indexes or inline file bodies.
         native_files = [item for item in files if item.get("type") == "file" and
                         any(check(item.get("name") or (item.get("file") or {}).get("filename"))
@@ -7064,14 +7197,17 @@ async def chat_completion_files_handler(
                 other_body = {**body, "metadata": {**body["metadata"], "files": remaining}}
                 _, flags = await chat_completion_files_handler(request, other_body, extra_params, user)
                 native.extend(flags.get("sources") or [])
-            return body, {"sources": native}
+            return body, {"sources": [*clipboard_sources, *native]}
+        from neveai.retrieval.pdf_table_query import fits_retrieved_passages, prepare_table_read
+        files, table_sources = await prepare_table_read(files, body, user, FILE_DIRECT_CONTEXT_MAX_CHARS, get_source_context)
         github_repositories_only = all(
             item.get("source_type") == "github_repository" for item in files
         )
         regular_files_only = all(item.get("type") == "file" for item in files)
 
-        direct_sources = _get_small_file_sources(files, user)
+        direct_sources = None if indexed_focus else (_get_small_file_sources(files, user) if files else [])
         if direct_sources is not None:
+            direct_sources = [*clipboard_sources, *direct_sources, *table_sources]
             await __event_emitter__(
                 {
                     "type": "status",
@@ -7084,10 +7220,7 @@ async def chat_completion_files_handler(
                     },
                 }
             )
-            log.info(
-                "Using direct context for %d short document attachment(s)",
-                len(files),
-            )
+            log.info("Using stored text for %d document attachment(s)", len(direct_sources))
             return body, {"sources": direct_sources}
 
         all_full_context = all(item.get("context") == "full" for item in files)
@@ -7241,6 +7374,11 @@ async def chat_completion_files_handler(
                     max(retrieval_k or 1, 1),
                 )
 
+        if table_sources and not fits_retrieved_passages(
+            sources, len(get_source_context(table_sources)), min(FILE_DIRECT_CONTEXT_MAX_CHARS, FILE_RETRIEVAL_FALLBACK_MAX_CHARS)
+        ):
+            table_sources = ()
+        sources = [*clipboard_sources, *sources, *table_sources]
         log.debug(f"rag_contexts:sources: {sources}")
 
         sources_count = len(get_unique_source_ids(sources))
@@ -7373,9 +7511,10 @@ def apply_params_to_form_data(form_data, model):
             or str(_reasoning_extended).lower() == "false"
         )
 
-    if "reasoning_unlimited" in params:
-        value = params.pop("reasoning_unlimited")
-        form_data["reasoning_unlimited"] = value is True or str(value).lower() == "true"
+    for key in ("reasoning_unlimited", "reasoning_maximum"):
+        if key in params:
+            value = params.pop(key)
+            form_data[key] = value is True or str(value).lower() == "true"
 
     neveai_params = {
         "stream_response": bool,
@@ -8035,8 +8174,18 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                                 if f.get("url")
                             ],
                         ]
-                # Strip files field â€” it's been incorporated into content
-                message.pop("files", None)
+    # Explicit document/media integrations have their own file readers. In chat a paste
+    # is user input, not a knowledge source to summarize, rank or cite.
+    features_at_input = form_data.get("features") or metadata.get("features") or {}
+    messages = form_data.get("messages", [])
+    if not any(features_at_input.get(key) for key in (
+        "file_generation", "video_generation", "stable_diffusion", "music_generation", "model3d_generation"
+    )) and (any(m.get("files") for m in messages) or (metadata.get("parent_message") or {}).get("files")):
+        pasted_ids = await asyncio.to_thread(_inline_clipboard_turns, messages, metadata.get("parent_message"), user)
+        if pasted_ids:
+            form_data["files"] = [f for f in form_data.get("files") or [] if f.get("id") not in pasted_ids]
+    for message in messages:
+        message.pop("files", None)
 
     if metadata.get("continue_response"):
         context_messages = form_data.get("messages", [])
@@ -11447,7 +11596,7 @@ async def streaming_chat_response_handler(response, ctx):
                 partial = serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata))
                 await run_sync_chat_operation(
                     Chats.set_message_interrupted, metadata["chat_id"], metadata["message_id"],
-                    True, {"content": partial, "output": output},
+                    True, {"content": partial, "output": output, **({"usage": usage} if usage else {})},
                 )
                 await event_emitter({"type": "chat:tasks:cancel", "data": {"interrupted": True, "content": partial}})
             except Exception:

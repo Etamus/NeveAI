@@ -15,6 +15,7 @@ export async function installMobileOfflineApi(page) {
   else if(path.includes('/llamacpp/models'))json={models:[]};
   else if(path.endsWith('/llamacpp/status'))json={server_binary_exists:true};
   else if(path==='/api/version')json={version:'3.0.20'};
+  else if(route.request().method()==='POST' && /^\/api\/v1\/chats\/[^/]+\/snapshot$/.test(path))return route.fulfill({status:404,json:{detail:'Not Found'}});
   else if(path.includes('/configs/')||path.includes('/version/')||route.request().method()!=='GET')json={};
   return route.fulfill({json});
  });

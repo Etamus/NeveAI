@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from neveai.utils import engram, hub_storage
 
 
 def validate_repo(repo):
@@ -38,6 +39,7 @@ def mainline_filename(repo, path):
 
 
 def local_filename(repo, path):
+    """Legacy namespaced filename, also the durable logical key for Hub models."""
     validate_repo(repo)
     path = mainline_filename(repo, path)
     directory = str(PurePosixPath(path).parent)
@@ -51,30 +53,188 @@ def local_filename(repo, path):
     return name
 
 
-def download_filename(repo, path, root, catalog_short=None):
+def display_stem(filename):
+    """Decode our Hub download namespace for display only; keep the on-disk model ID."""
+    stem = re.sub(r'\.gguf$', '', PurePosixPath(filename).name, flags=re.I)
+    short = re.fullmatch(r'[0-9a-f]{16}--(.+)', stem)
+    if short:
+        return short[1]
+    parts = stem.split('--', 2)
+    if len(parts) == 3 and parts[2]:
+        try:
+            validate_repo('/'.join(parts[:2]))
+        except ValueError:
+            return stem
+        return re.sub(r'^[0-9a-f]{8}--(?=.)', '', parts[2])
+    return stem
+
+
+def local_model_display_name(filename: str, saved_name: str | None = None) -> str:
+    stem = PurePosixPath(filename).stem
+    label = display_stem(filename)
+    legacy_title = stem.replace('-', ' ').replace('_', ' ').title()
+    if saved_name is None:
+        return label if label != stem else legacy_title
+    # Only the two old generated defaults are interchangeable with the decoded label.
+    if label != stem and saved_name in (stem, legacy_title):
+        return label
+    return saved_name
+
+
+def download_filename(repo, path, root, catalog_short=None, *, model=True, present=None):
     name = local_filename(repo, path)
+    if model:
+        clean = PurePosixPath(mainline_filename(repo, path)).name
+        if Path(clean).is_reserved():
+            raise ValueError('Nome de arquivo reservado.')
+        # Never mix old and new physical names within a partially installed split.
+        split = re.fullmatch(r'(.+)-(\d{5})-of-(\d{5})\.gguf', name, re.I)
+        if split and 1 <= int(split[3]) <= 64:
+            names = [name[:split.start(2)] + f'{i:05d}' + name[split.end(2):]
+                     for i in range(1, int(split[3]) + 1)]
+        else:
+            names = [name]
+        if present is None:
+            present = _model_names(root)
+        if any(os.path.normcase(part) in present for part in names):
+            return name
+        return clean
+    names = engram.split_names(name)
+    if names:
+        # Both shards must keep the same namespace, even on a partial install.
+        if any((root / part).exists() for part in names) or (engram.component_dir(root) / names[1]).exists():
+            return name
+        manual = engram.catalog_name(root, repo, PurePosixPath(path).name)
+        if manual:
+            return manual
     # Keep existing Neve installations and their model IDs; isolate arbitrary Hub filenames.
     if catalog_short and '/' not in path and catalog_short in path.lower() and not (root / name).exists():
         return path
     return name
 
 
-def group_files(files, repo, models_dir, mmproj_dir, catalog_short=None):
+def owns_model(destination, models, repo, path, catalog_owned=()):
+    receipt = hub_storage.origin(destination)
+    if receipt:
+        return (receipt['repo'], receipt['remote']) == (repo, path)
+    if destination.name == local_filename(repo, path):
+        return True
+    if '/' not in path and destination.name in catalog_owned:
+        return True
+    if '/' not in path and destination.name == path:
+        split = re.fullmatch(r'(.+)-\d{5}(-of-\d{5}\.gguf)', path, re.I)
+        if split and split[1] + '-00001' + split[2] in catalog_owned:
+            return True
+    return engram.catalog_name(models, repo, PurePosixPath(path).name) == destination.name
+
+
+def migrate_download_history(models, tasks):
+    """At startup, migrate only complete groups attributable to an exact recorded HF path."""
+    import logging
+    for task in tasks:
+        if task.get('status') != 'completed' or not task.get('repo_id'):
+            continue
+        repo, remote = task['repo_id'], task.get('filename')
+        if not remote:
+            # Curated staged downloads also record the original remote directory tree.
+            for target in task.get('target_paths', ()):
+                parts = Path(target).parts
+                if '.hf-downloads' in parts:
+                    remote = '/'.join(parts[parts.index('.hf-downloads') + 2:])
+                    break
+        if not remote:
+            continue
+        try:
+            _migrate_group(models, repo, remote)
+        except (OSError, ValueError, KeyError) as exc:
+            logging.getLogger(__name__).warning('Preserved legacy download %s/%s: %s', repo, remote, exc)
+
+
+def _migrate_group(models, repo, remote):
+    split = re.fullmatch(r'(.+)-\d{5}-of-(\d{5})\.gguf', remote, re.I)
+    if split and not 1 <= int(split[2]) <= 64:
+        return
+    remotes = ([f'{split[1]}-{i:05d}-of-{split[2]}' + remote[-5:]
+                for i in range(1, int(split[2]) + 1)] if split else [remote])
+    if not (models / local_filename(repo, remotes[0])).is_file():
+        return
+    plan = []
+    for path in remotes:
+        logical = local_filename(repo, path)
+        clean = PurePosixPath(mainline_filename(repo, path)).name
+        if Path(clean).is_reserved():
+            return
+        old = engram.installed_path(models, logical)
+        dest = old.with_name(clean)
+        if not engram.regular(old):
+            # A previous pass may have retired this name after publishing all receipts.
+            receipts = [hub_storage.origin(root / clean) for root in (models, engram.component_dir(models))]
+            if any(r and (r['repo'], r['remote'], r['logical']) == (repo, path, logical) for r in receipts):
+                continue
+            return
+        other = (engram.component_dir(models) if old.parent == models else models)
+        if (other / clean).exists() or (other / logical).exists():
+            return
+        previous = hub_storage.origin(old)
+        if previous and (previous['repo'], previous['remote']) != (repo, path):
+            return
+        if dest.exists() or dest.is_symlink():
+            existing = hub_storage.origin(dest)
+            if (not existing or not engram.regular(dest) or not old.samefile(dest) or
+                    (existing['repo'], existing['remote'], existing['logical']) != (repo, path, logical)):
+                raise FileExistsError(dest)
+        plan.append((path, old, dest))
+    # Keep all original names until every new link and identity receipt exists.
+    created = []
+    retired = []
+    try:
+        for path, old, dest in reversed(plan):
+            hub_storage.remember(dest, repo, path, old.name, source=old)
+            if not dest.exists():
+                os.link(old, dest)
+                created.append((old, dest))
+        for _, old, dest in reversed(plan):
+            if not old.samefile(dest):
+                raise FileExistsError(dest)
+            old.unlink()
+            retired.append((old, dest))
+    except (OSError, ValueError):
+        for old, dest in retired:
+            os.link(dest, old)
+        for old, dest in created:
+            if old.samefile(dest):
+                dest.unlink()
+        raise
+
+
+def _model_names(models):
+    return {os.path.normcase(p.name) for root in (models, engram.component_dir(models)) for p in root.glob('*.gguf')}
+
+
+def group_files(files, repo, models_dir, mmproj_dir, catalog_short=None, dspark_dir=None, catalog_owned=()):
     groups, encoders = {}, []
+    present = _model_names(models_dir)
     for item in files:
         path = item.get('path', '')
         if item.get('type') != 'file':
             continue
         size = int(item.get('size') or (item.get('lfs') or {}).get('size') or 0)
         encoder = 'mmproj' in PurePosixPath(path).name.lower()
-        root = mmproj_dir if encoder else models_dir
+        draft = not encoder and bool(re.search(r'(?:^|[/_.-])dspark(?:[/_.-]|$)', path, re.I))
+        root = mmproj_dir if encoder else dspark_dir if draft else models_dir
+        if root is None:
+            continue
         try:
-            name = download_filename(repo, path, root, catalog_short)
+            name = download_filename(repo, path, root, catalog_short, model=not encoder and not draft, present=present)
         except ValueError:
             continue
-        destination = root / name
-        installed = destination.is_file() and not destination.is_symlink() and size > 0 and destination.stat().st_size == size
+        destination = engram.installed_path(models_dir, name) if root == models_dir else root / name
+        installed = (destination.is_file() and not destination.is_symlink() and size > 0
+                     and destination.stat().st_size == size and (encoder or draft or
+                     owns_model(destination, models_dir, repo, path, catalog_owned)))
         row = {'path': path, 'size': size, 'local_filename': name, 'installed': installed, 'files': [item]}
+        if draft:
+            row['component'] = 'dspark'
         shard = re.fullmatch(r'(.+)-(\d{5})-of-(\d{5})\.gguf', path, re.I)
         if encoder:
             encoders.append(row)

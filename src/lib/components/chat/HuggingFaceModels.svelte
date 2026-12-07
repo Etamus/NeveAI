@@ -274,7 +274,7 @@
 						{@const current = key === activeKey}
 						{@const queued = queuedKeys.includes(key)}
 						<div data-hf-file={file.path} tabindex="-1" role="group" aria-label={file.path} class="flex min-h-[64px] min-w-0 items-center justify-between gap-3 rounded-lg border bg-gray-50 dark:bg-gray-850/50 px-3 py-2 text-left outline-none {current || queued ? 'border-gray-300 dark:border-gray-700' : 'border-transparent'}">
-							<span class="min-w-0"><span class="block truncate text-sm">{file.path}</span><span class="text-xs text-gray-500">{size(file.size)}{file.parts && file.parts > 1 ? ` / ${file.parts} ${$i18n.t('Files')}` : ''}</span></span>
+							<span class="min-w-0"><span data-title-self title={file.path} class="block w-fit max-w-full truncate text-sm">{file.path}</span><span class="text-xs text-gray-500">{size(file.size)}{file.parts && file.parts > 1 ? ` / ${file.parts} ${$i18n.t('Files')}` : ''}</span></span>
 							{#if current || queued}<span data-download-status class="mr-1 shrink-0 text-xs font-medium whitespace-nowrap text-gray-500 dark:text-gray-400">{$i18n.t(current ? 'Downloading' : 'Queued')}</span>{:else}
 								<div class="flex shrink-0 items-center gap-1">
 								{#if file.installed}

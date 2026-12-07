@@ -8,7 +8,7 @@
 	import { javascript } from '@codemirror/lang-javascript';
 	import { oneDark } from '@codemirror/theme-one-dark';
 	import { indentUnit } from '@codemirror/language';
-	import { onMount, getContext, createEventDispatcher } from 'svelte';
+	import { onMount, getContext, createEventDispatcher, flushSync } from 'svelte';
 	import { get } from 'svelte/store';
 	import type { I18nStore } from '$lib/i18n';
 	const i18n = getContext<I18nStore>('i18n');
@@ -18,7 +18,6 @@
 		artifactCode,
 		artifactGenerating,
 		artifactSelection,
-		chatId,
 		settings,
 		showArtifacts,
 		showControls,
@@ -30,15 +29,21 @@
 	import ArrowsPointingOut from '../icons/ArrowsPointingOut.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import SvgPanZoom from '../common/SVGPanZoom.svelte';
-	import Download from '../icons/Download.svelte';
 	import CodeBracket from '../icons/CodeBracket.svelte';
-	import Cube from '../icons/Cube.svelte';
-	import Code from '../icons/Code.svelte';
+	import { DropdownMenu } from 'bits-ui';
+	import ChevronDown from '../icons/ChevronDown.svelte';
+	import { RotateCw } from '@lucide/svelte';
+	import { fade } from 'svelte/transition';
+	import { artifactDisplayName, artifactOwnerId } from '$lib/utils/artifactResults';
 	import ArtifactPreview from './ArtifactPreview.svelte';
+	import { maxEditFileBytes, previewEditTarget, type ArtifactEditTarget } from '$lib/utils/artifactEditRequest';
+
 	import { observeArtifactPanel } from '$lib/utils/artifacts/activity';
 	import type { ArtifactResult } from '$lib/utils/artifactResults';
 	import { downloadArtifact as saveArtifact } from '$lib/utils/artifactPreview';
 	export let overlay = false;
+	export let repairEnabled = false;
+	export let sendRepair: ((source: ArtifactResult, diagnostic: string, target: ArtifactEditTarget) => void) | undefined = undefined;
 
 	let contents: ArtifactResult[] = [];
 	let sourceContents: ArtifactResult[] = [];
@@ -51,20 +56,20 @@
 	let fullscreen = false;
 	const panelTooltip = { appendTo: () => artifactPanel, placement: 'bottom' as const };
 
-	// Extract <title> tag from HTML content
-	function extractTitle(content: string): string {
-		const match = content.match(/<title[^>]*>([^<]+)<\/title>/i);
-		return match ? match[1].trim() : '';
+	let menuOpen = false;
+	let previewRevision = 0;
+	function selectPanelAction(action: string) {
+		menuOpen = false;
+		flushSync();
+		if (action === 'Refresh') previewRevision++;
+		else activeTab = action === 'Code' ? 'code' : 'preview';
 	}
-
 	$: currentContent = contents[selectedContentIdx];
-	$: artifactTitle = currentContent ? extractTitle(currentContent.content) : '';
-	$: artifactType = currentContent?.type === 'svg' ? 'SVG' : 'HTML';
-
+	$: panelActions = activeTab === 'code' ? ['Preview'] : ['Code', 'Refresh'];
 	// Build the raw code shown in the editor from the separate parts
 	function getRawCode(item: typeof currentContent): string {
 		if (!item) return '';
-		if (item.files?.length) return item.files.find(file => file.path === item.entry)?.content ?? item.content;
+		if (item.files?.length) return item.files.find(file => file.path === (item.generatedFile?.path ?? item.entry))?.content ?? item.content;
 		if (item.type === 'svg') return item.content;
 		if (item.rawHtml !== undefined) {
 			let parts: string[] = [];
@@ -122,7 +127,7 @@
 	let editorLanguageKey = '';
 	let editorIsSource = false;
 	const editorSyntax = () => {
-		const language = currentContent?.files?.find(file => file.path === currentContent.entry)?.language ?? 'html';
+		const language = currentContent?.files?.find(file => file.path === (currentContent.generatedFile?.path ?? currentContent.entry))?.language ?? 'html';
 		return ['js', 'jsx', 'ts', 'tsx'].includes(language) ? javascript({ jsx: true, typescript: ['ts', 'tsx'].includes(language) }) : htmlLang();
 	};
 
@@ -170,8 +175,8 @@
 							const newRawCode = update.state.doc.toString();
 							const item = contents[selectedContentIdx];
 							if (item.files?.length) {
-								contents[selectedContentIdx] = { ...item, live: false, files: item.files.map(file => file.path === item.entry ? { ...file, content: newRawCode } : file) };
-							} else if (item.type === 'svg') {
+								contents[selectedContentIdx] = { ...item, live: false, files: item.files.map(file => file.path === (item.generatedFile?.path ?? item.entry) ? { ...file, content: newRawCode } : file) };
+							} else if (item.type === 'svg' || item.generatedFile) {
 								contents[selectedContentIdx] = { ...item, content: newRawCode };
 							} else {
 								const parsed = parseRawCode(newRawCode);
@@ -277,48 +282,23 @@
 		<div
 			class="file-preview-header h-12 shrink-0 border-b border-gray-100 bg-white dark:border-gray-800 dark:bg-gray-900"
 		>
-			<!-- Preview / Code tab switcher (Arena.ai style) -->
-			<div class="relative flex shrink-0 items-center p-[3px] rounded-lg bg-gray-100 dark:bg-gray-800/80">
-				<!-- sliding indicator: w = calc(50% of container - 3px) = exactly one button wide; translate-x-full = own width -->
-				<div
-					class="absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-md bg-white dark:bg-gray-700 shadow-sm transition-transform duration-200 ease-in-out pointer-events-none
-					       {activeTab === 'code' ? 'translate-x-full' : 'translate-x-0'}"
-				></div>
-				<!-- Preview button -->
-				<button
-					class="relative z-10 flex items-center justify-center w-7 h-[26px] rounded-md transition-colors duration-200
-					       {activeTab === 'preview'
-						? 'text-gray-900 dark:text-white'
-						: 'text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300'}"
-					on:click={() => { activeTab = 'preview'; }}
-					aria-label={$i18n.t('Preview')}
-					aria-pressed={activeTab === 'preview'}
-				>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="size-4" aria-hidden="true">
-						<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
-						<circle cx="12" cy="12" r="2.5" />
-					</svg>
-				</button>
-				<!-- Code button -->
-				<button
-					class="relative z-10 flex items-center justify-center w-7 h-[26px] rounded-md transition-colors duration-200
-					       {activeTab === 'code'
-						? 'text-gray-900 dark:text-white'
-						: 'text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300'}"
-					on:click={() => { activeTab = 'code'; }}
-					aria-label={$i18n.t('Code')}
-					aria-pressed={activeTab === 'code'}
-				>
-					<!-- </> code icon -->
-					<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="size-[17px]">
-						<path d="M7 7l-4 3 4 3"/>
-						<path d="M13 7l4 3-4 3"/>
-						<path d="M11.5 5l-3 10"/>
-					</svg>
-				</button>
+			<div class="min-w-0 flex-1">
+				<DropdownMenu.Root bind:open={menuOpen} closeOnItemClick={false} portal={artifactPanel}>
+					<DropdownMenu.Trigger data-artifact-menu class="flex max-w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-gray-800 hover:bg-black/5 dark:text-gray-200 dark:hover:bg-white/5">
+						<span class="min-w-0 truncate">{currentContent ? artifactDisplayName(currentContent) : ''}</span>
+						<span class="shrink-0 transition-transform duration-150 {menuOpen ? 'rotate-180' : ''}"><ChevronDown className="size-3" /></span>
+					</DropdownMenu.Trigger>
+					<DropdownMenu.Content align="start" sideOffset={4} inTransition={fade} inTransitionConfig={{duration:100}} class="z-50 min-w-36 select-none rounded-md border border-gray-100 bg-white p-1 shadow-md dark:border-gray-800 dark:bg-gray-850 dark:text-white">
+						{#each panelActions as action}
+							<DropdownMenu.Item class="flex cursor-pointer items-center gap-2 rounded-sm px-3 py-1.5 text-sm data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800" on:click={() => selectPanelAction(action)}>
+								{#if action === 'Preview'}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="size-4" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+								{:else if action === 'Code'}<CodeBracket className="size-4" />{:else}<RotateCw size={16} strokeWidth={1.6} aria-hidden="true" />{/if}
+								{$i18n.t(action)}
+							</DropdownMenu.Item>
+						{/each}
+					</DropdownMenu.Content>
+				</DropdownMenu.Root>
 			</div>
-			<span class="min-w-0 flex-1 truncate text-sm text-gray-700 dark:text-gray-300">{currentContent?.filename ?? ''}</span>
-
 			<!-- Right side: action buttons + close -->
 			<div class="flex shrink-0 items-center gap-1">
 				<!-- Download -->
@@ -337,9 +317,9 @@
 
 				<!-- Copy (icon only, somente na aba código) -->
 				{#if activeTab === 'code'}
-				<Tooltip tippyOptions={panelTooltip} content={copied ? $i18n.t('Copiado!') : $i18n.t('Copiar código')}>
+				<Tooltip tippyOptions={panelTooltip} content={copied ? $i18n.t('Copiado!') : $i18n.t('Copy')}>
 					<button
-						aria-label={copied ? $i18n.t('Copiado!') : $i18n.t('Copiar código')}
+						aria-label={copied ? $i18n.t('Copiado!') : $i18n.t('Copy')}
 						class="p-2 rounded-lg transition
 						       text-gray-500 dark:text-gray-400
 						       hover:bg-gray-200/70 dark:hover:bg-gray-700/70
@@ -361,9 +341,9 @@
 
 				<!-- Fullscreen (iframe only, somente na aba preview) -->
 				{#if currentContent?.type === 'iframe' && activeTab === 'preview'}
-					<Tooltip tippyOptions={panelTooltip} content={$i18n.t(fullscreen ? 'Restore view' : 'Open in full screen')}>
+					<Tooltip tippyOptions={panelTooltip} content={$i18n.t(fullscreen ? 'Restore view' : 'Expand')}>
 						<button
-							aria-label={$i18n.t(fullscreen ? 'Restore view' : 'Open in full screen')}
+							aria-label={$i18n.t(fullscreen ? 'Restore view' : 'Expand')}
 							class="p-2 rounded-lg transition
 							       text-gray-500 dark:text-gray-400
 							       hover:bg-gray-200/70 dark:hover:bg-gray-700/70
@@ -404,13 +384,28 @@
 		{#if contents.length > 0}
 			{#if activeTab === 'preview'}
 				<!-- Preview tab -->
-				{#if currentContent?.type === 'iframe'}
-					<ArtifactPreview artifact={currentContent} requestedCode={$artifactCode} running={$artifactGenerating} bind:iframeElement allowForms={$settings?.iframeSandboxAllowForms ?? false} />
+				{#if currentContent?.type === 'iframe' || currentContent?.generatedFile}
+					{#key previewRevision}
+						<ArtifactPreview artifact={currentContent} on:interact={() => menuOpen = false} requestedCode={$artifactCode} running={$artifactGenerating} bind:iframeElement allowForms={$settings?.iframeSandboxAllowForms ?? false}>
+							<svelte:fragment slot="runtimeError" let:source let:diagnostic let:stackSymbols>
+								{#if sendRepair && source === currentContent && sourceContents.some(item => item.id === source.id)}
+									{@const target = previewEditTarget(source, artifactOwnerId(source))}
+									{@const hints = stackSymbols.filter(name => target.source.includes(name))}
+									<!-- Keep the pane's document-level drag overlay out of this click. -->
+									<button type="button" disabled={!repairEnabled || new Blob([target.source]).size > maxEditFileBytes} class="mt-1 flex w-fit items-center gap-1.5 rounded-md px-2 py-1 font-medium text-gray-700 dark:text-gray-200 enabled:hover:bg-black/5 dark:enabled:hover:bg-white/10 focus-visible:outline focus-visible:outline-1 disabled:opacity-50"
+										on:mousedown|stopPropagation
+										on:click={() => sendRepair?.(source, diagnostic, hints.length ? {...target, stack_symbols:hints} : target)}>
+										<svg width="14" height="14" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M619.52 137.856a42.709333 42.709333 0 0 1 59.306667 11.178667c2.304 3.370667 5.845333 8.149333 33.28 39.594666 23.850667 27.306667 68.053333 77.909333 94.762666 108.373334 26.197333 29.909333 34.986667 39.808 41.344 47.488 9.130667 11.093333 16.213333 22.186667 20.352 34.218666a81.066667 81.066667 0 0 1 4.181334 29.653334c-0.426667 16.597333-9.045333 30.250667-15.061334 39.978666-8.789333 14.122667-23.722667 35.285333-53.376 68.266667-29.184 32.426667-73.045333 76.672-117.930666 122.368a42.666667 42.666667 0 0 1-60.885334-59.818667c45.781333-46.592 87.808-89.002667 115.328-119.594666 13.184-14.634667 22.613333-26.282667 29.610667-35.328l-42.538667 0.597333c-77.568 0.981333-231.381333 3.029333-318.890666 5.461333-87.808 2.474667-101.546667 5.290667-109.653334 6.954667-11.648 2.346667-22.016 10.026667-45.610666 40.96-1.109333 1.493333-2.346667 2.730667-3.968 10.453333-2.133333 9.856-3.968 26.282667-6.144 57.514667-4.266667 61.098667-7.765333 170.282667-9.002667 231.808-1.237333 61.269333 0 68.650667 1.28 77.994667a42.666667 42.666667 0 0 1-84.608 11.178666c-2.133333-16.085333-3.2-28.8-1.962667-90.88 1.28-61.866667 4.778667-172.8 9.173334-235.989333 4.096-59.306667 7.552-87.808 27.306666-113.749333 22.698667-29.781333 50.218667-63.573333 96.554667-72.96 16.042667-3.242667 36.352-6.101333 124.245333-8.533334 88.32-2.474667 242.858667-4.522667 320.128-5.546666l3.882667-0.042667-82.773333-94.634667c-26.538667-30.378667-33.749333-39.253333-39.509334-47.616a42.709333 42.709333 0 0 1 11.178667-59.349333z"/></svg>{$i18n.t('Send for correction')}
+									</button>
+								{/if}
+							</svelte:fragment>
+						</ArtifactPreview>
+					{/key}
 				{:else if currentContent?.type === 'svg'}
-					<SvgPanZoom
+					{#key previewRevision}<SvgPanZoom
 						className="w-full h-full max-h-full overflow-hidden"
 						svg={currentContent.content}
-					/>
+					/>{/key}
 				{/if}
 			{:else}
 				<!-- Code tab: CodeMirror editor (line numbers, editable, live preview) -->

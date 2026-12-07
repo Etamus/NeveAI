@@ -1,10 +1,21 @@
 import copy
 
-from neveai.models.models import ModelForm
+from neveai.models.models import ModelForm, ModelModel
+from neveai.utils.hf_model_catalog import local_model_display_name
 
 
 IGNORED_PARAM_KEYS = {"cache_type"}
 MODEL_DEFAULT_BLOCKING_META_KEYS = {"capabilities", "defaultFeatureIds", "builtinTools"}
+
+
+def with_local_display_name(model: ModelModel) -> ModelModel:
+    """Project old generated names without migrating rows or relabeling presets."""
+    provider, _, stem = model.id.partition("/")
+    if (model.base_model_id is not None or provider != "local" or not stem or "/" in stem
+            or getattr(model.meta, "neve_catalog_id", None)):
+        return model
+    name = local_model_display_name(stem + ".gguf", model.name)
+    return model if name == model.name else model.model_copy(update={"name": name})
 
 
 def _model_dump(value):

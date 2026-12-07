@@ -54,4 +54,23 @@ $$\Delta = b^2 - 4ac$$`;
 		expect(tokens.map((t) => [t.text.trim(), t.displayMode]))
 			.toEqual([['x^2', true], ['y^2', true], ['z', false]]);
 	});
+
+	it('finds the first valid display opener only at offset zero or after LF', () => {
+		const block = katexExtension().extensions.find(ext => ext.name === 'blockKatex')!;
+		const corpus = 'mid $$not a block$$\u2028$$not a line$$\n $ignored$\n\\bad\n$$invalid$$word\n' +
+			'\\[x\\] more\n\\begin{equation}y\\end{equation}\n$$\na\n\nb\n$$\n\\[unfinished';
+		// Independent slow oracle: try the actual block rule at each line start,
+		// including Marked's suffix that can begin partway through a line.
+		for (let n = 0; n <= corpus.length; n++) {
+			const src = corpus.slice(n);
+			let expected: number | undefined;
+			for (let i = 0; i < src.length; i++) {
+				if ((i === 0 || src[i - 1] === '\n') && block.tokenizer(src.slice(i), [])) {
+					expected = i;
+					break;
+				}
+			}
+			expect(block.start(src)).toBe(expected);
+		}
+	});
 });

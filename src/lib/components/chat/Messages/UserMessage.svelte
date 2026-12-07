@@ -72,6 +72,9 @@
 
 	let message = structuredClone(history.messages[messageId]);
 	$: imageModeLabel = imageModeDisplayLabel(message);
+	import { artifactRepairPrefix } from '$lib/utils/artifactRepair';
+	$: repairPrefix = artifactRepairPrefix(message);
+	$: visibleContent = repairPrefix ? message.content.slice(repairPrefix.length) : message.content;
 	$: meshFeatures = savedModel3dFeatures(message, (message.childrenIds ?? []).map(id => history.messages[id]));
 	$: if (history.messages) {
 		const source = history.messages[messageId];
@@ -93,7 +96,7 @@
 
 	const editMessageHandler = async () => {
 		edit = true;
-		editedContent = message?.content ?? '';
+		editedContent = visibleContent ?? '';
 		editedFiles = (message.files ?? []).map(file => ({ ...file }));
 		if (meshFeatures) editedFiles = labelModel3dViews(editedFiles);
 
@@ -111,8 +114,9 @@
 		}
 	};
 
+	let submittingEdit = false;
 	const editMessageConfirmHandler = async (submit = true) => {
-		if (meshEditBusy) return;
+		if (meshEditBusy || submittingEdit) return;
 		if (meshFeatures && !validModel3dViews(editedFiles)) {
 			toast.error($i18n.t(model3dViewError));
 			return;
@@ -122,7 +126,12 @@
 			return;
 		}
 
-		editMessage(message.id, { content: editedContent, files: editedFiles, meshFeatures }, submit);
+		submittingEdit = true;
+		try {
+			if (await editMessage(message.id, { content: repairPrefix + editedContent, files: editedFiles, meshFeatures }, submit) === false) return;
+		} finally {
+			submittingEdit = false;
+		}
 
 		edit = false;
 		editedContent = '';
@@ -189,6 +198,7 @@
 </script>
 
 <DeleteConfirmDialog
+	animated={false}
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete message?')}
 	on:confirm={() => {
@@ -367,7 +377,7 @@
 
 							<button
 								id="confirm-edit-message-button"
-								disabled={meshEditBusy || (!!meshFeatures && !validModel3dViews(editedFiles))}
+								disabled={submittingEdit || meshEditBusy || (!!meshFeatures && !validModel3dViews(editedFiles))}
 						class="px-4 py-1.5 text-xs font-medium bg-black text-white dark:bg-white dark:text-black hover:opacity-90 transition rounded-lg inline-flex items-center"
 								on:click={() => {
 									editMessageConfirmHandler();
@@ -396,7 +406,7 @@
 										class="whitespace-pre-wrap break-words chat-user-content transition-all duration-200"
 										style={!expanded && contentOverflows ? 'max-height: 7.5rem; overflow: hidden;' : ''}
 									>
-										<GitHubRepositoryContent content={imageModeLabel ? $i18n.t(imageModeLabel) : message.content} />
+										<GitHubRepositoryContent content={imageModeLabel ? $i18n.t(imageModeLabel) : visibleContent} />
 									</div>
 
 									{#if !expanded && contentOverflows}
@@ -523,7 +533,7 @@
 							<button
 								class="opacity-0 group-hover:opacity-100 p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded-full dark:hover:text-white hover:text-black transition"
 								on:click={() => {
-									copyToClipboard(message.content);
+									copyToClipboard(visibleContent);
 								}}
 							>
 								<svg
@@ -578,6 +588,7 @@
 						{#if !readOnly && (!isFirstMessage || siblings.length > 1)}
 							<Tooltip content={$i18n.t('Delete')} placement="bottom">
 								<button
+									aria-label={$i18n.t('Delete')}
 									class="opacity-0 group-hover:opacity-100 p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded-full dark:hover:text-white hover:text-black transition"
 									on:click={() => {
 										showDeleteConfirm = true;

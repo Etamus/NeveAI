@@ -136,7 +136,7 @@ describe('streaming Markdown scheduling', () => {
 		let source = '';
 		const parse = createChatMarkdownParser();
 		const scheduler = createStreamingMarkdownScheduler(() => {
-			expect(parse(source)).toEqual(lexChatMarkdown(source));
+			expect(parse(source, true)).toEqual(lexChatMarkdown(source));
 		});
 		const final =
 			'[link][ref]\n\n| A | B |\n| - | - |\n| $x$ | [1] |\n\n```js\ncode\n```\n\n[ref]: /target';

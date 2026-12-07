@@ -1,4 +1,6 @@
 import { getCodeBlockContents, createMessagesList } from '$lib/utils';
+import { isProjectAgentTurn, ownedArtifactEdit } from './chatIntegration';
+import { previewEditTarget, type ArtifactEditTarget } from './artifactEditRequest';
 import { artifactFiles, artifactEntry, visibleArtifactSource, type ArtifactFile } from './artifacts/project';
 
 export type ArtifactResult = {
@@ -12,12 +14,98 @@ export type ArtifactResult = {
 	files?: ArtifactFile[];
 	entry?: string;
 	live?: boolean;
+	generatedFile?: { message_id: string; id: string; path?: string; mime?: string; displayName?: string };
 };
+
+export const artifactOwnerId = (item: ArtifactResult) =>
+	item.generatedFile?.message_id ?? item.id.replace(/:(?:html|svg:\d+)$/, '');
+
+export function ownsGeneratedPreview(message: any, item: ArtifactResult) {
+	const file = item.generatedFile;
+	return !!file && message?.id === file.message_id && message.files?.some((f: any) =>
+		f.generated && f.source === 'artifact-edit' && f.id === file.id && f.name === item.filename);
+}
+
+// Follow only the recorded edit target. Never borrow a same-named file from another reply.
+function revisionProject(history: any, reply: any, file: any, seen = new Set<string>()): {artifact: ArtifactResult; path: string} | undefined {
+	const name = file.edit_source_name ?? file.name;
+	const target = ownedArtifactEdit(history?.messages?.[reply.parentId]);
+	if (!target || target.name !== name || seen.has(reply.id)) return;
+	seen.add(reply.id);
+	const owner = history.messages[target.message_id];
+	if (owner?.role !== 'assistant') return;
+	for (const artifact of messageArtifacts(history, owner)) {
+		const matches = artifact.files?.filter(f => f.content === target.source &&
+			(f.path.split('/').at(-1) === name || (f.path === 'index.html' && artifact.filename === name)));
+		if (matches?.length === 1 && artifact.files!.length > 1) return {artifact, path:matches[0].path};
+	}
+	const previous = owner.files?.find(f => f.generated && f.source === 'artifact-edit' && f.name === name);
+	if (previous) return revisionProject(history, owner, previous, seen);
+}
+
+const sourceTitle = (source: string) => source.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
+
+const syntheticPreviewName = /^artifact(?:-\d+)?\.(?:html?|svg)$/i;
+
+export function revisionDisplayName(history: any, reply: any, file: any): string | undefined {
+	if (!file?.generated || file.source !== 'artifact-edit') return;
+	if (typeof file.display_name === 'string' && file.display_name.trim()) return file.display_name.trim();
+	if (!syntheticPreviewName.test(file.name)) return file.name;
+	const parent = history?.messages?.[reply.parentId];
+	const target = parent?.role === 'user' ? parent.artifact_edit : null;
+	return target?.name === (file.edit_source_name ?? file.name) && typeof target.source === 'string'
+		? sourceTitle(target.source) || file.name : file.name;
+}
+
+export function generatedPreviewPlan(history: any, reply: any, file: any) {
+	if (!file?.generated || file.source !== 'artifact-edit' || !file.id || !file.name) return;
+	const project = revisionProject(history, reply, file);
+	const svg = /\.svg$/i.test(file.name) || file.content_type === 'image/svg+xml';
+	if (!project && !svg && !/\.html?$/i.test(file.name) && file.content_type?.split(';')[0] !== 'text/html') return;
+	return (source: string): ArtifactResult => ({
+		...(project ? {entry:project.artifact.entry, files:project.artifact.files!.map(f =>
+			f.path === project.path ? {...f, content:source} : f)} : {}),
+		content: project && !project.artifact.files!.some(f => f.path === project.path && f.path === project.artifact.entry && f.language === 'html')
+			? project.artifact.content : source,
+		id:reply.id + ':file:' + file.id, type:svg ? 'svg' : 'iframe', filename:file.name,
+		generatedFile:{message_id:reply.id, id:file.id, path:project?.path, mime:file.content_type, displayName:revisionDisplayName(history, reply, file)}
+	});
+}
+
+export function artifactDisplayName(item: ArtifactResult) {
+	if (item.generatedFile) return item.generatedFile.displayName || item.filename;
+	const source = item.files?.find(file => file.path === item.entry)?.content ?? item.content;
+	const title = sourceTitle(source);
+	return title || item.entry || item.filename;
+}
+
+export const artifactFormat = (item: ArtifactResult) => item.type === 'svg' ? 'SVG' : 'HTML';
+
+// Rebuild the selected preview for this request only. History stores its ID, not its sibling files.
+export function editPreviewContext(history: any, turn: any, target: ArtifactEditTarget) {
+	const id = turn.artifact_edit_preview_id;
+	if (typeof id !== 'string' || !id) return;
+	const owner = history.messages?.[target.message_id];
+	if (owner?.role !== 'assistant' || !createMessagesList(history, turn.parentId).some(m => m.id === owner.id)) return;
+	let item = messageArtifacts(history, owner).find(a => a.id === id);
+	if (!item) {
+		const file = owner.files?.find(f => f.generated && f.source === 'artifact-edit' &&
+			f.name === target.name && id === owner.id + ':file:' + f.id);
+		if (file) item = generatedPreviewPlan(history, owner, file)?.(target.source);
+	}
+	if (!item?.entry || !item.files || item.files.length < 2) return;
+	const path = item.generatedFile?.path ?? item.entry;
+	const file = item.files.find(f => f.path === path);
+	if (!file || file.content !== target.source || previewEditTarget(item, owner.id).name !== target.name) return;
+	return {preview_entry:item.entry, preview_target:path, preview_files:item.files.map(({path,content}) => ({path,content}))};
+}
 
 const extractionCache = new Map<string, { source: string; live: boolean; results: ArtifactResult[] }>();
 let cachedCharacters = 0;
-function cachedArtifacts(message: any): ArtifactResult[] {
-	const source = message.content ?? '';
+export function messageArtifacts(history: any, message: any): ArtifactResult[] {
+	if (message?.role !== 'assistant' || typeof message.content !== 'string') return [];
+	if (isProjectAgentTurn(history?.messages?.[message.parentId], message)) return [];
+	const source = message.content;
 	const live = message.done === false;
 	const old = extractionCache.get(message.id);
 	if (old?.source === source && old.live === live) return old.results;
@@ -43,7 +131,7 @@ export function extractArtifactResults(content: string, messageId = '', unfinish
 		css = files.filter(file => file.language === 'css').map(file => file.content).join('\n');
 		js = files.filter(file => file.language === 'js').map(file => file.content).join('\n');
 	}
-	if (codeBlocks.length === 0) {
+	if (codeBlocks.length === 0 && !entry) {
 		const visibleContent = visibleArtifactSource(content);
 		const document = visibleContent.match(
 			/(?:<!doctype\s+html[^>]*>\s*)?<html\b[^>]*>[\s\S]*?<\/html>/i
@@ -115,24 +203,24 @@ export function getConversationArtifacts(
 	const messages = history ? createMessagesList(history, history.currentId) : [];
 	const results = messages
 		.filter((message) => message.role === 'assistant' && (message.done !== false || includeLive || liveArtifactId?.startsWith(`${message.id}:`)))
-		.flatMap(cachedArtifacts);
+		.flatMap(message => messageArtifacts(history, message));
 	// An explicitly opened unfinished codeblock remains usable until it is replaced or removed.
 	for (const preview of manualPreviews) {
 		if (
 			!results.some((entry) => entry.id === preview.id) &&
 			messages.some(
 				(message) =>
-					message.role === 'assistant' &&
+					message.role === 'assistant' && !isProjectAgentTurn(history.messages[message.parentId], message) &&
 					preview.id?.startsWith(`${message.id}:`) &&
-					message.content?.includes(preview.rawHtml || preview.content)
+					(preview.generatedFile ? ownsGeneratedPreview(message, preview) : message.content?.includes(preview.rawHtml || preview.content))
 			)
 		)
-			results.push(messages.find(message => preview.id?.startsWith(`${message.id}:`))?.done === false ? preview : { ...preview, live: false });
+			results.push(preview.generatedFile || preview.live === false || messages.find(message => preview.id?.startsWith(`${message.id}:`))?.done === false ? preview : { ...preview, live: false });
 	}
 	const generating = messages.at(-1);
 	if (includeLive && generating?.role === 'assistant' && generating.done === false && !results.some(entry => entry.id.startsWith(`${generating.id}:`))) {
 		const previous = manualPreviews.find(entry => entry.id === liveArtifactId);
-		if (previous && !results.some(entry => entry.id === previous.id) && Object.values(history.messages).some((message: any) => previous.id.startsWith(`${message.id}:`))) {
+		if (previous && !results.some(entry => entry.id === previous.id) && messages.some(message => previous.id.startsWith(`${message.id}:`) && !isProjectAgentTurn(history.messages[message.parentId], message))) {
 			// Regeneration can clear the source before any replacement code arrives.
 			results.push({ ...previous, live: false });
 		}

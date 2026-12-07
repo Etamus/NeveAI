@@ -1,3 +1,7 @@
+<script context="module" lang="ts">
+	let lastVisibleModels: string[] = [];
+</script>
+
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import { dismissChatDropdowns } from '$lib/utils/chatDropdownDismissal';
@@ -34,6 +38,8 @@
 	export let history;
 	export let selectedModels;
 	export let showModelSelector = true;
+	export let pending = false;
+	$: if (!pending && typeof window !== 'undefined') lastVisibleModels = [...selectedModels];
 
 	export let onSaveTempChat: () => {};
 	export let moveChatHandler: (id: string, folderId: string) => void;
@@ -52,7 +58,7 @@
 	aria-label="New Chat"
 />
 
-<nav class="chat-navbar sticky top-0 z-30 w-full pt-0.5 pb-1 flex flex-col items-center drag-region">
+<nav inert={pending} class="chat-navbar sticky top-0 z-30 w-full pt-0.5 pb-1 flex flex-col items-center drag-region">
 	<div class="flex items-center w-full pl-1.5 pr-0">
 		<div
 			id="navbar-bg-gradient-to-b"
@@ -88,7 +94,11 @@
 			"
 				>
 					{#if showModelSelector}
-						<ModelSelector bind:selectedModels />
+						{#if pending && !selectedModels.some(Boolean) && lastVisibleModels.length}
+							<ModelSelector selectedModels={lastVisibleModels} />
+						{:else}
+							<ModelSelector bind:selectedModels />
+						{/if}
 					{/if}
 				</div>
 

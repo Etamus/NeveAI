@@ -12,9 +12,9 @@ const reasoningToken = (tokens: Token[]) => {
 
 describe('selection reasoning policy', () => {
 	it.each([{id:'local/Qwen3'}, {id:'remote',name:'Ordinary model'}])('disables reasoning without changing chat settings: %o', model => {
-		const params={temperature:0.8,reasoning_mode:'reasoning',reasoning_unlimited:true,reasoning_extended:true};
+		const params={temperature:0.8,reasoning_mode:'reasoning',reasoning_unlimited:true,reasoning_maximum:true,reasoning_extended:true};
 		const before=structuredClone(params);
-		expect(getSelectionActionParams(params,model)).toMatchObject({temperature:0.8,reasoning_mode:'quick',no_think:true,reasoning_extended:false,reasoning_unlimited:false});
+		expect(getSelectionActionParams(params,model)).toMatchObject({temperature:0.8,reasoning_mode:'quick',no_think:true,reasoning_extended:false,reasoning_unlimited:false,reasoning_maximum:false});
 		expect(params).toEqual(before);
 	});
 	it.each([{id:'gpt-oss:20b'}, {name:'Neve Sense'}, {info:{meta:{neve_catalog_id:'neve-sense'}}}, {llamacpp:{reasoning_control:'effort'}}])('respects the same effort-only exceptions as chat: %o', model => {

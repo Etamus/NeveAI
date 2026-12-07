@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { registerInlineImageDisplay } from '$lib/utils/inlineImageDisplay';
-	import { isWaitingForHardware, getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageTotalTokens } from '$lib/utils/chatUsage';
+	import { isWaitingForHardware, getMeterMessageId, getChatContextWindow, getUsagePromptTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond, getUsageTotalTokens } from '$lib/utils/chatUsage';
 	import { liveTokenUsage, sharedTokenUsage } from '$lib/utils/liveTokenUsage';
 	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { createTokenTotalSampler } from '$lib/utils/tokenTotalSampler';
@@ -41,7 +41,7 @@
 
 	const dispatch = createEventDispatcher();
 
-	import { type Model, mobile, settings, models, config, tools, toolServers, terminalServers, user as _user, showArtifacts, temporaryChatEnabled, chatId } from '$lib/stores';
+	import { type Model, mobile, settings, models, config, tools, toolServers, user as _user, showArtifacts, temporaryChatEnabled, chatId } from '$lib/stores';
 	import { getChatById } from '$lib/apis/chats';
 
 	import {
@@ -88,6 +88,7 @@
 	import FileItem from '../common/FileItem.svelte';
 	import AttachmentRemoveButton from '../common/AttachmentRemoveButton.svelte';
 	import Image from '../common/Image.svelte';
+	import { attachmentProgressTip, progressLabel } from '$lib/utils/attachmentProgressTip';
 	import OrbitingSpheres from '../common/OrbitingSpheres.svelte';
 
 	import XMark from '../icons/XMark.svelte';
@@ -107,7 +108,6 @@
 	import Cloud from '../icons/Cloud.svelte';
 	import Code from '../icons/Code.svelte';
 	import AcademicCap from '../icons/AcademicCap.svelte';
-	import TerminalMenu from './MessageInput/TerminalMenu.svelte';
 	import Knobs from '../icons/Knobs.svelte';
 	import PlusAlt from '../icons/PlusAlt.svelte';
 	import Dropdown from '../common/Dropdown.svelte';
@@ -121,7 +121,6 @@
 
 	import type { I18nStore } from '$lib/i18n';
 	const i18n = getContext<I18nStore>('i18n');
-	const PASTED_TEXT_FULL_CONTEXT_LINE_LIMIT = 1000;
 	const STOP_BUTTON_COLORS = 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100';
 
 	export let onUpload: Function = (e) => {};
@@ -151,6 +150,8 @@
 	export let prompt = '';
 	export let files: any[] = [];
 	export let sendDisabled = false;
+	export let editTargetLabel: string | undefined = undefined;
+	export let onRemoveEditTarget = () => {};
 	$: activeImageMode = stableDiffusionEnabled && stableDiffusionQuality === 'qwen_image_2s' ? stableDiffusionModeOptions.mode : 'normal';
 	$: restoreActive = activeImageMode === 'restore';
 	$: imagePromptHidden = model3dEnabled || restoreActive || activeImageMode === 'outpaint';
@@ -164,7 +165,7 @@
 	$: hasImageAttachment = files.some(
 		(file) => file?.type === 'image' || (file?.content_type ?? '').startsWith('image/')
 	);
-	$: hasComposerAttachmentArea = files.length > 0 || activeImageMode !== 'normal' || model3dEnabled;
+	$: hasComposerAttachmentArea = !!editTargetLabel || files.length > 0 || activeImageMode !== 'normal' || model3dEnabled;
 	let composerSurface: HTMLDivElement;
 
 	export let selectedToolIds: string[] = [];
@@ -351,6 +352,7 @@
 	export let thinkingEnabled = true;
 	export let thinkingExtendedEnabled = true;
 	export let thinkingUnlimitedEnabled = false;
+	export let thinkingMaximumEnabled = false;
 	let reasoningLevel: ReasoningLevel = getReasoningLevel();
 
 	let previousFileGenerationEnabled = fileGenerationEnabled;
@@ -391,6 +393,7 @@
 						return;
 					}
 
+					if (file.pastedText) return; // Clipboard text already defaults to the entire document.
 					file.context = 'full';
 					file._fileGenerationDefaultContext = true;
 					contextChanged = true;
@@ -467,6 +470,7 @@
 	});
 
 	$: isCompact =
+		!editTargetLabel &&
 		atSelectedModel === undefined &&
 		!uploadPending &&
 		files.length === 0 &&
@@ -484,23 +488,32 @@
 	let showTokenPopup = false;
 
 	// Latest measured usage on the current branch, including active generation.
-	$: lastUsage = getLastChatUsage(history);
-	$: usageDetails = getChatUsageDetails(history, lastUsage);
-	$: chatContextWindow = getChatContextWindow(history);
+	$: readingId = getMeterMessageId(history);
+	$: readingMessage = history?.messages?.[readingId];
+	$: lastUsage = readingMessage?.usage;
+	$: usageDetails = {input: getUsagePromptTokens(lastUsage), speed: formatUsageTokensPerSecond(getUsageTokensPerSecond(lastUsage))};
+	$: chatContextWindow = readingId ? getChatContextWindow({messages:history.messages, currentId:readingId}) : null;
 	$: meterModel = history?.messages?.[history.currentId]?.model || atSelectedModel?.id || selectedModels[0];
 	$: meterReply = history?.messages?.[history.currentId];
-	$: liveReading = meterReply?.role === 'assistant' && !meterReply.done
+	$: showUsageIndicator = !dictation && history?.currentId && !isWaitingForHardware(meterReply) &&
+		(usageDetails.input > 0 || usageDetails.speed !== null) &&
+		!stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled;
+	$: if (!showUsageIndicator) showTokenPopup = false;
+	$: liveReading = readingMessage === meterReply && meterReply?.role === 'assistant' && !meterReply.done
 		? sharedTokenUsage($liveTokenUsage, meterModel, $chatId, history.currentId, chatContextWindow) : null;
 	$: sharedUsage = generating || taskIds?.length || liveReading?.own ? liveReading : null;
 	let displayedTotals = { own: 0, liveShared: 0 };
 	const totalSampler = createTokenTotalSampler(totals => { displayedTotals = totals; });
 	// A previous reply's count is only a placeholder until this reply reports usage.
 	$: meterCapacity = chatContextWindow ?? sharedUsage?.capacity;
-	$: meterSampleKey = JSON.stringify([$chatId, history?.currentId, meterModel, meterCapacity]);
+	$: meterSampleKey = JSON.stringify([$chatId, readingId, readingMessage?.model, meterCapacity]);
 	$: {
-		const own = meterReply?.role === 'assistant' && !meterReply.done && lastUsage !== meterReply.usage ? 0 : getUsageTotalTokens(lastUsage);
+		const own = getUsageTotalTokens(lastUsage);
 		const others = sharedUsage?.others ?? 0;
-		totalSampler.update(meterSampleKey, { own, liveShared: others }, responseInProgress && !meterReply?.done, meterCapacity);
+		// Engine usage is per inference call, so its next context can be smaller.
+		const isStreaming = responseInProgress && !meterReply?.done &&
+			!meterReply?.artifact_edit && !isProjectAgentTurn(history?.messages?.[meterReply?.parentId], meterReply);
+		totalSampler.update(meterSampleKey, { own, liveShared: others }, isStreaming, meterCapacity);
 	}
 	$: remainingFormat = new Intl.NumberFormat($i18n.language || undefined, {
 		style: 'percent', maximumFractionDigits: 0
@@ -663,6 +676,11 @@
 		}
 	};
 
+	export const setDraftText = (text: string) => {
+		chatInputElement?.setText(text);
+		chatInputElement?.focus();
+	};
+
 	export const setText = async (text?: string, cb?: (text: string) => void) => {
 		const chatInput = document.getElementById('chat-input');
 
@@ -671,8 +689,7 @@
 				text = await textVariableHandler(text || '');
 			}
 
-			chatInputElement?.setText(text);
-			chatInputElement?.focus();
+			setDraftText(text);
 
 			if (text !== '') {
 				text = await inputVariableHandler(text);
@@ -851,6 +868,7 @@
 		thinkingEnabled = state.enabled;
 		thinkingExtendedEnabled = state.extended;
 		thinkingUnlimitedEnabled = state.unlimited;
+		thinkingMaximumEnabled = state.maximum;
 	};
 	const changeReasoningLevel = (level: ReasoningLevel) => {
 		setReasoningLevel(level);
@@ -965,6 +983,9 @@
 		if (!positionAnchor || (fullWidth && !widthAnchor)) return;
 
 		const anchorId = positionAnchor.id || 'message-input-container';
+		const tokenComposer = typeof options === 'object' && options.tokenUsage
+			? positionAnchor.closest<HTMLElement>('#message-input-container') : null;
+		const tokenPane = tokenComposer?.closest<HTMLElement>('#chat-pane');
 		node.dataset.composerDropdownAnchor = anchorId;
 		if (fitAvailableHeight) {
 			const opensAbove = Boolean(history?.currentId);
@@ -1086,8 +1107,19 @@
 			if (fullWidth && widthAnchor)
 				node.style.width = `${widthAnchor.getBoundingClientRect().width}px`;
 			const tokenUsage = typeof options === 'object' && options.tokenUsage;
-			const alignEnd = anchorId === 'thinking-dropdown-container' || (tokenUsage && ($mobile || $showArtifacts));
-			const middleware = [offset(tokenUsage ? 10 : 6), flip(), shift({ padding: 8, crossAxis: anchorId === 'thinking-dropdown-container' })];
+			const boundary = $showArtifacts && tokenPane ? tokenPane : undefined;
+			const edgePadding = boundary ? { top: 8, bottom: 8, left: 8, right: 20 } : 8;
+			if (tokenPane) node.style.maxWidth = boundary
+				? `min(calc(100vw - 16px), ${Math.max(0, boundary.clientWidth - 28)}px)`
+				: 'calc(100vw - 16px)';
+			const alignEnd = anchorId === 'thinking-dropdown-container' || (tokenUsage && $mobile && !boundary);
+			const middleware = [offset(({ placement, rects }) => {
+				if (!tokenComposer) return 6;
+				const bounds = tokenComposer.getBoundingClientRect();
+				const inset = placement.startsWith('top') ? rects.reference.y - bounds.top
+					: bounds.bottom - (rects.reference.y + rects.reference.height);
+				return (placement.startsWith('top') ? 4 : 6) + Math.max(0, inset);
+			}), flip({ boundary }), shift({ boundary, padding: edgePadding, crossAxis: anchorId === 'thinking-dropdown-container' })];
 			const { x, y } = await computePosition(positionAnchor, node, {
 				strategy: 'fixed',
 				placement: tokenUsage
@@ -1100,9 +1132,12 @@
 			Object.assign(node.style, { left: `${left}px`, top: `${y}px` });
 		};
 		const cleanup = autoUpdate(positionAnchor, node, update);
+		const paneResize = tokenPane ? new ResizeObserver(update) : null;
+		if (tokenPane) paneResize?.observe(tokenPane);
 		return {
 			destroy() {
 				active = false;
+				paneResize?.disconnect();
 				cleanup();
 				node.remove();
 			}
@@ -1135,6 +1170,7 @@
 
 	$: showLearningButton = $_user.role === 'admin' || ($_user?.permissions?.features?.guided_learning ?? true);
 
+	import { isProjectAgentTurn } from '$lib/utils/chatIntegration';
 	let showFileGenerationButton = true;
 
 	let showStableDiffusionButton = false;
@@ -1166,6 +1202,7 @@
 		thinkingEnabled = true;
 		thinkingExtendedEnabled = true;
 		thinkingUnlimitedEnabled = false;
+		thinkingMaximumEnabled = false;
 		appliedThinkingModeKey = '';
 	}
 
@@ -1230,6 +1267,7 @@
 	}
 
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
+		if (editTargetLabel) return;
 		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
 			toast.error($i18n.t('Este recurso não suporta anexos.'));
 			return null;
@@ -1289,12 +1327,18 @@
 			return null;
 		}
 
+		if ($temporaryChatEnabled) fileItem.progress = 0;
+		const reportProgress = (percent: number) => {
+			if (percent === fileItem.progress) return;
+			fileItem.progress = percent;
+			files = files;
+		};
 		files = [...files, fileItem];
 
 		if (!$temporaryChatEnabled) {
 			try {
 				// If the file is an audio file, provide the language for STT.
-				let metadata = null;
+				let metadata: Record<string, unknown> | null = fileItem.pastedText === true ? { pastedText: true } : null;
 				if (
 					(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
 					$settings?.audio?.stt?.language
@@ -1305,7 +1349,7 @@
 				}
 
 				// During the file upload, file content is automatically extracted.
-				const send = () => uploadFile(localStorage.token, file, metadata, process);
+				const send = () => uploadFile(localStorage.token, file, metadata, process, reportProgress);
 				const uploadedFile = process ? await processDocument(send) : await send();
 
 				if (uploadedFile) {
@@ -1320,6 +1364,7 @@
 					}
 
 					fileItem.status = 'uploaded';
+					delete fileItem.progress;
 					fileItem.file = uploadedFile;
 					fileItem.id = uploadedFile.id;
 					fileItem.collection_name =
@@ -1332,13 +1377,17 @@
 					files = files.filter((item) => item?.itemId !== tempItemId);
 				}
 			} catch (e) {
-				toast.error(`${e}`);
+				const message = e instanceof Error ? e.message : String(e);
+				const unsupported = /^File type (.+?) is not supported for processing\.?$/i.exec(message);
+				toast.error(unsupported
+					? $i18n.t('File type {{type}} is not supported for processing', { type: unsupported[1] })
+					: $i18n.t(message));
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
 		} else {
 			// If temporary chat is enabled, we just add the file to the list without uploading it.
 
-			const content = await processDocument(() => extractContentFromFile(file)).catch((error) => {
+			const content = await processDocument(() => extractContentFromFile(file, reportProgress)).catch((error) => {
 				toast.error(
 					$i18n.t('Failed to extract content from the file: {{error}}', { error: error })
 				);
@@ -1357,6 +1406,8 @@
 				});
 
 				fileItem.status = 'uploaded';
+				delete fileItem.progress;
+				
 				fileItem.type = 'text';
 				fileItem.content = content;
 				fileItem.id = uuidv4(); // Temporary ID for the file
@@ -1369,6 +1420,7 @@
 	const inputFilesHandler = (inputFiles) => model3dEnabled && meshSlots
 		? meshSlots.append(Array.from(inputFiles)) : processInputFiles(inputFiles);
 	const processInputFiles = async (inputFiles) => {
+		if (editTargetLabel) return;
 		if (videoEditActive) {
 			await importVideoEditAttachment(Array.from(inputFiles));
 			return;
@@ -1490,6 +1542,7 @@
 					if (!prepared && (width || height)) imageUrl = String(await compressImage(imageUrl, width, height, readableFile.type));
 					if ($temporaryChatEnabled) {
 						releaseReservation();
+						if (editTargetLabel) return;
 						const activePolicy = mediaAttachmentPolicy ?? getMediaAttachmentPolicy(
 							stableDiffusionEnabled,
 							stableDiffusionQuality,
@@ -1526,15 +1579,17 @@
 		if (policy?.kind === 'image') {
 			for (const file of acceptedFiles) await processInputFile(file);
 		} else {
-			acceptedFiles.forEach((file) => {
-				void processInputFile(file);
-			});
+			acceptedFiles.forEach((file) => { void processInputFile(file); });
 		}
 	};
 
 	const handleChatInputPaste = async (eventDetail: CustomEvent<{ event: ClipboardEvent }>) => {
 		const event: ClipboardEvent = eventDetail.detail.event;
 		const clipboardData = event.clipboardData;
+		if (editTargetLabel) {
+			if (clipboardData?.files.length) event.preventDefault();
+			return;
+		}
 		const pastedText = clipboardData?.getData('text/plain') ?? '';
 
 		if (
@@ -1546,7 +1601,6 @@
 			pastedText.length > PASTED_TEXT_CHARACTER_LIMIT
 		) {
 			event.preventDefault();
-			const pastedTextLineCount = pastedText.split(/\r\n|\r|\n/).length;
 			const file = new File([new Blob([pastedText], { type: 'text/plain' })], 'Texto colado.txt', {
 				type: 'text/plain'
 			});
@@ -1554,7 +1608,7 @@
 				name: 'Texto colado',
 				pastedText: true,
 				pastedTextTitle: pastedText.replace(/\s+/g, ' ').trim().slice(0, 100),
-				...(pastedTextLineCount <= PASTED_TEXT_FULL_CONTEXT_LINE_LIMIT ? { context: 'full' } : {})
+				context: 'full'
 			});
 			return;
 		}
@@ -1608,7 +1662,7 @@
 
 	const onDragOver = (e: DragEvent) => {
 		e.preventDefault();
-		if (showVideoEditor || (e.target instanceof Element && e.target.closest('[data-model3d-views]'))) {
+		if (editTargetLabel || showVideoEditor || (e.target instanceof Element && e.target.closest('[data-model3d-views]'))) {
 			dragged = false;
 			return;
 		}
@@ -1647,6 +1701,9 @@
 	const pendingChatAttachments = new Set<string>();
 	const onInputDragOver = (e: DragEvent) => {
 		const transfer = e.dataTransfer;
+		if (editTargetLabel && (transfer?.types.includes('Files') || transfer?.types.includes('application/x-neve-chat'))) {
+			e.preventDefault(); e.stopPropagation(); transfer.dropEffect = 'none'; chatDragged = false; return;
+		}
 		chatDragged = !videoEditActive && !!transfer?.types.includes('application/x-neve-chat');
 		if (transfer?.types.includes('application/x-neve-folder') || (videoEditActive && transfer?.types.includes('application/x-neve-chat'))) {
 			e.preventDefault();
@@ -1666,7 +1723,7 @@
 
 	const onInputDrop = async (e: DragEvent) => {
 		chatDragged = false;
-		if (e.dataTransfer?.types.includes('application/x-neve-folder') || (videoEditActive && e.dataTransfer?.types.includes('application/x-neve-chat'))) {
+		if ((editTargetLabel && e.dataTransfer?.types.includes('Files')) || e.dataTransfer?.types.includes('application/x-neve-folder') || ((videoEditActive || editTargetLabel) && e.dataTransfer?.types.includes('application/x-neve-chat'))) {
 			e.preventDefault();
 			e.stopPropagation();
 			return;
@@ -1698,7 +1755,7 @@
 		chatDragged = false;
 
 		// Ignore current conversation
-		if (data.id === $chatId) return;
+		if (editTargetLabel || data.id === $chatId) return;
 
 		// Ignore duplicates
 		if (files.find((f) => f.id === data.id) || pendingChatAttachments.has(data.id)) return;
@@ -1706,7 +1763,7 @@
 		pendingChatAttachments.add(data.id);
 		try {
 			const chat = await getChatById(localStorage.token, data.id);
-			if (!chat || $chatId !== destination || files.some((file) => file.id === data.id)) return;
+			if (!chat || editTargetLabel || $chatId !== destination || files.some((file) => file.id === data.id)) return;
 			files = [
 				...files,
 				{
@@ -1777,6 +1834,7 @@
 
 					insertTextHandler: insertTextAtCursor,
 					onUpload: (e) => {
+						if (editTargetLabel) return;
 						const { type, data } = e;
 
 						if (type === 'file') {
@@ -1812,6 +1870,7 @@
 
 					insertTextHandler: insertTextAtCursor,
 					onUpload: (e) => {
+						if (editTargetLabel) return;
 						const { type, data } = e;
 
 						if (type === 'file') {
@@ -1911,7 +1970,7 @@
 	let showHaruVoice = false;
 	let videoEditorMode = 'generate';
 	$: videoEditActive = videoGenerationEnabled && videoEditorMode === 'edit';
-	$: composerPromptHidden = imagePromptHidden || videoEditActive;
+	$: composerPromptHidden = (imagePromptHidden || videoEditActive);
 	const videoModes = [{ id: 'generate', label: 'Neve Video' }, { id: 'edit', label: 'Neve Studio' }];
 	async function openVideoModeMenu() {
 		closeComposerDropdowns();
@@ -1931,9 +1990,10 @@
 	let showVideoEditor = false;
 	let studioSession = 0;
 	let VideoEditor: typeof import('./MessageInput/NeveEdit.svelte').default | undefined;
-	let videoEditor: { importFiles: (files: File[], appendToTimeline?: boolean, replaceStagedId?: string) => Promise<EditAsset[]>; removeStagedAsset: (id: string) => void };
+	let videoEditor: { importFiles: (files: File[], appendToTimeline?: boolean, replaceStagedId?: string, onProgress?: (percent: number) => void) => Promise<EditAsset[]>; removeStagedAsset: (id: string) => void };
 	let videoEditAttachment: EditAsset | undefined;
 	let importingVideoEditAttachment = false;
+	let studioUploadPercent: number | undefined;
 	async function loadVideoEditor() {
 		VideoEditor ??= (await import('./MessageInput/NeveEdit.svelte')).default;
 		await tick();
@@ -1959,10 +2019,11 @@
 			return;
 		}
 		const destination = $chatId;
+		studioUploadPercent = undefined;
 		importingVideoEditAttachment = true;
 		try {
 			await loadVideoEditor();
-			const [asset] = await videoEditor.importFiles([file], true, videoEditAttachment?.id);
+			const [asset] = await videoEditor.importFiles([file], true, videoEditAttachment?.id, (value: number) => studioUploadPercent = value);
 			if (asset && destination === $chatId) videoEditAttachment = asset;
 		} catch (error) {
 			toast.error($i18n.t(error instanceof Error ? error.message : 'Could not open this video.'));
@@ -2020,7 +2081,7 @@
 {/if}
 
 {#snippet voiceButton()}
-	<Tooltip content={$i18n.t('Voice mode')}>
+	<Tooltip content={$i18n.t('Voice mode')} tippyOptions={{ zIndex: 10031 }}>
 		<button id="send-message-button" type="button" aria-label={$i18n.t('Voice mode')}
 			class="grid size-8 shrink-0 place-items-center self-center rounded-full bg-black p-0 text-white transition hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100"
 			on:click={() => showHaruVoice = true}><VoiceMode /></button>
@@ -2029,7 +2090,7 @@
 
 {#snippet dictateButton()}
 	{#if !composerPromptHidden}
-		<Tooltip content={$i18n.t('Dictate')}>
+		<Tooltip className={showUsageIndicator ? 'flex mr-[3px]' : 'flex mx-[3px]'} content={$i18n.t('Dictate')} tippyOptions={{ zIndex: 10031 }}>
 			<button type="button" class="composer-dictate-button grid size-8 shrink-0 place-items-center rounded-full text-gray-600 hover:bg-black/5 dark:text-gray-300 dark:hover:bg-white/10"
 				aria-label={$i18n.t('Dictate')} on:click={beginDictation}>
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"
@@ -2043,12 +2104,11 @@
 {/snippet}
 
 {#snippet usageIndicator()}
-{#if history?.currentId && !isWaitingForHardware(meterReply) && (lastUsage || chatContextWindow || sharedUsage || usageDetails.input > 0 || usageDetails.speed !== null) && !stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled}
+{#if showUsageIndicator}
 	{@const ownTokens = displayedTotals.own}
 	{@const contextWindow = chatContextWindow ?? sharedUsage?.capacity}
-	{@const tip = history.messages?.[history.currentId]}
+	{@const tip = readingMessage}
 	{@const finished = tip?.role === 'assistant' && tip.done}
-	{@const colorUsedTokens = tip?.role === 'assistant' && !finished && !tip.error}
 	{@const exhausted = finished && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
 	{@const activeShared = finished ? 0 : displayedTotals.liveShared}
 	{@const contextTokens = exhausted && contextWindow ? contextWindow : ownTokens}
@@ -2056,31 +2116,22 @@
 	{@const uncertain = !exhausted && !!contextWindow && occupiedEstimate > contextWindow}
 	{@const usageRatio = exhausted ? 1 : contextWindow && !uncertain ? occupiedEstimate / contextWindow : 0}
 	{@const remainingRatio = contextWindow && !uncertain ? 1 - usageRatio : null}
+	{@const remainingText = remainingRatio === null ? '--' : remainingFormat.format(remainingRatio)}
+	{@const usageLabel = $i18n.t('Remaining usage') + ' · ' + remainingText}
 	{@const splitLiveUsage = activeShared > 0}
-	{@const blueShare = splitLiveUsage ? activeShared / occupiedEstimate : 0}
-	{@const solidRatio = usageRatio * (1 - blueShare)}
+	{@const freeRatio = remainingRatio ?? 0}
+	{@const sharedRatio = splitLiveUsage && contextWindow && remainingRatio !== null ? activeShared / contextWindow : 0}
 	{@const ringRadius = 9}
 	{@const circumference = 2 * Math.PI * ringRadius}
-	{@const strokeOffset = circumference * (1 - solidRatio)}
 	{@const pressure = splitLiveUsage && contextWindow && !uncertain
 		? ownTokens / Math.max(1, contextWindow - activeShared) : usageRatio}
 	{@const warningColor = pressure > 0.9 ? '#ef4444' : pressure > 0.7 ? '#f59e0b' : undefined}
-	<!-- svelte-ignore a11y-no-static-element-interactions -->
-	<div
-		class="relative flex items-center self-center"
-		style="margin-left: -2px; margin-right: 3px;"
-		data-token-usage-trigger
-		role={$mobile ? 'button' : undefined}
-		tabindex={$mobile ? 0 : undefined}
-		aria-label={$mobile ? $i18n.t('Uso de tokens') : undefined}
-		aria-expanded={$mobile ? showTokenPopup : undefined}
-		on:mouseenter={() => { if (!$mobile) showTokenPopup = true; }}
-		on:mouseleave={() => { if (!$mobile) showTokenPopup = false; }}
-		on:click={(event) => { if ($mobile && !(event.target as Element).closest('[data-token-usage-popup]')) showTokenPopup = !showTokenPopup; }}
-		on:keydown={(event) => { if ($mobile && ['Enter', ' '].includes(event.key)) { event.preventDefault(); showTokenPopup = !showTokenPopup; } }}
-	>
-		<div class="flex items-center gap-1 px-1 cursor-default select-none">
-			<svg width="24" height="24" viewBox="0 0 22 22" class="shrink-0">
+	<div class="relative flex items-center self-center">
+		<Tooltip content={showTokenPopup ? '' : usageLabel} touch={false} tippyOptions={{ trigger: 'mouseenter', delay: [150, 0] }}>
+			<button type="button" data-token-usage-trigger aria-label={usageLabel} aria-expanded={showTokenPopup}
+				class="group/token grid size-8 shrink-0 cursor-pointer select-none place-items-center rounded-full p-0"
+				on:click={() => { showTokenPopup = !showTokenPopup; }}>
+			<svg width="24" height="24" viewBox="0 0 22 22" class="block -scale-x-100 transition-[filter] group-hover/token:brightness-110 motion-reduce:transition-none" aria-hidden="true">
 				<circle
 					cx="11"
 					cy="11"
@@ -2090,33 +2141,32 @@
 					stroke-width="2"
 					class="text-gray-200 dark:text-gray-700"
 				/>
-				{#if splitLiveUsage && usageRatio > 0}
+				{#if sharedRatio > 0}
 					<circle data-token-shared-arc cx="11" cy="11" r={ringRadius} fill="none" stroke="currentColor"
-						class="text-blue-600 dark:text-blue-400" stroke-width="2"
-						stroke-dasharray="{circumference * usageRatio * blueShare} {circumference}" stroke-dashoffset={-circumference * usageRatio * (1 - blueShare)}
+						class="text-blue-600 dark:text-blue-400 transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none" stroke-width="2"
+						stroke-dasharray={circumference} stroke-dashoffset={circumference * Math.max(0, 1 - freeRatio - sharedRatio)}
 						transform="rotate(-90 11 11)" />
 				{/if}
-				{#if solidRatio > 0 || !splitLiveUsage}
-				<circle
+				<circle data-token-remaining-arc
 					cx="11"
 					cy="11"
 					r={ringRadius}
 					fill="none"
 					stroke={warningColor ?? '#6b7280'}
 					stroke-width="2"
-					stroke-linecap="round"
+					stroke-linecap={freeRatio > 0 && !sharedRatio ? 'round' : 'butt'}
 					stroke-dasharray={circumference}
-					stroke-dashoffset={strokeOffset}
+					stroke-dashoffset={circumference * (1 - freeRatio)}
 					transform="rotate(-90 11 11)"
-					class="transition-all duration-500"
+					class="transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none"
 				/>
-				{/if}
 			</svg>
-		</div>
+			</button>
+		</Tooltip>
 
 		{#if showTokenPopup}
 			<div
-				class="fixed z-[10030] w-[266px] rounded-2xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#242424] shadow-xl p-[16px] text-[0.8125rem] leading-5 text-gray-500 dark:text-gray-400"
+				class="fixed z-[10030] w-[266px] rounded-2xl border border-black/[0.075] dark:border-white/[0.065] bg-white dark:bg-[#242424] shadow-md p-[16px] text-[0.8125rem] leading-5 text-gray-500 dark:text-gray-400"
 				data-token-usage-popup
 				use:viewportDropdown={{ tokenUsage: true }}
 				style="font-family: 'Segoe UI', sans-serif;"
@@ -2124,17 +2174,17 @@
 			>
 				<div class="flex items-center justify-between">
 					<span>{$i18n.t('Remaining usage')}</span>
-					<span class="font-semibold tabular-nums">{remainingRatio === null ? '--' : remainingFormat.format(remainingRatio)}</span>
+					<span class="font-semibold tabular-nums" style:color={warningColor}>{remainingText}</span>
 				</div>
 				<div dir="ltr" class="flex h-2 w-full my-2 overflow-hidden rounded-full bg-gray-200 dark:bg-white/15" aria-hidden="true">
-					<div class="h-full rounded-l-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" class:rounded-r-full={!splitLiveUsage} style:background-color={warningColor} style="width: {(remainingRatio ?? 0) * 100}%" />
-					{#if splitLiveUsage && contextWindow && remainingRatio !== null}
-						<div data-token-shared-segment class="h-full rounded-r-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {activeShared / contextWindow * 100}%" />
+					<div class="h-full rounded-l-full bg-gray-500 dark:bg-gray-400 transition-[width] duration-200 motion-reduce:transition-none" class:rounded-r-full={!splitLiveUsage} style:background-color={warningColor} style="width: {freeRatio * 100}%" />
+					{#if sharedRatio > 0}
+						<div data-token-shared-segment class="h-full rounded-r-full bg-blue-500 dark:bg-blue-400 transition-[width] duration-200 motion-reduce:transition-none" style="width: {sharedRatio * 100}%" />
 					{/if}
 				</div>
 				<div class="relative top-[3px] flex items-center justify-between">
 					<span>{$i18n.t('Context')}</span>
-					<span class="font-semibold tabular-nums text-gray-800 dark:text-gray-100"><span class={colorUsedTokens ? 'text-gray-500 dark:text-gray-400' : undefined} style:color={colorUsedTokens ? warningColor : undefined}>{contextWindow && contextTokens > contextWindow ? '--' : formatTokens(contextTokens)}</span> / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
+					<span class="font-semibold tabular-nums"><span class="text-gray-800 dark:text-gray-100">{contextWindow && contextTokens > contextWindow ? '--' : formatTokens(contextTokens)}</span> / {contextWindow ? formatTokens(contextWindow) : '--'}</span>
 				</div>
 				{#each activeShared ? [activeShared] : [] as tokens ('shared')}
 					<div class="relative top-[3px] flex items-center justify-between pt-2.5" transition:slide={{duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180}}>
@@ -2142,7 +2192,6 @@
 						<span class="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{formatTokens(tokens)}</span>
 					</div>
 				{/each}
-				{#if usageDetails.input > 0 || usageDetails.speed !== null}
 					<div class="mt-4 space-y-2.5 border-t border-gray-200 pt-4 dark:border-white/10">
 						{#if usageDetails.input > 0}
 							<div class="relative -top-[3px] flex items-center justify-between">
@@ -2157,7 +2206,6 @@
 							</div>
 						{/if}
 					</div>
-				{/if}
 			</div>
 		{/if}
 	</div>
@@ -2171,15 +2219,17 @@
 	on:keydown={(event) => {
 		imageComposerEnter(event);
 		if (event.key === 'Escape') {
-			if ($mobile) showTokenPopup = false;
+			showTokenPopup = false;
 			if (showVideoModeDropdown) {
 				showVideoModeDropdown = false;
 				videoModeButton?.focus({ preventScroll: true });
 			}
 		}
 	}}
+	on:click|capture={(e) => {
+		if (showTokenPopup && !(e.target as Element).closest('[data-token-usage-trigger], [data-token-usage-popup]')) showTokenPopup = false;
+	}}
 	on:click={(e) => {
-		if ($mobile && showTokenPopup && !(e.target as Element).closest('[data-token-usage-trigger], [data-token-usage-popup]')) showTokenPopup = false;
 		if (
 			showImageQualityDropdown &&
 			!(e.target as HTMLElement).closest(
@@ -2324,6 +2374,7 @@
 						bind:this={filesInputElement}
 						bind:files={inputFiles}
 						type="file"
+						disabled={!!editTargetLabel}
 						accept={videoEditActive ? 'video/*,.mkv,.avi,.mov,.webm,.mts,.m2ts' : mediaAttachmentPolicy?.accept ?? undefined}
 						hidden
 						multiple={!videoEditActive && mediaAttachmentPolicy?.maxCount !== 1}
@@ -2350,6 +2401,7 @@
 					>
 						<button
 							id="generate-message-pair-button"
+							type="button"
 							class="hidden"
 							on:click={() => createMessagePair(prompt)}
 						/>
@@ -2420,32 +2472,38 @@
 								{/if}
 
 								{#if videoEditActive}
-									<VideoEditSlots asset={videoEditAttachment} busy={importingVideoEditAttachment}
+									<VideoEditSlots asset={videoEditAttachment} progress={studioUploadPercent} busy={importingVideoEditAttachment}
 										onImport={importVideoEditAttachment} onEdit={openVideoEditor} onRemove={() => {
 											if (videoEditAttachment) videoEditor.removeStagedAsset(videoEditAttachment.id);
 											videoEditAttachment = undefined;
 										}} />
 								{:else if model3dEnabled}
 									<Model3dViewSlots bind:this={meshSlots} bind:files bind:busy={meshSlotsBusy} uploadFiles={processInputFiles} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
-								{:else if imageSwapActive || restoreActive || imageModeHasEditor(activeImageMode)}
+								{:else if (imageSwapActive || restoreActive || imageModeHasEditor(activeImageMode))}
 									<ImageSwapSlots bind:files mode={stableDiffusionModeOptions.mode as 'outfit'|'body'|'restore'|'inpaint'|'outpaint'} options={stableDiffusionModeOptions} onEdit={openImageModeEditor} uploadFiles={inputFilesHandler} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
-								{:else if files.length > 0}
+								{:else if editTargetLabel || files.length > 0}
 									<div
 										class="composer-attachment-strip attachment-strip mx-2 mt-2.5 mb-1 px-1 pt-1 pb-1 flex min-w-0 max-w-full items-start flex-nowrap gap-2 overflow-x-auto overflow-y-hidden"
 										dir={$settings?.chatDirection ?? 'auto'}
 										use:attachmentScroller
+										data-artifact-edit-target={editTargetLabel ? true : undefined}
 									>
+										{#if editTargetLabel}
+											<FileItem className="shrink-0" composerTile dismissible name={editTargetLabel} type="artifact-edit" size={0}
+												on:click={() => document.getElementById('chat-input')?.focus()} on:dismiss={onRemoveEditTarget} />
+										{/if}
 										{#each files as file, fileIdx (file.itemId || file.id || file)}
 											{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
 												{@const fileUrl =
 													!file.url ? '' : file.url.startsWith('data') || file.url.startsWith('http')
 														? file.url
 														: `${NEVEAI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
-												<div class="relative group group/attachment shrink-0">
+												<div class="relative group group/attachment shrink-0" use:attachmentProgressTip={progressLabel(file, $i18n.t)}>
 													<div class="relative flex items-center">
 														<Image
 															src={fileUrl}
 															attachmentLoading={true}
+															showLoadingSpinner={false}
 															alt=""
 															imageClassName="composer-image-thumbnail rounded-lg object-cover"
 														/>
@@ -2513,55 +2571,6 @@
 								{/if}
 							{/if}
 
-							{#if isCompact}
-								<div class="composer-compact-add message-input-add-control shrink-0">
-								<InputMenu
-									above={Boolean(history?.currentId)}
-									bind:files
-									{mediaAttachmentPolicy}
-									selectedModels={atSelectedModel ? [atSelectedModel.id] : selectedModels}
-									{fileUploadCapableModels}
-									uploadFilesHandler={() => {
-										filesInputElement.click();
-									}}
-									{onUpload}
-									onClose={async () => {
-										await tick();
-										const chatInput = document.getElementById('chat-input');
-										chatInput?.focus();
-									}}
-									{showWebSearchButton}
-									{showLearningButton}
-									{showFileGenerationButton}
-									{showStableDiffusionButton}
-									{showMusicGenerationButton}
-									{showVideoGenerationButton}
-									bind:selectedToolIds
-									bind:webSearchEnabled
-									bind:deepSearchEnabled
-									bind:learningEnabled
-									bind:fileGenerationEnabled
-									bind:stableDiffusionEnabled
-									bind:musicGenerationEnabled
-									bind:videoGenerationEnabled
-									bind:model3dEnabled
-									showModel3dButton={!!$config?.features?.enable_model3d_generation && $_user?.role === 'admin'}
-									{onNativeIntegrationChange}
-									onShowValves={(e) => {
-										const { type, id } = e;
-										selectedValvesItemId = id;
-										showValvesModal = true;
-									}}
-								>
-									<div
-										id="input-menu-button"
-										class="bg-transparent hover:bg-gray-100 text-gray-700 dark:text-white dark:hover:bg-gray-800 rounded-full size-8 flex justify-center items-center outline-hidden focus:outline-hidden"
-									>
-										<PlusAlt className="composer-add-icon size-5.5" />
-									</div>
-								</InputMenu>
-								</div>
-							{/if}
 
 						<div class="composer-editor {isCompact ? 'flex-1 min-w-0 px-1 flex items-center' : 'px-2.5'}" class:hidden={composerPromptHidden} inert={composerPromptHidden}>
 								<div
@@ -2671,6 +2680,10 @@
 															document.getElementById('suggestions-container');
 
 												if (keyboardEvent.key === 'Escape') {
+															if (editTargetLabel) {
+																onRemoveEditTarget();
+																return;
+															}
 															stopResponse();
 														}
 
@@ -2715,7 +2728,7 @@
 
 																if (enterPressed) {
 														keyboardEvent.preventDefault();
-																	if (!sendDisabled && canSubmitMessage) {
+																	if (!keyboardEvent.repeat && !sendDisabled && canSubmitMessage) {
 																		submitComposer();
 																	}
 																}
@@ -2741,53 +2754,9 @@
 								</div>
 							</div>
 
-							{#if isCompact}
-								<div class="composer-compact-controls self-center flex items-center gap-1.5 shrink-0 pr-1">
-									{#if showReasoningControl}
-										<ReasoningDropdown {effortBased} ongoing={!!history?.currentId} level={reasoningLevel} bind:show={showThinkingDropdown} onLevelChange={changeReasoningLevel} position={viewportDropdown} />
-									{/if}
 
-									{@render usageIndicator()}
-									{@render dictateButton()}
-									{#if offerVoice}
-										{@render voiceButton()}
-									{:else}
-									<Tooltip content={$i18n.t(responseInProgress ? 'Stop' : 'Send message')}>
-										<button
-											id="send-message-button"
-											class="grid size-8 shrink-0 place-items-center {responseInProgress ? STOP_BUTTON_COLORS : (!sendDisabled && canSubmitMessage)
-												? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
-											: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full p-0 self-center"
-										type={responseInProgress ? 'button' : 'submit'}
-										disabled={!responseInProgress && (sendDisabled || !canSubmitMessage)}
-										aria-label={$i18n.t(responseInProgress ? 'Stop' : 'Send message')}
-										on:click={() => { if (responseInProgress) stopResponse(); }}
-										>
-										{#if responseInProgress}
-												<svg viewBox="0 0 24 24" fill="currentColor" class="composer-submit-glyph size-5" aria-hidden="true"><rect x="6.25" y="6.25" width="11.5" height="11.5" rx="1.15" /></svg>
-										{:else}
-											<svg
-												xmlns="http://www.w3.org/2000/svg"
-												viewBox="0 0 16 16"
-												fill="currentColor"
-												class="composer-submit-glyph block size-5"
-											>
-												<path
-													fill-rule="evenodd"
-													d="M8 14a.75.75 0 0 1-.75-.75V4.56L4.03 7.78a.75.75 0 0 1-1.06-1.06l4.5-4.5a.75.75 0 0 1 1.06 0l4.5 4.5a.75.75 0 0 1-1.06 1.06L8.75 4.56v8.69A.75.75 0 0 1 8 14Z"
-													clip-rule="evenodd"
-												/>
-											</svg>
-										{/if}
-										</button>
-									</Tooltip>
-									{/if}
-								</div>
-							{/if}
-
-							{#if !isCompact}
 								<div
-									class="message-input-actions flex justify-between mt-2 mb-2 mx-0.5 max-w-full {stableDiffusionEnabled &&
+									class="{isCompact ? 'contents' : 'message-input-actions flex justify-between mt-2 mb-2 mx-0.5 max-w-full'} {stableDiffusionEnabled &&
 									stableDiffusionQuality === 'qwen_image_2s'
 										? 'stable-image-actions'
 										: ''} {stableDiffusionEnabled && stableDiffusionQuality === 'qwen_image_2s'
@@ -2796,9 +2765,10 @@
 									dir="ltr"
 								>
 									<div
-										class="message-input-actions-primary ml-1 self-end flex items-center flex-1 min-w-0 max-w-[80%] @container"
+										class={isCompact ? 'contents' : 'message-input-actions-primary ml-1 self-end flex items-center flex-1 min-w-0 max-w-[80%] @container'}
 									>
-										<div class="message-input-add-control shrink-0">
+										{#if !editTargetLabel}
+										<div class:composer-compact-add={isCompact} class="message-input-add-control shrink-0">
 											<InputMenu
 												above={Boolean(history?.currentId)}
 												bind:files
@@ -2845,7 +2815,9 @@
 												</div>
 											</InputMenu>
 										</div>
+										{/if}
 
+										{#if !isCompact}
 										<div class="message-input-active-controls ml-[calc(0.5rem_-_1px)] flex min-w-0 gap-1.5">
 											{#if (selectedToolIds ?? []).length > 0}
 												<Tooltip
@@ -3211,13 +3183,11 @@
 												{/if}
 											{/if}
 										</div>
+										{/if}
 									</div>
 									<div
-										class="message-input-actions-secondary self-end flex mr-1 shrink-0 gap-1.5"
+										class={isCompact ? 'composer-compact-controls self-center flex items-center gap-1.5 shrink-0 pr-1' : 'message-input-actions-secondary self-end flex shrink-0 gap-1.5'}
 									>
-										{#if (selectedToolIds ?? []).length > 0 || ($terminalServers ?? []).some((s) => s.url)}
-											<TerminalMenu bind:show={showTools} />
-										{/if}
 										{#if showReasoningControl}
 											<ReasoningDropdown {effortBased} ongoing={!!history?.currentId} level={reasoningLevel} bind:show={showThinkingDropdown} onLevelChange={changeReasoningLevel} position={viewportDropdown} />
 										{/if}
@@ -3267,7 +3237,8 @@
 														canSubmitMessage
 															? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
 															: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full self-center"
-														type="submit"
+													type="submit"
+													aria-label={$i18n.t('Send message')}
 													disabled={sendDisabled || !canSubmitMessage}
 													>
 														{#if uploadPending}
@@ -3292,7 +3263,6 @@
 										{/if}
 									</div>
 								</div>
-							{/if}
 
 							
 						</div>
@@ -3322,6 +3292,10 @@
 	}
 
 	.chat-input-scroll { overscroll-behavior-y: contain; overflow-anchor: none; }
+	/* Match line advances to scroll increments so the last baseline stays still at overflow. */
+	:global(#message-input-container.flex-col) .chat-input-scroll :global(#chat-input p) {
+		line-height: round(nearest, 1.7em, 1px);
+	}
 	:global(#message-input-container.flex-col) > .composer-editor { padding-inline-end: 0.375rem; }
 	.composer-editor:global(.composer-text-scrolled) .chat-input-scroll {
 		/* Fade into the actual composer surface without tinting it or masking the scrollbar. */
@@ -3366,10 +3340,11 @@
 		color: var(--color-gray-200, #e5e7eb);
 	}
 	@media (min-width: 768px) {
-		.message-input-actions { height: 36px; align-items: center; }
+		.message-input-actions { min-height: 36px; align-items: center; }
+		.message-input-actions-secondary { margin-inline-end: 0.25rem; }
 		.message-input-active-controls { height: 36px; align-items: center; }
 		.composer-compact-add { display: flex; align-items: center; height: 36px; }
-		:global(#message-input-container.flex-row > :has(#input-menu-button)) {
+		.composer-compact-add {
 			margin-inline-start: 0.375rem;
 		}
 		.composer-compact-controls { padding-right: 0.375rem; }
@@ -3417,7 +3392,9 @@
 		margin: 0;
 	}
 	.message-input-actions-primary, .message-input-actions-secondary { align-self: center; align-items: center; }
+	:is(.composer-compact-controls, .message-input-actions-secondary) { column-gap: calc(0.375rem - 2px); }
 	.message-input-add-control { display: flex; align-items: center; }
+	.composer-compact-add { order: -1; }
 	.message-input-active-controls > button { translate: none; }
 	@media (max-width: 767px) {
 		:global(#message-input-container) {
@@ -3448,7 +3425,6 @@
 			grid-row: 2;
 			justify-content: flex-end;
 			min-width: 0;
-			gap: 0.375rem;
 			padding-right: 0;
 			align-items: center;
 		}
@@ -3498,7 +3474,7 @@
 		.message-input-actions .message-input-add-control { grid-column: 1; grid-row: 1; align-self: center; }
 		.message-input-actions .message-input-add-control { display: flex; align-items: center; }
 		.message-input-actions .message-input-active-controls > button { translate: none; }
-		.message-input-actions-secondary { grid-column: 3; grid-row: 1; justify-self: end; align-self: center; margin-right: 0.25rem; align-items: center; min-width: 0; max-width: 100%; }
+		.message-input-actions-secondary { grid-column: 3; grid-row: 1; justify-self: end; align-self: center; align-items: center; min-width: 0; max-width: 100%; }
 		.message-input-actions-secondary :global(#thinking-dropdown-container) { min-width: 38px; flex: 0 0 38px; }
 		.message-input-actions-secondary :global(#thinking-dropdown-container > button) { min-width: 38px; max-width: 38px; }
 		.message-input-actions-secondary :global(#thinking-dropdown-container > button > span:not([data-acceleration-icon])) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3529,17 +3505,6 @@
 			justify-content: center;
 		}
 		.message-input-active-controls button { min-height: 38px; white-space: nowrap; }
-		.message-input-actions:has(#video-mode-dropdown-container) .message-input-active-controls {
-			flex-wrap: wrap;
-			overflow: visible;
-			row-gap: 0;
-		}
-		.message-input-actions:has(#video-mode-dropdown-container) .message-input-add-control {
-			align-self: start;
-		}
-		.message-input-actions:has(#video-mode-dropdown-container) .message-input-actions-secondary {
-			align-self: end;
-		}
 		:global([data-composer-root] button.invisible) { visibility: visible; }
 		.stable-image-actions .image-quality-control { flex: 0 0 auto; }
 		.stable-image-actions .image-resolution-control { flex: 0 0 auto; }
@@ -3554,10 +3519,7 @@
 		.image-quality-control > button { max-width: 100%; }
 		.image-quality-control > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 		.image-quality-control svg { flex-shrink: 0; }
-		:global([data-token-usage-trigger]) { flex-shrink: 0; white-space: nowrap; min-height: 40px; }
-		:global([data-token-usage-trigger] > div:first-child) { align-items: center; }
-		:global([data-token-usage-trigger] > div:first-child > svg) { width: 20px; height: 20px; }
-		:global([data-token-usage-trigger] > div:first-child > span) { font-size: 12px; }
+		:global([data-token-usage-trigger]) { width: 40px; height: 40px; }
 	}
 	@media (max-width: 380px) {
 		:global(#message-input-container:has([data-token-usage-trigger]) .reasoning-mode-name) { display: none; }

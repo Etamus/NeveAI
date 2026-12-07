@@ -9,12 +9,20 @@ import {
 import {
 	getConversationArtifacts,
 	extractArtifactResults,
+	messageArtifacts,
+	artifactOwnerId, ownsGeneratedPreview,
 	type ArtifactResult
 } from './artifactResults';
 import { downloadChatFile } from '$lib/utils/chatFileSave';
+import { exportArtifact } from './artifacts/export';
+import { isProjectAgentTurn } from './chatIntegration';
+import { get } from 'svelte/store';
 
 export function openArtifactPreview(artifact: ArtifactResult, history: any) {
-	const entries = getConversationArtifacts(history);
+	const message = history?.messages?.[artifactOwnerId(artifact)];
+	if (message?.role !== 'assistant' || isProjectAgentTurn(history.messages[message.parentId], message)) return;
+	if (artifact.generatedFile && !ownsGeneratedPreview(message, artifact)) return;
+	const entries = getConversationArtifacts(history, get(artifactContents) ?? []).filter(item => !artifact.generatedFile || item.id !== artifact.id);
 	if (!entries.some((entry) => entry.id === artifact.id)) entries.push(artifact);
 	artifactSelection.set(artifact.id);
 	artifactContents.set(entries);
@@ -25,11 +33,11 @@ export function openArtifactPreview(artifact: ArtifactResult, history: any) {
 }
 
 export function previewArtifactCode(code: string, messageId: string, history: any, language = 'html') {
-	const existing = getConversationArtifacts(history, [], `${messageId}:html`).find(
-		(entry) =>
-			entry.id.startsWith(`${messageId}:`) &&
-			(entry.content.includes(code) || entry.rawHtml?.includes(code) || entry.files?.some(file => file.content.includes(code)))
-	);
+	const message = history?.messages?.[messageId];
+	if (message?.role !== 'assistant' || isProjectAgentTurn(history.messages[message.parentId], message)) return;
+	const entries = messageArtifacts(history, message);
+	const existing = entries.find(entry => entry.content.includes(code) || entry.rawHtml?.includes(code) ||
+		entry.files?.some(file => file.content.includes(code)));
 	const type = /^\s*<svg\b/i.test(code) ? 'svg' : language;
 	const artifact =
 		existing ?? extractArtifactResults(`\`\`\`${type}\n${code}\n\`\`\``, messageId)[0];
@@ -41,7 +49,9 @@ export function previewArtifactCode(code: string, messageId: string, history: an
 
 export function downloadArtifact(artifact: ArtifactResult) {
 	return downloadChatFile(artifact.filename, async () => {
-		const content = artifact.type === 'svg' ? artifact.content : await (await import('./artifacts/export')).exportArtifact(artifact);
-		return new Blob([content], {type: artifact.type === 'svg' ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8'});
+		const content = artifact.generatedFile ? artifact.generatedFile.path
+			? artifact.files?.find(file => file.path === artifact.generatedFile.path)?.content ?? artifact.content
+			: artifact.content : artifact.type === 'svg' ? artifact.content : await exportArtifact(artifact);
+		return new Blob([content], {type: artifact.generatedFile?.mime ?? (artifact.type === 'svg' ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8')});
 	});
 }

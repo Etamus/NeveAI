@@ -13,7 +13,7 @@ export const getSelectionActionParams = (params: Record<string, unknown> = {}, m
 	const customParams = custom && typeof custom === 'object' && !Array.isArray(custom)
 		? {...custom as Record<string, unknown>} : null;
 	if (customParams) {
-		for (const key of ['reasoning_mode', 'reasoning_extended', 'reasoning_unlimited', 'no_think', 'reasoning_effort']) delete customParams[key];
+		for (const key of ['reasoning_mode', 'reasoning_extended', 'reasoning_unlimited', 'reasoning_maximum', 'no_think', 'reasoning_effort']) delete customParams[key];
 	}
 	return {
 		...params,
@@ -21,6 +21,7 @@ export const getSelectionActionParams = (params: Record<string, unknown> = {}, m
 		reasoning_mode: 'quick',
 		reasoning_extended: false,
 		reasoning_unlimited: false,
+		reasoning_maximum: false,
 		no_think: !effort,
 		...(effort ? {reasoning_effort: 'low'} : {})
 	};

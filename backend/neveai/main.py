@@ -1064,6 +1064,16 @@ async def chat_completion(
         runtime_id = getattr(model_info, "base_model_id", None) or form_data["model"]
         local = model.get("owned_by") == "llamacpp" and not model_item.get("direct")
         features = form_data.get("features") or {}
+        if features.get("artifact_edit"):
+            if not local or integration or not runtime_id.startswith("local/"):
+                raise ValueError("Selecione uma LLM local para editar o arquivo.")
+            if any(v for k, v in features.items() if k != "artifact_edit") or form_data.get("tool_ids"):
+                raise ValueError("A edição não pode ser combinada com outras integrações.")
+            from neveai.utils.artifact_edit import edit_target, node_executable
+            edit_target(form_data.get("artifact_edit"))
+            await asyncio.to_thread(node_executable)
+        elif "artifact_edit" in form_data:
+            raise ValueError("Pedido de edição inválido.")
         standalone = any(features.get(k) for k in ("stable_diffusion", "video_generation", "model3d_generation"))
         chat_hardware.check_chat_submission(not standalone)
         plan, signature = llamacpp.chat_load_plan(runtime_id, requested_profile) if local and not standalone else (None, None)
@@ -1195,16 +1205,21 @@ async def chat_completion(
                 await queue_status(True)
             if plan:
                 await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
-            form_data, metadata, events = await process_chat_payload(
-                request, form_data, user, metadata, model
-            )
+            if features.get("artifact_edit"):
+                # No chat tools, RAG, web services or user-configured middleware in this path.
+                from neveai.utils.artifact_edit import edit_completion
+                events = []
+                response = await edit_completion(request, form_data, metadata, runtime_id, user.id, background)
+            else:
+                form_data, metadata, events = await process_chat_payload(
+                    request, form_data, user, metadata, model
+                )
 
-            # If a handler already emitted the full response (e.g. Stable Diffusion),
-            # skip the LLM call entirely.
-            if metadata.get("skip_llm"):
-                return
+                # A media handler may already have emitted the entire response.
+                if metadata.get("skip_llm"):
+                    return
 
-            response = await chat_completion_handler(request, form_data, user)
+                response = await chat_completion_handler(request, form_data, user)
             if metadata.get("chat_id") and metadata.get("message_id"):
                 try:
                     if not metadata["chat_id"].startswith("local:"):
@@ -1220,7 +1235,7 @@ async def chat_completion(
                     pass
 
             ctx = build_chat_response_context(
-                request, form_data, user, model, metadata, tasks, events
+                request, form_data, user, model, metadata, None if features.get("artifact_edit") else tasks, events
             )
 
             result = await process_chat_response(response, ctx)
@@ -1283,6 +1298,8 @@ async def chat_completion(
                     )
                 except Exception as emit_error:
                     log.debug(f"Error emitting chat failure: {emit_error}")
+            if features.get("artifact_edit") and not background:
+                raise HTTPException(status_code=422, detail=str(e)) from e
         finally:
             if ticket is not None:
                 chat_hardware.release(ticket)
@@ -1658,6 +1675,19 @@ async def update_download_state(user=Depends(get_admin_user)):
 async def prepare_app_update(form: UpdateDownloadForm, user=Depends(get_admin_user)):
     try:
         return await _prepared_updates.start(form.targets, user.id)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+class UpdateCancelForm(BaseModel):
+    id: str
+    target: str
+
+
+@app.post("/api/updater/cancel")
+async def cancel_prepared_update(form: UpdateCancelForm, user=Depends(get_admin_user)):
+    try:
+        return await _prepared_updates.cancel(form.id, form.target, user.id)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

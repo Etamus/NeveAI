@@ -45,7 +45,7 @@
 	setContext('streaming-text-paint', paintContext);
 	const scheduler = createStreamingMarkdownScheduler(() => {
 		const processed = replaceTokens(processResponseContent(snapshot), modelName, userName);
-		const parsed = parse(repairActive ? prepareStreamingMarkdown(processed) : processed);
+		const parsed = parse(repairActive ? prepareStreamingMarkdown(processed) : processed, repairActive);
 		const next = repairActive ? stabilizeStreamingBlocks(parsed, snapshot) : parsed;
 		paintContext.suppress = repairActive && changesVisibleStructure(tokens, next);
 		tokens = next;

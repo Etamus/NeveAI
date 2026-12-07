@@ -361,6 +361,7 @@
 				? 'bg-gray-100 dark:bg-gray-800 selected'
 				: selected
 					? 'bg-gray-100 dark:bg-gray-800 selected'
+					: chatMenuOpen ? 'bg-gray-100 dark:bg-gray-800 selected'
 					: mouseOver ? 'bg-gray-100 dark:bg-gray-800' : ''}  whitespace-nowrap text-ellipsis"
 			href="/c/{id}"
 			on:click={() => {

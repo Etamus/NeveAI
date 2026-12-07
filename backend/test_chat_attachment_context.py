@@ -71,5 +71,56 @@ class PastedPromptTests(unittest.TestCase):
                 self.assertEqual(messages[0]["content"], text)
 
 
+class InlineClipboardTests(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from neveai.utils import middleware
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "original.txt"
+        self.dashboard = "  <html>\r\n" + "".join(f"  <section>{i}</section>\r\n" for i in range(2428)) + "</html>\n"
+        path.write_bytes(self.dashboard.encode())
+        self.ref = {"id": "paste", "pastedText": True, "type": "file"}
+        owner = SimpleNamespace(id="owner")
+        record = SimpleNamespace(path=str(path), filename="Texto colado.txt", data={"content": "indexed"})
+        db = patch.object(middleware.Files, "get_file_by_id_and_user_id",
+                          side_effect=lambda fid, uid: record if (fid, uid) == ("paste", "owner") else None)
+        storage = patch.object(middleware.Storage, "get_file", side_effect=lambda p: p)
+        self.lookup = db.start()
+        storage.start()
+        self.addCleanup(db.stop)
+        self.addCleanup(storage.stop)
+        self.apply = lambda messages, parent=None: middleware._inline_clipboard_turns(messages, parent, owner)
+
+    def test_long_dashboard_equals_direct_input(self):
+        for instruction in ("Melhore esse dash visualmente", ""):
+            message = {"role": "user", "content": instruction}
+            ordinary = {"type": "file", "id": "pdf"}
+            consumed = self.apply([message], {"files": [self.ref, ordinary, self.ref]})
+            self.assertEqual(consumed, {"paste"})
+            self.assertEqual(message["content"], (instruction + "\n\n" if instruction else "") + self.dashboard)
+
+    def test_history_and_multimodal_followup(self):
+        image = {"type": "image_url", "image_url": {"url": "local"}}
+        msgs = [{"role": "user", "files": [self.ref], "content": [{"type": "text", "text": "Veja"}, image]},
+                {"role": "assistant", "content": "OK"}, {"role": "user", "content": "E as cores?"}]
+        self.apply(msgs)
+        self.assertEqual(msgs[0]["content"], [{"type": "text", "text": "Veja\n\n" + self.dashboard}, image])
+        self.assertEqual(msgs[-1]["content"], "E as cores?")
+
+    def test_focused_retrieval_and_normal_file_are_unchanged(self):
+        message = {"role": "user", "content": "Resumo", "files": [
+            {**self.ref, "_contextManuallySet": True}, {"id": "pdf", "type": "file", "name": "Texto colado.txt"}]}
+        self.assertEqual(self.apply([message]), set())
+        self.lookup.assert_not_called()
+        self.assertEqual(message["content"], "Resumo")
+
+    def test_inaccessible_paste_does_not_silently_send_empty_prompt(self):
+        with self.assertRaises(ValueError):
+            self.apply([{"role": "user", "content": "", "files": [{**self.ref, "id": "unowned"}]}])
+
+
 if __name__ == "__main__":
     unittest.main()

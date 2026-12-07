@@ -104,7 +104,7 @@ class VectorSearchRetriever(BaseRetriever):
         run_manager: CallbackManagerForRetrieverRun,
     ) -> list[Document]:
         embedding = await self.embedding_function(query, RAG_EMBEDDING_QUERY_PREFIX)
-        result = VECTOR_DB_CLIENT.search(
+        result = await asyncio.to_thread(VECTOR_DB_CLIENT.search,
             collection_name=self.collection_name,
             vectors=[embedding],
             limit=self.top_k,
@@ -216,8 +216,13 @@ async def query_doc_with_hybrid_search(
         EnsembleRetriever,
     )
     from neveai.retrieval.bm25_cache import create_bm25_retriever
+    from neveai.retrieval.document_encoder import is_file_index
 
     try:
+        if is_file_index(collection_name):
+            from neveai.retrieval.file_search import compatible_embedding_function
+            collection = await asyncio.to_thread(VECTOR_DB_CLIENT.client.get_collection, name=collection_name)
+            embedding_function = compatible_embedding_function(collection, embedding_function)
         # First check if collection_result has the required attributes
         if (
             not collection_result
@@ -275,21 +280,21 @@ async def query_doc_with_hybrid_search(
                 id_key=CHUNK_HASH_KEY,
             )
 
-        compressor = RerankCompressor(
-            embedding_function=embedding_function,
-            top_n=k_reranker,
-            reranking_function=reranking_function,
-            r_score=r,
-        )
-
-        compression_retriever = ContextualCompressionRetriever(
-            base_compressor=compressor, base_retriever=ensemble_retriever
-        )
-
-        result = await compression_retriever.ainvoke(query)
-
-        distances = [d.metadata.get("score") for d in result]
-        documents = [d.page_content for d in result]
+        if reranking_function is None and not r:
+            result = (await ensemble_retriever.ainvoke(query))[:min(k, k_reranker)]
+            distances = [13 / (13 + i) for i in range(len(result))]
+        else:
+            compressor = RerankCompressor(
+                embedding_function=embedding_function, top_n=k_reranker,
+                reranking_function=reranking_function, r_score=r,
+            )
+            result = await ContextualCompressionRetriever(
+                base_compressor=compressor, base_retriever=ensemble_retriever
+            ).ainvoke(query)
+            distances = [d.metadata.get("score") for d in result]
+        originals = ({_content_hash(text): text for text in collection_result.documents[0]}
+                     if enable_enriched_texts else {})
+        documents = [originals.get(d.metadata.get(CHUNK_HASH_KEY), d.page_content) for d in result]
         metadatas = [d.metadata for d in result]
 
         # retrieve only min(k, k_reranker) items, sort and cut by distance if k < k_reranker
@@ -410,8 +415,24 @@ async def query_collection(
     queries: list[str],
     embedding_function,
     k: int,
+    *,
+    file_weight=None,
+    query_vectors=None,
 ) -> dict:
+    from neveai.retrieval.document_encoder import is_file_index
+    from neveai.retrieval.file_search import search_file
     results = []
+    query_vectors = {} if query_vectors is None else query_vectors
+    for name in collection_names:
+        if is_file_index(name):
+            try:
+                results.append(await search_file(VECTOR_DB_CLIENT, name, queries, embedding_function, k,
+                                                 lexical_weight=file_weight, query_vectors=query_vectors))
+            except Exception as exc:
+                log.warning("File retrieval unavailable: %s", type(exc).__name__)
+    collection_names = [name for name in collection_names if not is_file_index(name)]
+    if not collection_names:
+        return merge_and_sort_query_results(results, k=k)
     error = False
 
     def process_query_collection(collection_name, query_embedding):
@@ -469,9 +490,31 @@ async def query_collection_with_hybrid_search(
     r: float,
     hybrid_bm25_weight: float,
     enable_enriched_texts: bool = False,
+    query_vectors=None,
 ) -> dict:
+    from neveai.retrieval.document_encoder import is_file_index
+    from neveai.retrieval.file_search import search_file
     results = []
     error = False
+    if reranking_function is None and not r and not enable_enriched_texts:
+        query_vectors = {} if query_vectors is None else query_vectors
+        remaining = []
+        for name in collection_names:
+            if not is_file_index(name):
+                remaining.append(name)
+                continue
+            try:
+                results.append(await search_file(VECTOR_DB_CLIENT, name, queries, embedding_function,
+                                                 min(k, k_reranker), lexical_weight=hybrid_bm25_weight,
+                                                 query_vectors=query_vectors))
+            except Exception as exc:
+                log.warning("File hybrid retrieval unavailable: %s", type(exc).__name__)
+                error = True
+        collection_names = remaining
+        if not collection_names:
+            if error and not results:
+                raise RuntimeError("Hybrid document retrieval unavailable")
+            return merge_and_sort_query_results(results, k=k)
     # Fetch collection data once per collection sequentially
     # Avoid fetching the same data multiple times later
     collection_results = {}
@@ -579,6 +622,18 @@ async def get_sources_from_items(
 
     extracted_collections = []
     query_results = []
+    query_vectors = {}  # Reuse each query embedding across attachments in this request only.
+    file_access = {}
+
+    async def readable_file(file_id):
+        if user is not None and user.role == "admin":
+            return True
+        if not user or not file_id:
+            return False
+        if file_id not in file_access:
+            from neveai.utils.access_control.files import has_access_to_file
+            file_access[file_id] = await asyncio.to_thread(has_access_to_file, file_id, "read", user)
+        return file_access[file_id]
 
     for item in items:
         query_result = None
@@ -675,14 +730,15 @@ async def get_sources_from_items(
                             ]
                         ],
                     }
-                elif item.get("id"):
-                    file_object = Files.get_file_by_id(item.get("id"))
+                elif item.get("id") and await readable_file(item["id"]):
+                    file_object = await asyncio.to_thread(Files.get_file_by_id, item["id"])
                     if file_object:
                         query_result = {
                             "documents": [[file_object.data.get("content", "")]],
                             "metadatas": [
                                 [
                                     {
+                                        **((file_object.data or {}).get("metadata") or {}),
                                         "file_id": item.get("id"),
                                         "name": file_object.filename,
                                         "source": file_object.filename,
@@ -693,7 +749,8 @@ async def get_sources_from_items(
             else:
                 # Fallback to collection names
                 if item.get("legacy"):
-                    collection_names.append(f"{item['id']}")
+                    if await readable_file(item["id"]):
+                        collection_names.append(f"{item['id']}")
                 else:
                     collection_names.append(f"file-{item['id']}")
 
@@ -767,6 +824,8 @@ async def get_sources_from_items(
         # Fallback to collection names and vector search the collections
         if query_result is None and collection_names:
             collection_names = set(collection_names).difference(extracted_collections)
+            collection_names = [name for name in collection_names
+                                if not name.startswith("file-") or await readable_file(name[5:])]
             if not collection_names:
                 log.debug(f"skipping {item} as it has already been extracted")
                 continue
@@ -789,6 +848,7 @@ async def get_sources_from_items(
                                 k_reranker=k_reranker,
                                 r=r,
                                 hybrid_bm25_weight=hybrid_bm25_weight,
+                                query_vectors=query_vectors,
                                 enable_enriched_texts=request.app.state.config.ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS,
                             )
                         except Exception as e:
@@ -803,13 +863,20 @@ async def get_sources_from_items(
                             queries=queries,
                             embedding_function=embedding_function,
                             k=k,
+                            query_vectors=query_vectors,
                         )
             except Exception as e:
                 log.exception(e)
 
             extracted_collections.extend(collection_names)
 
-        if query_result:
+        if query_result and any(query_result.get("documents") or []):
+            if item.get("type") == "file" and len(query_result["documents"][0]) == 1:
+                from neveai.retrieval.pdf_pages import PAGE_MAP, source_pages
+                first = (query_result.get("metadatas") or [[]])[0]
+                if first and isinstance(first[0], dict) and PAGE_MAP in first[0]:
+                    docs, tags = source_pages(query_result["documents"][0], first[0])
+                    query_result.update(documents=[docs], metadatas=[tags])
             if "data" in item:
                 del item["data"]
             query_results.append({**query_result, "file": item})

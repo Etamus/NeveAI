@@ -131,7 +131,7 @@ def set_faster_whisper_model(model: str, auto_update: bool = False):
         return WhisperModel(**options)
 
 
-def _transcription_blocks(file_path, block_seconds=600):
+def _transcription_blocks(file_path, block_seconds=600, *, container_format=None, on_duration=None):
     """Decode once, yielding bounded mono PCM views for synchronous consumption."""
     import av
     import numpy as np
@@ -160,7 +160,10 @@ def _transcription_blocks(file_path, block_seconds=600):
                     used -= cut
                     pcm[:used] = pcm[cut:].copy()
 
-    with av.open(file_path) as source:
+    options = {"protocol_whitelist": "file"} if container_format else {}
+    with av.open(file_path, format=container_format, options=options) as source:
+        if on_duration and source.duration:
+            on_duration(source.duration / av.time_base)
         for frame in source.decode(audio=0):
             yield from append(resampler.resample(frame))
         yield from append(resampler.resample(None))
@@ -169,11 +172,19 @@ def _transcription_blocks(file_path, block_seconds=600):
 
 
 def transcribe(
-    request: Request, file_path: str, metadata: Optional[dict] = None, user=None
+    request: Request, file_path: str, metadata: Optional[dict] = None, user=None, *, container_format=None
 ) -> dict:
+    from neveai.retrieval.upload_progress import extraction_progress
     results = []
+    duration = elapsed = 0.0
+
+    def set_duration(value):
+        nonlocal duration
+        duration = value
+
     try:
         with _transcription_slot:
+            extraction_progress(4)
             if request.app.state.faster_whisper_model is None:
                 request.app.state.faster_whisper_model = set_faster_whisper_model(
                     request.app.state.config.WHISPER_MODEL
@@ -182,12 +193,19 @@ def transcribe(
             if model is None:
                 raise RuntimeError("O modelo local de transcricao nao pode ser carregado")
             language = (metadata or {}).get("language") or WHISPER_LANGUAGE
-            for samples in _transcription_blocks(file_path):
+            for samples in _transcription_blocks(file_path, container_format=container_format, on_duration=set_duration):
+                extraction_progress(7)
                 segments, _ = model.transcribe(
                     samples, beam_size=5, vad_filter=WHISPER_VAD_FILTER,
                     language=language, multilingual=WHISPER_MULTILINGUAL,
                 )
-                text = "".join(segment.text for segment in segments).strip()
+                words = []
+                for segment in segments:
+                    words.append(segment.text)
+                    if duration > 0:
+                        extraction_progress(7 + int(17 * min(1, (elapsed + segment.end) / duration)))
+                elapsed += len(samples) / 16000
+                text = "".join(words).strip()
                 if text:
                     results.append(text)
         result = {"text": " ".join(results)}

@@ -98,7 +98,7 @@ try {
 
    const update = page.locator(updateSelector);
    const toggle = page.getByRole('switch', { name: label, exact: true });
-   const aboutUpdate = page.locator('#tab-updates button').filter({ hasText: /^Atualizar agora$/ });
+   const aboutUpdate = page.locator('#tab-updates').getByRole('button',{name:/Atualizar agora/}).first();
    async function open(tab = 'updates') {
     await page.evaluate(tab => window.__updatePreferenceFixture.open(tab), tab);
     await page.locator(tab === 'about' ? '#tab-about' : '#update-notifications-label').waitFor({ state: 'visible' });
@@ -223,9 +223,8 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await aboutUpdate.waitFor({ state: 'visible' });
     await page.waitForFunction(target => {
-     const heading=document.querySelector('#tab-updates h3')?.textContent || '';
-     const llama=document.querySelector('[data-update-component="llama"]');
-     return heading.includes('v3.0.21')===(target!=='runtime') && Boolean(llama)===(target!=='project');
+     const hasAction=id=>Boolean(document.querySelector('[data-update-component="'+id+'"] .update-action'));
+     return hasAction('neve')===(target!=='runtime') && hasAction('llama')===(target!=='project');
     }, next);
     assert(await aboutUpdate.isEnabled());
     await screenshot(`about-disabled-${next}`);

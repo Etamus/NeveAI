@@ -7,7 +7,24 @@ import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 const server = createServer(sirv('build', { single: true }));
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({executablePath:process.env.TEST_BROWSER});
-async function verifyMerged(popup, indicator, ratio, color, ownRatio = ratio) {
+const arcFill = el => 1 - Number(el.getAttribute('stroke-dashoffset')) / Number(el.getAttribute('stroke-dasharray'));
+async function verifySplit(popup, indicator, free, shared) {
+	for (const arc of await indicator.locator('[data-token-remaining-arc], [data-token-shared-arc]').all()) {
+		assert(await arc.evaluate(el => {
+			const matrix = el.getScreenCTM();
+			const start = el.getPointAtLength(0).matrixTransform(matrix);
+			const quarter = el.getPointAtLength(el.getTotalLength() / 4).matrixTransform(matrix);
+			return quarter.x < start.x && quarter.y > start.y;
+		}), 'both fills must run from twelve to nine o’clock, leaving the right side empty first');
+	}
+	const solid = await indicator.locator('[data-token-remaining-arc]').evaluate(arcFill);
+	const blueEnd = await indicator.locator('[data-token-shared-arc]').evaluate(arcFill);
+	assert(Math.abs(solid - free) < 0.0001);
+	assert(Math.abs(blueEnd - solid - shared) < 0.0001, 'blue must begin at the end of the remaining arc');
+	const bar = await popup.locator('div[aria-hidden="true"]').evaluate(el => [...el.children].map(c => parseFloat(c.style.width)/100));
+	assert(Math.abs(solid - bar[0]) < 0.0001 && Math.abs(blueEnd - solid - bar[1]) < 0.0001);
+}
+async function verifyMerged(popup, indicator, ratio, color) {
 	assert.equal(await popup.locator('[data-token-shared-segment]').count(), 0);
 	assert.equal(await indicator.locator('[data-token-shared-arc]').count(), 0);
 	const fill = await popup.locator('div[aria-hidden="true"]').evaluate(el => ({
@@ -15,10 +32,11 @@ async function verifyMerged(popup, indicator, ratio, color, ownRatio = ratio) {
 	}));
 	assert(Math.abs(fill.width - (1-ratio)*100) < 0.01);
 	assert.equal(fill.color, {'#6b7280':'','#f59e0b':'rgb(245, 158, 11)','#ef4444':'rgb(239, 68, 68)'}[color]);
-	const ring = indicator.locator('circle[stroke-linecap]');
+	const ring = indicator.locator('[data-token-remaining-arc]');
 	assert.equal(await ring.getAttribute('stroke'),color);
-	const arc = await ring.evaluate(el => 1 - Number(el.getAttribute('stroke-dashoffset'))/Number(el.getAttribute('stroke-dasharray')));
-	assert(Math.abs(arc-ownRatio)<0.0001);
+	const arc = await ring.evaluate(arcFill);
+	assert(Math.abs(arc - fill.width / 100) < 0.0001);
+	if (ratio === 1) assert.equal(await ring.getAttribute('stroke-linecap'), 'butt', 'empty ring must not show an endpoint dot');
 }
 try {
 	const page = await browser.newPage({locale:'pt-BR'});
@@ -34,6 +52,8 @@ try {
 		const others = id === 'length' ? 5794 : 400;
 		const reply = {id:'reply',role:'assistant',parentId:'ask',childrenIds:[],model,done:true,content:'Texto preservado.',usage:{context_window:8192,total_tokens:350,last_shared_tokens:others},...extra};
 		if (id === 'limit') reply.usage.peak_context_tokens = 8096;
+		if (id === 'legacy') reply.usage.tokens_per_second = 12;
+		else if (id !== 'failure') reply.usage.prompt_tokens = 15;
 		await page.route('**/api/v1/chats/'+id, r => r.fulfill({json:{id,chat:{models:[model],history:{currentId:'reply',messages:{
 			ask:{id:'ask',role:'user',parentId:null,childrenIds:['reply'],content:'Teste'},reply
 		}}}}}));
@@ -43,17 +63,46 @@ try {
 		assert.equal(await row.locator('[class*="bg-red-600/10"]').count(),red ? 1 : 0);
 		assert(!(await row.innerText()).includes('Opa!'));
 		if (reply.content) assert((await row.innerText()).includes(reply.content));
-		await page.locator('[data-token-usage-trigger]:visible').first().hover();
+		if (id === 'failure') {
+			assert.equal(await page.locator('[data-token-usage-trigger]').count(),0,'total and capacity alone must not show the indicator');
+			continue;
+		}
+		const button = page.locator('button[data-token-usage-trigger]:visible').first();
+		if (id === 'legacy') {
+			await button.hover();
+			await page.getByRole('tooltip').filter({hasText:'Uso restante · 0%'}).waitFor();
+			assert.equal(await page.locator('[data-token-usage-popup]').count(),0);
+			assert.equal(await button.evaluate(el => getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+		}
+		await button.click();
 		const meter = page.locator('[data-token-usage-popup]:visible');
 		const cutoff = ['limit','legacy'].includes(id);
+		await meter.getByText(id === 'legacy' ? 'Tokens/s' : 'Entrada',{exact:true}).waitFor();
+		assert.equal(await meter.getByText(id === 'legacy' ? 'Entrada' : 'Tokens/s',{exact:true}).count(),0);
 		await meter.getByText(cutoff ? '0%' : '96%',{exact:true}).waitFor({timeout:4000});
 		await verifyMerged(meter,page.locator('[data-token-usage-trigger]:visible').first(),
 			cutoff ? 1 : 350/8192, cutoff ? '#ef4444' : '#6b7280');
 		const value = meter.getByText((cutoff ? '8.2K' : '350') + ' / 8.2K',{exact:true});
 		const barColor = await meter.locator('div[aria-hidden="true"]').evaluate(el=>getComputedStyle(el.firstElementChild).backgroundColor);
-		assert.equal(await value.locator('span').evaluate(el=>getComputedStyle(el).color),await value.evaluate(el=>getComputedStyle(el).color));
-		assert.notEqual(await value.evaluate(el=>getComputedStyle(el).color),barColor);
+		const muted = await meter.getByText('Contexto',{exact:true}).evaluate(el=>getComputedStyle(el).color);
+		assert.equal(await value.evaluate(el=>getComputedStyle(el).color), muted);
+		assert.notEqual(await value.locator('span').evaluate(el=>getComputedStyle(el).color), muted);
+		assert.equal(await meter.getByText('Uso restante',{exact:true}).evaluate(el=>getComputedStyle(el.nextElementSibling).color),barColor);
 		assert.equal(await meter.getByText('Compartilhado',{exact:true}).count(),0);
+		if (id === 'legacy') {
+			await page.mouse.move(1,1);
+			await meter.getByText('Contexto',{exact:true}).click();
+			assert.equal(await button.getAttribute('aria-expanded'),'true');
+			await button.click();
+			await meter.waitFor({state:'detached'});
+			await button.press('Enter');
+			await meter.waitFor();
+			await page.keyboard.press('Escape');
+			await meter.waitFor({state:'detached'});
+			await button.click();
+			await page.locator('#chat-input').click();
+			await meter.waitFor({state:'detached'});
+		}
 	}
 	console.log('PASS: legacy and persisted context limits, empty and partial replies, distinct output cutoff and unrelated errors.');
 	let socket;
@@ -75,12 +124,13 @@ try {
 	await page.route('**/api/tasks/chat/peer', r => r.fulfill({json:{task_ids:['running']}}));
 	await page.goto('http://127.0.0.1:'+server.address().port+'/c/meter');
 	const indicator = page.locator('[data-token-usage-trigger]:visible').first();
-	await indicator.hover();
 	const popup = page.locator('[data-token-usage-popup]:visible');
-	await popup.waitFor();
+	await page.locator('#message-a:visible').waitFor();
+	assert.equal(await indicator.count(),0);
 	const send = (chat_id,data) => socket.send('42'+JSON.stringify(['events',{chat_id,message_id:chat_id==='peer'?'pa':'a',data:{type:'chat:completion',data}}]));
 	const reading = (n, input=34, speed=180) => ({model,usage:{context_window:8192,total_tokens:n,prompt_tokens:input,tokens_per_second:speed}});
 	send('meter',reading(300));
+	await indicator.click();
 	await popup.getByText('300 / 8.2K',{exact:true}).waitFor({timeout:1000});
 	send('peer',reading(400,22,99));
 	const shared = popup.getByText('Compartilhado',{exact:true});
@@ -96,13 +146,16 @@ try {
 	};
 	await verify(300,'91%');
 	assert.equal(await indicator.locator('svg circle').count(),3);
+	await verifySplit(popup,indicator,1-700/8192,400/8192);
 	send('peer',{done:true});
 	send('meter',reading(320));
 	await verify(320,'96%',null);
 	await verifyMerged(popup,indicator,320/8192,'#6b7280');
 	const usedColor = () => popup.getByText('Contexto',{exact:true}).evaluate(el=>getComputedStyle(el.nextElementSibling.firstElementChild).color);
+	const remainingColor = () => popup.getByText('Uso restante',{exact:true}).evaluate(el=>getComputedStyle(el.nextElementSibling).color);
+	const normalUsedColor = await usedColor();
 	const fillColor = () => popup.locator('div[aria-hidden="true"]').evaluate(el=>getComputedStyle(el.firstElementChild).backgroundColor);
-	assert.equal(await usedColor(),await fillColor(),'ending a peer must not remove the active chat color');
+	assert.equal(await remainingColor(),await fillColor(),'the remaining percentage tracks the bar');
 	send('peer',reading(400,22,99));
 	await verify(320,'91%');
 	send('meter',reading(350));
@@ -129,8 +182,8 @@ try {
 			return el?.getAttribute('stroke') === color;
 		},{color},{timeout:6000});
 		if (own > 350) assert.notEqual(await track.evaluate(el=>el.firstElementChild.style.backgroundColor),'');
-		assert.equal(await popup.getByText('Contexto',{exact:true}).evaluate(el=>getComputedStyle(el.nextElementSibling.firstElementChild).color),
-			await track.evaluate(el=>getComputedStyle(el.firstElementChild).backgroundColor));
+		assert.equal(await usedColor(),normalUsedColor);
+		assert.equal(await remainingColor(),await fillColor());
 	}
 	send('meter',{model,usage:{...reading(1638).usage,last_shared_tokens:6554},content:'Concluído',done:true});
 	await verify('1.6K','80%',null);
@@ -149,7 +202,7 @@ try {
 	await verify('1.6K','80%',null);
 	await page.locator('a[href="/c/peer"]:visible').first().click();
 	await page.locator('#message-pa:visible').waitFor();
-	await indicator.hover();
+	await indicator.click();
 	await popup.getByText('1.2K / 8.2K',{exact:true}).waitFor();
 	assert.equal(await shared.count(),0);
 	send('third',reading(200));
@@ -166,30 +219,30 @@ try {
 		'solo-a':{id:'solo-a',role:'assistant',parentId:'u',model,childrenIds:[],content:'Pronto',done:true,usage:reading(100).usage}
 	}}}}}));
 	await page.goto('http://127.0.0.1:'+server.address().port+'/c/solo');
-	await indicator.hover();
+	await indicator.click();
 	await popup.getByText('100 / 8.2K',{exact:true}).waitFor();
 	send('third',reading(700));
 	await page.waitForTimeout(650);
 	assert.equal(await shared.count(),0);
 	assert.equal(await indicator.locator('[data-token-shared-arc]').count(),0);
 	await page.goto('http://127.0.0.1:'+server.address().port+'/c/meter');
-	await indicator.hover();
-	await popup.waitFor();
+	await page.locator('#message-a:visible').waitFor();
 	send('peer',reading(3000));
 	send('third',reading(1000));
+	await page.waitForTimeout(650);
+	assert.equal(await indicator.count(),0,'other chats alone must not reveal the indicator');
 	send('meter',reading(2000));
+	await indicator.click();
 	await popup.getByText('4.0K',{exact:true}).waitFor();
 	await verify('2.0K','27%','4.0K');
+	await verifySplit(popup,indicator,1-6000/8192,4000/8192);
 	send('peer',{done:true});
 	await page.waitForFunction(() => {
 		const blue = document.querySelector('[data-token-usage-popup] [data-token-shared-segment]');
 		return blue && Math.abs(parseFloat(blue.style.width) - 100 * 1000/8192) < 0.01;
 	}, undefined, {timeout:6000});
 	await verify('2.0K','63%','1.0K');
-	const solidArc = await indicator.locator('circle[stroke-linecap]').evaluate(el =>
-		1 - Number(el.getAttribute('stroke-dashoffset')) / Number(el.getAttribute('stroke-dasharray')));
-	assert(Math.abs(solidArc - 2000/8192) < 0.0001);
-	assert.equal(await indicator.locator('[data-token-shared-arc]').count(),1);
+	await verifySplit(popup,indicator,1-3000/8192,1000/8192);
 	send('meter',reading(2100));
 	await verify('2.1K','62%','1.0K');
 	send('third',reading(1200));
@@ -211,7 +264,8 @@ try {
 	const captured = {model,usage:{context_window:16384,total_tokens:4501,last_shared_tokens:13144,peak_context_tokens:16383,prompt_tokens:21,tokens_per_second:87.25}};
 	send('meter',{model,usage:{...captured.usage,total_tokens:16383}});
 	await popup.getByText('0%',{exact:true}).waitFor();
-	assert.equal(await usedColor(),'rgb(239, 68, 68)','solo generation uses the red warning color');
+	assert.equal(await usedColor(),normalUsedColor);
+	assert.equal(await remainingColor(),'rgb(239, 68, 68)','solo generation uses the red warning color on remaining usage');
 	send('meter',{model,usage:{...captured.usage,total_tokens:17000}});
 	await page.waitForTimeout(2200);
 	await popup.getByText('0%',{exact:true}).waitFor();

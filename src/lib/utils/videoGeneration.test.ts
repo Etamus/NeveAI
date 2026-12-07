@@ -3,12 +3,14 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getVideoGenerationFeatures, normalizeVideoGenerationModel, snapshotVideoRequestFeatures, videoGenerationModels, pendingVideoGenerationStatus } from './videoGeneration';
-import { legacyLearningId, normalizeLearningRequestFeatures } from './guidedLearning';
+import { legacyLearningId } from './guidedLearning';
+import { isProjectAgentTurn, replaySelection, snapshotRequestFeatures, validSelection } from './chatIntegration';
 import { normalizeVideoDuration, normalizeVideoResolution } from './videoGeneration';
 import { standaloneMedia } from './standaloneMedia';
 
 const chat = readFileSync('src/lib/components/chat/Chat.svelte', 'utf8');
 const input = readFileSync('src/lib/components/chat/MessageInput.svelte', 'utf8');
+const turnContext = { replaySelection, snapshotRequestFeatures, composerSelection: { native: null, tools: [] } };
 
 function sourceFunction(source: string, name: string) {
 	const script = Array.from(source.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g), (match) => match[1]).join('\n');
@@ -73,7 +75,7 @@ describe('single supported video model and legacy migration', () => {
 		const prefix = script.slice(0, script.indexOf('let _chatId')) + 'return requestFeatures; }; action;';
 		const current = videoFeatures('minimax_h3');
 		const historical = videoFeatures();
-		const send = runInNewContext(prefix, {$mobile: false, snapshotVideoRequestFeatures, normalizeLearningRequestFeatures, getFeatures: () => current, normalizeExclusiveFeatureToggles() {}});
+		const send = runInNewContext(prefix, {...turnContext, $mobile: false, getFeatures: () => current, normalizeExclusiveFeatureToggles() {}});
 		const history = {messages: {user: {video_generation_features: historical}}};
 		const restored = await send(history, 'user');
 		expect(restored).toEqual(historical);
@@ -93,7 +95,7 @@ describe('single supported video model and legacy migration', () => {
 		expect(snapshotVideoRequestFeatures(other, true)).toEqual(other);
 		const script = sourceFunction(chat, 'sendMessage');
 		const prefix = script.slice(0, script.indexOf('let _chatId')) + 'return requestFeatures; }; action;';
-		const send = runInNewContext(prefix, {$mobile: true, snapshotVideoRequestFeatures, normalizeLearningRequestFeatures, getFeatures: () => features, normalizeExclusiveFeatureToggles() {}});
+		const send = runInNewContext(prefix, {...turnContext, $mobile: true, getFeatures: () => features, normalizeExclusiveFeatureToggles() {}});
 		const history = {messages: {user: {video_generation_features: features}}};
 		expect(await send(history, 'user')).toEqual(mobileFeatures);
 		expect(await send(history, 'user', {features})).toEqual(mobileFeatures);
@@ -134,32 +136,34 @@ describe('single supported video model and legacy migration', () => {
 			reply: {statusHistory: [{action: 'video_generation', model: 'vdn_h3', resolution: '672p'}]}}};
 		const sendMessage = vi.fn();
 		await runInNewContext(sourceFunction(source, 'editMessage'), {
-			history, getVideoGenerationFeatures, selectedModels: ['local/model'], uuidv4: () => 'edited', tick: async () => {}, sendMessage
+			history, getVideoGenerationFeatures, validSelection, isProjectAgentTurn, atSelectedModel: undefined, selectedModels: ['local/model'], uuidv4: () => 'edited', tick: async () => {}, sendMessage
 		})('original', {content: 'Edited', files: []});
 		expect(history.messages.edited.video_generation_features.video_generation_model).toBe('vdn_h3');
 		expect(history.messages.original.content).toBe('Original');
 		expect(sendMessage).toHaveBeenCalledWith(history, 'edited');
 	});
-	it.each(['vdn_h3', undefined])('freezes regenerated video options before async work and restores composer state: %s', async (historicalModel) => {
+	it.each(['vdn_h3', undefined])('freezes regenerated video options without overwriting later composer edits: %s', async (historicalModel) => {
 		const message: any = {id: 'reply', parentId: 'user', model: 'local/model', statusHistory: [{action: 'video_generation', model: historicalModel}]};
 		const history = {currentId: 'reply', messages: {user: {id: 'user'}, reply: message}};
 		let ready!: () => void;
 		const sendMessageSocket = vi.fn();
-		const context: any = {history, legacyLearningId, standaloneMedia, getVideoGenerationFeatures, normalizeVideoGenerationModel, structuredClone,
+		const context: any = {...turnContext, $mobile: false, history, legacyLearningId, isProjectAgentTurn, standaloneMedia, getVideoGenerationFeatures, normalizeVideoGenerationModel, structuredClone,
 			videoGenerationEnabled: false, videoGenerationModel: 'vdn_h3', videoGenerationResolution: '672p', videoGenerationDuration: '8s', videoGenerationAspectRatio: '9:16',
 			stableDiffusionEnabled: false, musicGenerationEnabled: false, model3dEnabled: false, stableDiffusionQuality: 'neve_image_2', stableDiffusionStyle: 'none', stableDiffusionResolution: '1:1', stableDiffusionModeOptions: {mode: 'normal'},
 			$models: [{id: 'local/model'}], $chatId: 'chat', localStorage: {}, $currentChatPage: 1,
-			ensureLocalModelsReady: vi.fn(),
-			stopContentFlush() {}, tick: () => new Promise<void>(resolve => { ready = resolve; }), anchorVisualMediaGeneration: async () => {}, saveChatHandler: async () => {},
+			ensureLocalModelsReady: vi.fn(), leavingChatPage: () => false, pendingChatWrite: () => undefined,
+			stopContentFlush() {}, tick: () => new Promise<void>(resolve => { ready = resolve; }), anchorVisualMediaGeneration: async () => {}, saveChatHandler: async () => 'chat',
 			getChatEventEmitter: async () => null, createMessagesList: () => [], sendMessageSocket,
 			currentChatPage: {set() {}}, chats: {set() {}}, getChatList: async () => []};
 		const getFeatures = 'function getFeatures() { return { video_generation: videoGenerationEnabled, video_generation_model: videoGenerationModel, video_generation_resolution: videoGenerationResolution, video_generation_duration: videoGenerationDuration, video_generation_aspect_ratio: videoGenerationAspectRatio }; }\n';
 		const pending = runInNewContext(getFeatures + sourceFunction(chat, 'regenerateResponse'), context)(message);
 		expect(context.ensureLocalModelsReady).not.toHaveBeenCalled();
-		context.videoGenerationModel = 'minimax_h3';
+		context.videoGenerationResolution = '576p';
 		ready();
 		await pending;
 		expect(sendMessageSocket.mock.calls[0][5].video_generation_model).toBe('vdn_h3');
+		expect(sendMessageSocket.mock.calls[0][5].video_generation_resolution).not.toBe('576p');
+		expect(context.videoGenerationResolution).toBe('576p');
 		expect(context.videoGenerationModel).toBe('vdn_h3');
 		expect(context.videoGenerationEnabled).toBe(false);
 		expect(history.messages.reply.video_generation_features.video_generation_model).toBe('vdn_h3');

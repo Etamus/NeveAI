@@ -67,8 +67,9 @@
 	import { toggleModelFavorite } from '$lib/utils/modelFavoriteActions';
 	import { toast } from 'svelte-sonner';
 	import { findMatchingMmproj } from '$lib/utils/mmproj';
-	import { getLocalModelLoadPreferences } from '$lib/utils/llamacppLoadPreferences';
+	import { getEngramMode, getLocalModelLoadPreferences } from '$lib/utils/llamacppLoadPreferences';
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
+	import { localModelFileLabel } from '$lib/utils/localModelNames';
 	import {
 		buildUnifiedAdminModels,
 		type UnifiedModelsPreload
@@ -856,7 +857,8 @@
 		return { update: () => { void tick().then(sync); }, destroy: () => resize.disconnect() };
 	}
 	const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-	const rowName = (item) => item.admin?.name ?? item.gguf?.filename?.replace(/\.gguf$/i, '') ?? item.admin?.id ?? '';
+	const fileLabel = (model: LocalModel) => localModelFileLabel(model.filename, model.display_name);
+	const rowName = (item) => item?.admin?.name ?? (item?.gguf ? fileLabel(item.gguf) : item?.admin?.id ?? '');
 	$: gridModels = localAccessError ? [] : mergedModels.filter(item => matchesModelSearch(item, searchValue))
 		.sort((a, b) => Number(Boolean(b.gguf?.is_loaded || pinnedUnloadModels.has(b.gguf?.filename))) -
 			Number(Boolean(a.gguf?.is_loaded || pinnedUnloadModels.has(a.gguf?.filename)))
@@ -927,7 +929,7 @@
 			entry.id === `local/${model.filename}` ||
 			entry.info?.meta?.filename === model.filename
 		)?.name ??
-		model.filename.replace(/\.gguf$/i, '');
+		fileLabel(model);
 
 	const markLocalModelLoaded = (model: LocalModel, result: any, mmprojFilename: string | null = null) => {
 		localModels = localModels.map((localModel) =>
@@ -936,6 +938,8 @@
 						...localModel,
 						is_loaded: true,
 						loaded_at: Date.now(),
+						engram_mode: result?.engram_mode ?? null,
+						engram_effective_mode: result?.engram_effective_mode ?? null,
 						n_gpu_layers: result?.n_gpu_layers ?? gpuLayers,
 						n_ctx: result?.n_ctx ?? contextSize,
 						context_auto: result?.context_auto ?? false,
@@ -944,11 +948,14 @@
 						speculative_decoding:
 							result?.speculative_decoding ?? getSpeculativeDecodingForLoad(),
 						token_prediction: result?.token_prediction ?? getTokenPredictionForLoad(),
+						speculative_method: result?.speculative_method ?? null,
 						prioritize_gpu: result?.prioritize_gpu ?? getLocalModelLoadPreferences().prioritizeGpu
 					}
 				: {
 						...localModel,
 						is_loaded: false,
+						engram_mode: null,
+						engram_effective_mode: null,
 						loaded_at: null,
 						n_gpu_layers: null,
 						n_ctx: null,
@@ -956,6 +963,7 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
+						speculative_method: null,
 						prioritize_gpu: false
 					}
 		);
@@ -967,6 +975,8 @@
 				? {
 						...localModel,
 						is_loaded: false,
+						engram_mode: null,
+						engram_effective_mode: null,
 						loaded_at: null,
 						n_gpu_layers: null,
 						n_ctx: null,
@@ -974,6 +984,7 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
+						speculative_method: null,
 						prioritize_gpu: false
 					}
 				: localModel
@@ -1074,14 +1085,14 @@
 		const refreshedModel = refreshedModels.find((entry) => isSameLocalModel(entry, model));
 		if (action === 'load' && refreshedModel?.is_loaded) {
 			localError = '';
-			localSuccess = `${model.filename} carregado com sucesso!`;
+			localSuccess = `${localModelDisplayName(model)} carregado com sucesso!`;
 			void refreshGlobalModelsStore();
 			return true;
 		}
 
 		if (action === 'unload' && (!refreshedModel || !refreshedModel.is_loaded)) {
 			localError = '';
-			localSuccess = `${model.filename} descarregado.`;
+			localSuccess = `${localModelDisplayName(model)} descarregado.`;
 			setLocalModelUnloadSettling(model.filename);
 			clearSettledLocalModelActions(refreshedModels);
 			void refreshGlobalModelsStore();
@@ -1108,10 +1119,11 @@
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
 				localModelDisplayName(model),
-				getLocalModelLoadPreferences().prioritizeGpu
+				getLocalModelLoadPreferences().prioritizeGpu,
+				model.has_engram ? getEngramMode() : undefined
 			);
 			markLocalModelLoaded(model, result);
-			localSuccess = `${model.filename} carregado com sucesso!`;
+			localSuccess = `${localModelDisplayName(model)} carregado com sucesso!`;
 			completed = true;
 			await refreshUntilLocalActionSettles(model.filename);
 			void refreshGlobalModelsStore();
@@ -1172,11 +1184,12 @@
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
 				localModelDisplayName(model),
-				getLocalModelLoadPreferences().prioritizeGpu
+				getLocalModelLoadPreferences().prioritizeGpu,
+				model.has_engram ? getEngramMode() : undefined
 			);
 			markLocalModelLoaded(model, result, mmprojFile);
 			localSuccess = $i18n.t('{{name}} loaded! (vision: {{file}})', {
-				name: model.filename,
+				name: localModelDisplayName(model),
 				file: mmprojFile
 			});
 			completed = true;
@@ -1201,7 +1214,7 @@
 		let completed = false;
 		try {
 			await unloadLocalModel(localStorage.token, model.id, localModelDisplayName(model));
-			localSuccess = `${model.filename} descarregado.`;
+			localSuccess = `${localModelDisplayName(model)} descarregado.`;
 			markLocalModelUnloaded(model.filename, model.id);
 			setLocalModelUnloadSettling(model.filename);
 			if (!show) clearLocalModelProcessing(model.filename);
@@ -1312,12 +1325,15 @@
 				filename: model.filename,
 				is_loaded: model.is_loaded,
 				loaded_at: model.loaded_at,
+				engram_mode: model.engram_mode,
+				engram_effective_mode: model.engram_effective_mode,
 				n_gpu_layers: model.n_gpu_layers,
 				n_ctx: model.n_ctx,
 				mmproj_filename: model.mmproj_filename,
 				cache_type: model.cache_type,
 				speculative_decoding: model.speculative_decoding,
 				token_prediction: model.token_prediction,
+				speculative_method: model.speculative_method,
 				prioritize_gpu: model.prioritize_gpu
 			}))
 		);
@@ -1326,7 +1342,8 @@
 			models.map((model) => ({
 				id: model.id,
 				filename: model.filename,
-				file_size: model.file_size
+				file_size: model.file_size,
+				has_engram: model.has_engram
 			}))
 		);
 
@@ -1511,7 +1528,7 @@
 
 <ConfirmDialog bind:show={showDeleteModel} animated={false} title={$i18n.t('Delete model?')}
 	confirmLabel={$i18n.t('Delete')} onConfirm={confirmModelDeletion}>
-	<div class="text-sm text-gray-500">{$i18n.t('This will delete')} <span class="font-semibold">{modelToDelete?.admin?.name ?? modelToDelete?.gguf?.filename}</span>. {$i18n.t('The model files will be permanently removed.')}</div>
+	<div class="text-sm text-gray-500">{$i18n.t('This will delete')} <span class="font-semibold">{rowName(modelToDelete)}</span>. {$i18n.t('The model files will be permanently removed.')}</div>
 </ConfirmDialog>
 
 {#snippet searchBar()}
@@ -1604,7 +1621,7 @@
 {#snippet modelRow(item, isHighlighted)}
 	{@const gm = item.gguf}
 	{@const am = item.admin}
-	{@const modelName = am?.name ?? gm?.filename?.replace('.gguf', '') ?? ''}
+	{@const modelName = rowName(item)}
 	{@const isUnloadVisualProcessing = gm && isHighlighted && (isLocalModelUnloading(gm.filename) || visualUnloadModels.has(gm.filename) || reopenedUnloadVisualModels.has(gm.filename))}
 	{@const isLoadProcessing = gm && localModelActions[gm.filename] === 'load' && loadingModels.has(gm.filename)}
 	{@const isProcessing = !modelsBlocked && gm && (isLoadProcessing || isUnloadVisualProcessing)}
@@ -1809,11 +1826,15 @@
 		</div>
 
 	{:else}
+		{@const editingModel = adminModels.find((m) => m.id === selectedModelId)}
 		<!-- ─── Model Editor ──────────────────────────────────────────────── -->
 		<div class="unified-model-editor" style="height: min(640px, 90dvh); min-height: 0; width: 100%; display: flex; flex-direction: column; overflow: hidden;">
+		{#if editingModel}
+			{#key editingModel.id}
 			<ModelEditor
 				edit
-				model={adminModels?.find((m) => m.id === selectedModelId)}
+				model={editingModel}
+				localModel={localModels.find((m) => m.id === selectedModelId)}
 				preset={false}
 				onSubmit={async (model) => {
 					await upsertModelHandler(model, false);
@@ -1823,6 +1844,8 @@
 					await initAdmin();
 				}}
 			/>
+			{/key}
+		{/if}
 		</div>
 	{/if}
 

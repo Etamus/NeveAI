@@ -153,39 +153,35 @@ def test_invalid_proposal_still_repaired_and_validated():
 @pytest.mark.parametrize('confidences,expected_calls,success', [([0.9], 1, True), ([0.4, 0.8], 2, True), ([0, 0.8], 2, True), ([0.3, 0.4], 2, False)])
 def test_ocr_recovery_is_bounded(monkeypatch, tmp_path, confidences, expected_calls, success):
     from neveai.utils import pdf_document_text as module
-    import pypdf
+    from fpdf import FPDF
+    import numpy as np
     import pypdfium2
     from PIL import Image
-    path = tmp_path / 'scan.pdf'; path.write_bytes(b'fixture')
-    monkeypatch.setattr(pypdf, 'PdfReader', lambda path: NS(is_encrypted=False, pages=[NS(images=[1], extract_text=lambda **kwargs: '')]))
+    doc = FPDF(unit='pt', format=(1000, 1000))
+    doc.add_page()
+    doc.image(Image.new('RGB', (10, 10)), x=0, y=0, w=1000, h=1000)
+    path = tmp_path / 'scan.pdf'
+    doc.output(path)
     scales, closed = [], []
-    class Page:
-        def get_size(self): return (1000, 1000)
-        def render(self, scale):
-            scales.append(scale)
-            return NS(to_pil=lambda: Image.new('RGB', (10, 10)), close=lambda: closed.append(True))
-        def close(self): pass
-    class Document:
-        def __init__(self, *args): pass
-        def __getitem__(self, index): return Page()
-        def close(self): pass
-    monkeypatch.setattr(pypdfium2, 'PdfDocument', Document)
+    def render(self, scale, **kwargs):
+        scales.append(scale)
+        return NS(width=10, height=10, to_numpy=lambda: np.zeros((10, 10, 3), dtype=np.uint8),
+                  close=lambda: closed.append(True))
+    monkeypatch.setattr(pypdfium2.PdfPage, 'render', render)
     values = iter(confidences)
     def engine(array):
         confidence = next(values)
         return ([[None, 'Recovered text', confidence]] if confidence else None), None
-    with patch.dict(sys.modules, {'rapidocr_onnxruntime': NS(RapidOCR=lambda **kwargs: engine)}):
-        module._read_pdf.cache_clear()
-        if success:
-            result = module.read_pdf_document(str(path))
-            assert result['pages'][0]['text'] == 'Recovered text'
-            assert result['pages'][0]['ocr_confidence'] >= 0.6
-        else:
-            with pytest.raises(ValueError, match='confianca'):
-                module.read_pdf_document(str(path))
-        assert len(scales) == len(closed) == expected_calls
-        assert scales == [2, 3][:expected_calls]
-        module._read_pdf.cache_clear()
+    monkeypatch.setattr(module, '_get_ocr_engine', lambda: engine)
+    if success:
+        result = module.read_pdf_document(str(path))
+        assert result['pages'][0]['text'] == 'Recovered text'
+        assert result['pages'][0]['ocr_confidence'] >= 0.6
+    else:
+        with pytest.raises(ValueError, match='confianca'):
+            module.read_pdf_document(str(path))
+    assert len(scales) == len(closed) == expected_calls
+    assert scales == [2, 3][:expected_calls]
 
 
 def test_native_neve_session_roundtrip():

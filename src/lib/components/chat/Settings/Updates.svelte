@@ -6,14 +6,18 @@
 	import { versionUpdateStatus, getAvailableUpdateTargets } from '$lib/utils/updateAvailability';
 	import { updateNotificationsEnabled } from '$lib/utils/updateToast';
 	import Switch from '$lib/components/common/Switch.svelte';
+	import Info from '$lib/components/icons/Info.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
+	import XCircle from '$lib/components/icons/XCircle.svelte';
+	import { NEVEAI_BASE_URL } from '$lib/constants';
 	import Download from '$lib/components/icons/ModelDownload.svelte';
 	import Restart from '$lib/components/icons/UpdateRestart.svelte';
 	import { interfaceNotificationsEnabled } from '$lib/utils/toastPreferences';
 	import type { I18nStore } from '$lib/i18n';
 	const i18n = getContext<I18nStore>('i18n');
 	export let saveSettings: Function;
-	let job: any = { status: 'idle' };
+	export let job: any = { status: 'idle' };
 	let busy = false,
 		refreshBusy = false,
 		mounted = true,
@@ -29,46 +33,14 @@
 		...(neveAvailable ? ['neve'] : []),
 		...(llamaAvailable && receiveLlama ? ['llama'] : [])
 	];
-	// Prepared packages stay authoritative until their transaction finishes.
-	$: targets = locked ? job.targets || eligible : eligible;
-	$: llamaSwitch = locked ? targets.includes('llama') : receiveLlama;
+	$: targets = job.targets || [];
 	$: components = [
-		{
-			id: 'neve',
-			name: 'NeveAI',
-			version: (locked ? job.versions?.neve : null) || status?.latest_tag
-		},
-		{
-			id: 'llama',
-			name: 'Llama.cpp',
-			version: (locked ? job.versions?.llama : null) || status?.llama_cpp?.latest_tag
-		}
-	].filter((component) => targets.includes(component.id));
+		{ id: 'neve', name: 'Neve', current: status?.current_tag || $NEVEAI_VERSION, latest: status?.latest_tag },
+		{ id: 'llama', name: 'llama.cpp', current: status?.llama_cpp?.current_tag, latest: status?.llama_cpp?.latest_tag }
+	];
 	$: progressing = job.status === 'downloading' || job.status === 'applying';
-	$: visibleComponents = progressing || locked
-		? []
-		: components.filter((component) => component.id === 'llama');
-	$: neveVersion = components.find((component) => component.id === 'neve')?.version;
-	$: downloadVersion =
-		neveVersion || components.find((component) => component.id === 'llama')?.version;
-	$: heading = progressing
-		? 'Software update'
-		: job.status === 'ready'
-			? 'Restart to apply changes'
-			: job.status === 'restarting'
-				? 'Restarting...'
-				: components.length
-					? 'New update available'
-					: !status
-						? 'Checking for updates...'
-						: 'Up to date';
-	$: headingVersion = progressing
-		? downloadVersion
-		: heading === 'New update available'
-			? neveVersion
-			: null;
 	async function refresh() {
-		if (refreshBusy) return;
+		if (refreshBusy || busy) return;
 		refreshBusy = true;
 		const revision = operation;
 		try {
@@ -86,15 +58,17 @@
 			refreshBusy = false;
 		}
 	}
-	async function act() {
-		if (busy || !stateReady || (job.status !== 'ready' && !eligible.length)) return;
+	async function act(id: string) {
+		const cancel = job.status === 'downloading' && targets.includes(id);
+		const restart = job.status === 'ready' && targets.includes(id);
+		if (busy || !stateReady || (locked ? !cancel && !restart : id === 'all' ? eligible.length !== 2 : !eligible.includes(id))) return;
 		busy = true;
 		operation++;
 		try {
 			const value = await updateRequest(
 				localStorage.token,
-				job.status === 'ready' ? 'restart' : 'download',
-				eligible
+				cancel ? 'cancel' : restart ? 'restart' : 'download',
+				restart ? undefined : id === 'all' ? eligible : [id], job.id
 			);
 			job = { ...job, ...value };
 		} catch (error) {
@@ -119,71 +93,66 @@
 </script>
 
 <div id="tab-updates" class="space-y-5 pt-2 text-sm text-gray-700 dark:text-gray-100">
-	<section
-		class="overflow-hidden rounded-lg bg-gray-50/70 dark:bg-gray-800/25"
-		aria-label={$i18n.t('Updates')}
-	>
-		<header
-			class="flex items-center justify-between gap-3 px-4 {progressing ? 'pt-3 pb-1' : 'min-h-[40px] py-3'}"
-		>
-			<div class="min-w-0">
-			<h3 class="relative min-w-0 text-sm font-medium leading-5">
-				{#if job.status === 'restarting'}
-					<span class="invisible block" aria-hidden="true">{$i18n.t('Restart to apply changes')}</span>
-					<span class="absolute inset-0">{$i18n.t(heading)}</span>
-				{:else}
-				{#if heading === 'Up to date'}<span class="mr-2 inline-flex align-middle"
-						><Check className="size-4" /></span
-					>{/if}{$i18n.t(heading)}{#if headingVersion}
-					{' '}({headingVersion})
-				{/if}
-				{/if}
-			</h3>
-			{#each visibleComponents as component (component.id)}
-				<div data-update-component={component.id} class="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-gray-500 dark:text-gray-400">
-					<span class="text-[13px] font-normal">{component.name}</span>
-					<span class="break-all text-xs tabular-nums">{component.version}</span>
-				</div>
-			{/each}
-			</div>
-			{#if job.status === 'ready' || job.status === 'restarting' || (!locked && eligible.length > 0)}
-				<button
-					type="button"
-					class="update-action grid size-8 shrink-0 place-items-center rounded-lg p-0 text-gray-500 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800 {job.status === 'restarting' ? 'invisible' : ''}"
-					aria-label={$i18n.t(['ready', 'restarting'].includes(job.status) ? 'Restart' : 'Update now')}
-					title={$i18n.t(['ready', 'restarting'].includes(job.status) ? 'Restart' : 'Update now')}
-					aria-hidden={job.status === 'restarting' ? true : undefined}
-					disabled={!stateReady || busy || job.status === 'restarting'}
-					on:click={act}>{#if ['ready', 'restarting'].includes(job.status)}<Restart className="block size-5" />{:else}<Download className="block size-5" />{/if}</button
-				>
+	<section aria-labelledby="update-versions-heading">
+		<div class="relative mb-3 flex items-start justify-between">
+			<h3 id="update-versions-heading" class="text-sm font-medium">{$i18n.t('Installations')}</h3>
+			{#if eligible.length === 2 && !locked}
+				<button type="button" class="absolute right-0 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800" disabled={!stateReady || busy} on:click={() => act('all')}>{$i18n.t('Update all')}</button>
 			{/if}
-		</header>
-		{#if progressing}
-			<div
-				class="px-4 pb-3 pt-1"
-				role="progressbar"
-				aria-valuenow={job.progress || 0}
-				aria-valuemin="0"
-				aria-valuemax="100"
-				aria-label={$i18n.t('Updates')}
-			>
-				<div class="h-1 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-					<div
-						class="h-full rounded-full bg-blue-600 dark:bg-blue-500"
-						style={`width:${job.progress || 0}%`}
-					></div>
-				</div>
-				<div
-					class="mt-2 flex items-start justify-between gap-3 text-xs text-gray-500 dark:text-gray-400"
-				>
-					<p data-update-phase class="min-w-0 break-words">{job.phase}</p>
-					<span class="shrink-0 tabular-nums">{job.progress || 0}%</span>
-				</div>
+		</div>
+		<div class="grid grid-cols-2 gap-2.5">
+			{#each components as component (component.id)}
+				{@const active = locked && targets.includes(component.id)}
+				{@const availableHere = eligible.includes(component.id)}
+				{@const version = (active && job.versions?.[component.id]) || ((active || availableHere) && component.latest) || component.current}
+				{@const restart = active && job.status === 'ready'}
+				{@const cancel = active && job.status === 'downloading'}
+				{@const progress = job.status === 'downloading' ? job.components?.[component.id] ?? (targets.length === 1 ? job : {progress: 0}) : job}
+				{@const showProgress = active && progressing && (targets.length === 1 || job.status === 'downloading')}
+				{@const phase = active ? (restart ? 'Restart to apply changes' : job.status === 'restarting' ? 'Restarting...' : 'Software update') : component.id === 'llama' && !receiveLlama ? 'Updates disabled' : !status ? 'Checking for updates...' : availableHere ? 'New update available' : 'Up to date'}
+				<article data-update-component={component.id} class="grid min-w-0 content-between gap-1 rounded-lg bg-gray-50/70 p-3 pb-4 dark:bg-gray-800/25">
+					<header class="flex min-h-10 items-center gap-2">
+							<span class="mr-1 size-5 shrink-0 place-items-center overflow-hidden {active && progressing ? 'hidden' : 'grid'}">
+								<img src={NEVEAI_BASE_URL + '/static/' + (component.id === 'neve' ? 'logoselector.svg' : 'llama-cpp-symbol.svg')} alt="" class="size-full brightness-0 opacity-80 dark:invert" style:transform={component.id === 'neve' ? 'scale(1.8)' : undefined} />
+							</span>
+						<div class="min-w-0 flex-1">
+							<h4 class="font-medium">{active && progressing ? $i18n.t('Updating {{component}}', { component: component.name }) : component.name}</h4>
+							<p class:hidden={active && progressing} class="truncate text-xs text-gray-500 dark:text-gray-400">{version || '–'}</p>
+						</div>
+						{#if cancel || restart || (!active && availableHere)}
+							<button type="button"
+								class="update-action grid size-8 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 {locked && !restart && !cancel ? 'opacity-40' : ''}"
+								aria-label={component.name + ': ' + $i18n.t(cancel ? 'Cancel' : restart ? 'Restart' : 'Update now')}
+								title={$i18n.t(cancel ? 'Cancel' : restart ? 'Restart' : 'Update now')}
+								disabled={!stateReady || busy || (locked && !restart && !cancel)}
+								on:click={() => act(component.id)}>
+								{#if cancel}<XCircle className="block size-5" />{:else if restart}<Restart className="block size-5" />{:else}<Download className="block size-5" />{/if}
+							</button>
+						{/if}
+					</header>
+					<div class="flex flex-col justify-end text-xs text-gray-500 dark:text-gray-400">
+						<div class:hidden={!showProgress}>
+							<progress aria-label={component.name} max="100" value={progress.progress || 0}></progress>
+						</div>
+						<div class="flex items-baseline justify-between gap-1">
+							<span data-update-phase class="inline-flex min-w-0 items-center gap-1.5 break-words {restart || phase === 'Up to date' ? 'font-medium text-gray-700 dark:text-gray-200' : ''}">
+								{#if phase === 'Up to date'}<Check className="size-3.5 shrink-0" />{:else if phase === 'Updates disabled'}<XMark className="size-3.5 shrink-0" />{:else if phase === 'New update available'}<Info className="size-3.5 shrink-0" strokeWidth="1.75" />{/if}
+								{(showProgress && progress.phase) || $i18n.t(phase)}
+							</span>
+							{#if showProgress}<span class="tabular-nums">{progress.progress || 0}%</span>{/if}
+						</div>
+					</div>
+				</article>
+			{/each}
+		</div>
+		{#if targets.length > 1 && job.status === 'applying'}
+			<!-- Older clients could prepare both packages as one transaction. Its progress is global. -->
+			<div class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+				<progress aria-label={$i18n.t('Updates')} max="100" value={job.progress || 0}></progress>
+				<div class="flex justify-between gap-1"><span>{job.phase}</span><span>{job.progress || 0}%</span></div>
 			</div>
 		{/if}
-		{#if job.error}<p role="alert" class="break-words text-xs text-red-600 dark:text-red-400">
-				{job.error}
-			</p>{/if}
+		{#if job.error}<p role="alert" class="mt-2 break-words text-xs text-red-600 dark:text-red-400">{job.error}</p>{/if}
 	</section>
 	<div>
 		<div class="flex w-full items-center justify-between gap-4 py-0.5">
@@ -209,7 +178,7 @@
 			<div class="shrink-0 p-1">
 				<Switch
 					ariaLabelledbyId="llama-updates-label"
-					state={llamaSwitch}
+					state={receiveLlama}
 					disabled={!stateReady || locked || busy}
 					on:change={(event) => saveSettings({ receiveLlamaUpdates: event.detail })}
 				/>
@@ -217,3 +186,28 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	article { container-type: inline-size; }
+	header + div { min-height: calc(1lh + 14px); }
+	@container (max-width: 12rem) {
+		header { min-height: calc(2lh + 1rem); }
+		header + div { min-height: calc(2lh + 14px); }
+	}
+	progress {
+		display: block;
+		width: 100%;
+		height: 6px;
+		margin-bottom: 8px;
+		appearance: none;
+		overflow: hidden;
+		border: 0;
+		border-radius: 999px;
+		background: var(--color-gray-200);
+		--fill: var(--color-blue-600);
+	}
+	:global(.dark) progress { background: var(--color-gray-700); --fill: var(--color-blue-500); }
+	progress::-webkit-progress-bar { background: transparent; }
+	progress::-webkit-progress-value { border-radius: inherit; background: var(--fill); }
+	progress::-moz-progress-bar { border-radius: inherit; background: var(--fill); }
+</style>

@@ -1,4 +1,5 @@
 import type { LocalModel, LocalVramInfo } from '$lib/apis/llamacpp';
+import { localModelFileLabel, withLocalModelDisplayName } from '$lib/utils/localModelNames';
 
 export interface UnifiedModelsPreload {
 	loaded: boolean;
@@ -17,29 +18,25 @@ export const buildUnifiedAdminModels = (
 	baseModels: any[] = [],
 	workspaceModels: any[] = []
 ) => {
-	const localIds = new Set(localModels.map((model) => model.id).filter(Boolean));
+	const localById = new Map(localModels.map((model) => [model.id, model]));
 	const currentBaseModels = baseModels.filter((model: any) => {
 		const isLocalLlamaCppModel = model?.owned_by === 'llamacpp' || Boolean(model?.llamacpp);
-		return !isLocalLlamaCppModel || localIds.has(model.id);
+		return !isLocalLlamaCppModel || localById.has(model.id);
 	});
 	const baseIds = new Set(currentBaseModels.map((model: any) => model.id));
 	const validIds = new Set([
 		...baseIds,
 		...workspaceModels
-			.filter((model: any) => baseIds.has(model.id) || localIds.has(model.id))
+			.filter((model: any) => baseIds.has(model.id) || localById.has(model.id))
 			.map((model: any) => model.id)
 	]);
 
-	let adminModels = [...validIds]
-		.map((id: string) => {
-			const base = currentBaseModels.find((model: any) => model.id === id);
-			const workspace = workspaceModels.find((model: any) => model.id === id);
-			if (base && workspace) return { ...base, ...workspace };
-			if (workspace) return { ...workspace };
-			if (base) return { ...base, is_active: true };
-			return null;
-		})
-		.filter((model): model is any => model !== null);
+	let adminModels = [...validIds].map((id: string) => {
+		const base = currentBaseModels.find((model: any) => model.id === id);
+		const workspace = workspaceModels.find((model: any) => model.id === id);
+		const model = workspace ? { ...base, ...workspace } : { ...base, is_active: true };
+		return withLocalModelDisplayName(model, localById.get(id));
+	});
 
 	const registeredIds = new Set(adminModels.map((model: any) => model.id));
 	adminModels = [
@@ -48,7 +45,7 @@ export const buildUnifiedAdminModels = (
 			.filter((model) => model.id && !registeredIds.has(model.id))
 			.map((model) => ({
 				id: model.id,
-				name: model.filename.replace(/\.gguf$/i, ''),
+				name: localModelFileLabel(model.filename, model.display_name),
 				meta: {},
 				params: {},
 				is_active: true

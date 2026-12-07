@@ -438,9 +438,9 @@
 {/snippet}
 
 {#if microphoneReady}
-<Modal bind:show size="w-[35rem]" animated={false}>
+<Modal bind:show size="w-[35rem]" className="bg-white dark:bg-gray-900 rounded-xl border-black/[0.08]! dark:border-white/[0.075]!" animated={false}>
 	<section class="call" aria-label={$i18n.t('Voice mode')}>
-		<header class="call-header">
+		<header class="call-header" class:invisible={phase !== 'active' || !!profileOperation}>
 			<span class="timer bg-black/5 text-gray-700 dark:bg-white/5 dark:text-gray-200" role="timer">{formatTime(elapsed)} / 15:00</span>
 			<div class="profile text-gray-500 dark:text-gray-400">
 				<span class="inline-flex items-center gap-1.5">{#if customVoice}
@@ -493,16 +493,16 @@
 		display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
 	.call-header { display:grid; justify-items:center; align-content:start; gap:.35rem; padding-top:.85rem; }
 	.timer { padding:.35rem .72rem; border-radius:99px; font-size:.875rem; font-variant-numeric:tabular-nums; }
-	.profile { position:relative; display:flex; align-items:center; height:1.5rem; font-size:.8125rem; }
-	.orb-stage { grid-row:2; min-height:0; pointer-events:none; display:flex; align-items:center; justify-content:center; }
-	.controls { --button-inset:4px; grid-row:3; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr); align-items:end;
+	.profile { position:relative; top:3px; display:flex; align-items:center; height:1.5rem; font-size:.8125rem; }
+	.orb-stage { grid-row:2; min-height:0; pointer-events:none; display:flex; align-items:center; justify-content:center; padding-bottom:34px; }
+	.controls { --button-inset:13px; grid-row:3; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr); align-items:end;
 		padding:0 1.35rem 1.1rem; gap:.5rem; }
 	.actions,.mic { display:flex; align-items:center; gap:.45rem; position:relative; bottom:var(--button-inset); }
 	.actions { inset-inline-start:var(--button-inset); }
 	.mic { inset-inline-end:var(--button-inset); justify-content:flex-end; }
 	.call :global(.voice-button) { width:3.45rem; height:3.45rem; border:.13rem solid transparent; background-clip:padding-box; }
 	.call :global(.voice-button svg) { transform:scale(.92); }
-	.feedback { color:inherit; display:grid; align-content:end; justify-items:center; gap:.28rem; min-height:2.6rem; text-align:center; transform:translateY(-10px); }
+	.feedback { color:inherit; display:grid; align-content:end; justify-items:center; gap:.28rem; min-height:2.6rem; text-align:center; transform:translateY(-20px); }
 	.feedback p { font-size:.875rem; opacity:.75; line-height:1.3; overflow-wrap:anywhere; }
 	.dots { display:flex; height:1.3rem; align-items:center; gap:3px; }
 	.dots i { width:4px; height:calc(4px + var(--mic)*16px); background:currentColor; border-radius:2px; transition:height 65ms ease-out; }
@@ -516,5 +516,5 @@
 		.feedback.preparing p { width:max-content; max-width:65vw; }
 	}
 	@media(prefers-reduced-motion:reduce) { .connecting i { animation:none; opacity:.6; } }
-	@media(max-width:350px) { .controls { --button-inset:2px; padding-inline:.35rem; } .actions { gap:.15rem; } }
+	@media(max-width:350px) { .controls { --button-inset:8px; padding-inline:.35rem; } .actions { gap:.15rem; } }
 </style>

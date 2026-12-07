@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { postWithProgress } from '$lib/utils/uploadProgress';
 	import { getContext, onMount, onDestroy, tick, type Component } from 'svelte';
 	import { DropdownMenu } from 'bits-ui';
 	import { v4 as uuidv4 } from 'uuid';
@@ -287,10 +288,12 @@
 		void Promise.all([tick(),cancelling]).then(releaseSession);
 	});
 
-	async function call<T>(route: string, options: RequestInit = {}): Promise<T> {
+	async function call<T>(route: string, options: RequestInit = {}, onProgress?: (percent: number) => void): Promise<T> {
 		const headers = new Headers(options.headers);
 		if (localStorage.token) headers.set('Authorization', `Bearer ${localStorage.token}`);
-		const response = await fetch(api + route, { ...options, headers });
+		const response = onProgress && options.body instanceof Blob
+			? await postWithProgress(api + route, options.body, headers, onProgress, options.signal)
+			: await fetch(api + route, { ...options, headers });
 		if (!response.ok) {
 			const body = await response.json().catch(() => null);
 			throw new Error(typeof body?.detail === 'string' ? body.detail : 'Neve Studio request failed.');
@@ -378,7 +381,7 @@
 		seek(editOffsets(edit.clips)[selected]);
 		if ($mobile) mobilePanel = 'monitor';
 	}
-	export async function importFiles(files: FileList | File[], appendToTimeline = false, replaceStagedId?: string): Promise<EditAsset[]> {
+	export async function importFiles(files: FileList | File[], appendToTimeline = false, replaceStagedId?: string, onProgress?: (percent: number) => void): Promise<EditAsset[]> {
 		if (loading || !files.length) return [];
 		notice = ''; loading = 'Importing video...';
 		activeRequest = new AbortController();
@@ -387,7 +390,8 @@
 		try {
 			for (const file of Array.from(files)) {
 				const asset = await call<EditAsset>('/media', { method:'POST', body:file, signal:activeRequest.signal,
-					headers:{'Content-Type':'application/octet-stream','X-Studio-Filename':encodeURIComponent(file.name)} });
+					headers:{'Content-Type':'application/octet-stream','X-Studio-Filename':encodeURIComponent(file.name)} }, onProgress ? percent => { if (percent === 100) onProgress(0); } : undefined);
+				onProgress?.(50);
 				if (disposed) { await call('/discard', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({media:[asset.id],exports:[]})}); break; }
 				if (replaceStagedId) {
 					if (replaceStagedId === asset.id) { imported.push(asset); break; }
@@ -402,6 +406,7 @@
 		} catch (cause) { if (!disposed) { setError(cause); if (!show) throw cause; } }
 		finally { loading = ''; activeRequest = undefined; if (fileInput) fileInput.value = ''; }
 		await catalog;
+		onProgress?.(100);
 		return imported;
 	}
 	function acceptFileDrag(event: DragEvent) {

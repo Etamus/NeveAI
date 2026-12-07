@@ -4,12 +4,14 @@
 	export let label: string;
 	export let valueText: string;
 	export let animated = false;
+	export let accentMaximum = false;
 	export let choose: (value: number) => void;
 </script>
 
 <div
 	class="effort-track"
 	class:speculative-flow={animated && level > 0}
+	class:maximum={accentMaximum && level === max}
 	style="--effort-progress: {(level / max) * 100}%; --effort-fraction: {level / max}"
 >
 	{#if animated && level > 0}
@@ -72,6 +74,11 @@
 		justify-content: space-between;
 		pointer-events: none;
 	}
+	.effort-track.maximum, :global(.dark) .effort-track.maximum {
+		background: linear-gradient(to right, rgb(37 99 235) 54%, rgb(139 92 246) 100%);
+	}
+	.effort-track.maximum input::-webkit-slider-thumb { border-color: #8b5cf6; }
+	.effort-track.maximum input::-moz-range-thumb { border-color: #8b5cf6; }
 	.effort-dots span {
 		width: 4px;
 		height: 4px;

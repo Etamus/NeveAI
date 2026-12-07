@@ -38,10 +38,16 @@
 	import Citations from './Citations.svelte';
 	import CodeExecutions from './CodeExecutions.svelte';
 	import ContentRenderer from './ContentRenderer.svelte';
+	import ProjectAgentOutput from './ProjectAgentOutput.svelte';
+	import { openArtifactPreview } from '$lib/utils/artifactPreview';
+	import { generatedPreviewPlan, revisionDisplayName } from '$lib/utils/artifactResults';
+	import { projectAgentOutput } from '$lib/utils/projectAgentOutput';
+	import { isProjectAgentTurn } from '$lib/utils/chatIntegration';
 	import { KokoroWorker } from '$lib/workers/KokoroWorker';
 	import FileItem from '$lib/components/common/FileItem.svelte';
 	import MeshResult from '$lib/components/common/MeshResult.svelte';
 	import ArtifactCards from './ArtifactCards.svelte';
+	import { explicitEditFilename, stageArtifactCard } from '$lib/utils/artifactEditRequest';
 	import { fade } from 'svelte/transition';
 	import StatusHistory from './ResponseMessage/StatusHistory.svelte';
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
@@ -133,6 +139,11 @@
 	$: $interruption = { cancelled, deepSearch: history.messages[message.parentId]?.composerIntegration?.native === 'deep_search'
 		|| !!message.statusHistory?.some((s) => s.deep_search) };
 	$: interruptedStatus = interruptedIntegrationStatus(message, history.messages[message.parentId]);
+	$: projectTurn = isProjectAgentTurn(history.messages[message.parentId], message);
+	$: projectOutput = projectTurn ? projectAgentOutput(message.content ?? '') : null;
+	$: generatedFiles = (message.files ?? []).filter(file => file?.generated);
+	$: resultFiles = projectOutput?.archive && !generatedFiles.some(file => file.id === projectOutput.archive.id)
+		? [...generatedFiles, projectOutput.archive] : generatedFiles;
 	$: lessonStatus = message.statusHistory?.findLast((item) => item.action === 'guided_learning');
 	$: $lesson = !!(history.messages[message.parentId]?.guided_learning || message.model === legacyLearningId || lessonStatus);
 	$: otherStatuses = lessonStatus
@@ -574,6 +585,7 @@
 </script>
 
 <DeleteConfirmDialog
+	animated={false}
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete message?')}
 	on:confirm={() => {
@@ -598,9 +610,10 @@
 							<div role="status" data-hardware-wait class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
 								<Skeleton size="sm" /><span>{$i18n.t('Waiting for resources...')}</span>
 							</div>
-						{:else if interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)}
+						{/if}
+						{#if projectTurn || (!waitingForHardware && (interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)))}
 							<div class="mt-1 pl-3">
-								<StatusHistory statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : pendingVideoStatus && !otherStatuses?.some(s => !s.hidden) ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : otherStatuses ?? []} />
+								<StatusHistory messageDone={message.done} statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : pendingVideoStatus && !otherStatuses?.some(s => !s.hidden) ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : otherStatuses ?? []} />
 							</div>
 						{/if}
 
@@ -693,7 +706,7 @@
 							</div>
 						{/if}
 
-						{#if message?.embeds && message.embeds.length > 0}
+						{#if !projectTurn && message?.embeds && message.embeds.length > 0}
 							<div
 								class="my-1 w-full flex overflow-x-auto gap-2 flex-wrap"
 								id={`${message.id}-embeds-container`}
@@ -774,8 +787,10 @@
 							class="w-full flex flex-col relative {edit ? 'hidden' : ''}"
 							id="response-content-container"
 						>
-							{#if !waitingForHardware && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((model?.info?.meta?.capabilities?.status_updates ?? true) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
+							{#if !waitingForHardware && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((projectTurn || (model?.info?.meta?.capabilities?.status_updates ?? true)) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
 								<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
+							{:else if projectTurn && message.content && message.error !== true}
+								<ProjectAgentOutput parts={projectOutput.parts} />
 							{:else if (message.content ?? '').trim() !== '' && message.error !== true}
 								<!-- always show message contents even if there's an error -->
 								<!-- unless message.error === true which is legacy error handling, where the error message is stored in message.content -->
@@ -823,7 +838,7 @@
 
 							{#if !contextLimited && message?.error && !staleMeshCompletionError(message)}
 								<ErrorDisplay
-									content={typeof message.error === 'object' ? message.error.content : message.content}
+									content={message.error === true ? message.content : (message.error?.content ?? message.error)}
 								/>
 							{/if}
 
@@ -837,12 +852,12 @@
 								/>
 							{/if}
 
-							{#if message.code_executions}
+							{#if !projectTurn && message.code_executions}
 								<CodeExecutions codeExecutions={message.code_executions} />
 							{/if}
 						</div>
 
-						<ArtifactCards content={message.content ?? ''} messageId={message.id} done={message.done && !message.error} {history} />
+						<ArtifactCards {message} {history} />
 						{#if contextLimited}
 							<p role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
 								{message.error !== true && message.content?.trim()
@@ -854,14 +869,20 @@
 								{$i18n.t('The response reached the token limit before finishing.')}
 							</p>
 						{/if}
-						{#if message?.files?.some((file) => file?.generated)}
+						{#if resultFiles.length}
 							<div
 								class="mt-3 mb-5 flex w-full flex-col gap-2"
 								dir={$settings?.chatDirection ?? 'auto'}
 							>
-								{#each message.files.filter((file) => file?.generated) as file}
+								{#each resultFiles as file (file.id ?? file)}
+									{@const preview = generatedPreviewPlan(history, message, file)}
 									<FileItem
 										item={file}
+										resultName={revisionDisplayName(history, message, file)}
+										editId={message.id + ':file:' + file.id}
+										editTarget={message.done && !message.error && file.generated && file.source === 'artifact-edit' && file.id && explicitEditFilename(file.name)
+											? () => stageArtifactCard({messageId:message.id, fileId:file.id}) : undefined}
+										openGeneratedPreview={preview ? (source) => openArtifactPreview(preview(source), history) : undefined}
 										chatAttachment={true}
 										url={file.url ?? file.id}
 										name={file.name ?? file?.meta?.name ?? 'Arquivo'}

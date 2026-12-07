@@ -152,7 +152,7 @@ backend/neveai/frontend/
 backend/neveai/data/
 backend/data/
 models/
-mmproj/
+components/
 llamacpp-server/
 node_modules/
 build/

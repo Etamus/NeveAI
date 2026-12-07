@@ -34,8 +34,8 @@ try{
         cpuOnly=true;
         await page.reload({waitUntil:'networkidle'});
         await page.locator('#load-setting-context').waitFor();
-        assert.equal(await toggle.count(),0);
-        assert.equal(await page.locator('#load-setting-gpu-priority-label').count(),0);
+        assert(await toggle.isDisabled());
+        assert(await page.locator('#load-setting-gpu-priority-label').isVisible());
         assert.equal(await page.evaluate(()=>localStorage.getItem('llamacpp_prioritize_gpu')),'true');
         cpuOnly=false;
         local={...local,is_loaded:true,n_gpu_layers:0};

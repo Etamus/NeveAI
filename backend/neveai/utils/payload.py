@@ -58,6 +58,7 @@ def remove_neveai_params(params: dict) -> dict:
         "reasoning_tags",
         "reasoning_extended",
         "reasoning_unlimited",
+        "reasoning_maximum",
         "reasoning_mode",
         "system",
     ):

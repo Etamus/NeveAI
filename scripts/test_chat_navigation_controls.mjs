@@ -89,21 +89,21 @@ try{
   assert(layers.hit,'Toast intercepts menu');assert(layers.toasts.every(t=>Number(t.z)<Number(layers.z)));
   assert.deepEqual(await toastPositions(),toastBefore,'Notification moved');
   await page.screenshot({path:`logs/navigation-menu-${name}-${dark?'dark':'light'}.png`});await page.keyboard.press('Escape');await page.waitForTimeout(250);
-  // Percentage is always visible; hover/touch only opens the usage popup.
+  // Opening the usage popup must not resize the trigger.
   const trigger=page.locator('[data-token-usage-trigger]:visible');await trigger.waitFor();
   const percent=trigger.locator('[data-token-usage-percentage]');assert.equal(await percent.evaluate(e=>getComputedStyle(e).opacity),'1');
   const closedWidth=await trigger.evaluate(e=>e.getBoundingClientRect().width);
-  if(name==='mobile')await trigger.click();else await trigger.hover();
+  await trigger.click();
   const popup=page.locator('[data-token-usage-popup]');await popup.waitFor({state:'visible'});await page.waitForTimeout(200);
   assert((await percent.evaluate(e=>e.getBoundingClientRect().width))>10);assert.equal(await popup.locator('svg').count(),0);
   assert.equal(await trigger.evaluate(e=>e.getBoundingClientRect().width),closedWidth,'Hover changed indicator width');
   await page.screenshot({path:`logs/navigation-tokens-${name}-${dark?'dark':'light'}.png`});
-  if(name==='mobile')await trigger.click();else await page.mouse.move(2,2);await popup.waitFor({state:'detached'});await page.waitForTimeout(200);
+  await trigger.click();await popup.waitFor({state:'detached'});await page.waitForTimeout(200);
   assert.equal(await percent.evaluate(e=>getComputedStyle(e).opacity),'1');
   await page.locator('#chat-input').fill('Expanded composer.\n'.repeat(8));await page.waitForTimeout(200);
-  if(name==='mobile')await trigger.click();else await trigger.hover();await popup.waitFor({state:'visible'});await page.waitForTimeout(200);
+  await trigger.click();await popup.waitFor({state:'visible'});await page.waitForTimeout(200);
   assert((await percent.evaluate(e=>e.getBoundingClientRect().width))>10);
-  if(name==='mobile')await trigger.click();else await page.mouse.move(2,2);await popup.waitFor({state:'detached'});
+  await trigger.click();await popup.waitFor({state:'detached'});
   await page.locator('#chat-input').fill('');await page.waitForTimeout(200);
   for(const total of [0,1000,10000]){
    const h=branchHistory(8);h.messages[h.currentId].usage={total_tokens:total,context_window:10000};

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import dayjs from 'dayjs';
+	import { isProjectAgentTurn } from '$lib/utils/chatIntegration';
 	import { onMount, tick, getContext } from 'svelte';
 	import { createEventDispatcher } from 'svelte';
 
@@ -387,7 +388,7 @@
 			{/if}
 		</div>
 
-		{#if !readOnly}
+		{#if !readOnly && !isProjectAgentTurn(history.messages[history.messages[messageId]?.parentId], history.messages[messageId])}
 			{#if !Object.keys(groupedMessageIds).find((modelIdx) => {
 				const { messageIds } = groupedMessageIds[modelIdx];
 				const _messageId = messageIds[groupedMessageIdsIdx[modelIdx]];

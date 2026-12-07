@@ -3,7 +3,8 @@
 	import type { WorkBook } from 'xlsx';
 	import DOMPurify from 'dompurify';
 
-	import { getContext, onMount, tick } from 'svelte';
+	import { getContext, onMount, onDestroy, tick } from 'svelte';
+	import { fetchEditFile, readableEditFile } from '$lib/utils/artifactEditRequest';
 
 	import { formatFileSize } from '$lib/utils';
 	import { truncateFileName } from '$lib/utils/fileViewer';
@@ -52,6 +53,10 @@
 	let isPptx = false;
 	let isPlainText = false;
 	let videoPreviewReady = false;
+	let textRead: AbortController | undefined;
+	let revisedText: Promise<string> | undefined;
+	$: revised = item?.generated && item?.source === 'artifact-edit';
+	onDestroy(() => textRead?.abort());
 
 	let excelWorkbook: WorkBook | null = null;
 	let excelSheetNames: string[] = [];
@@ -278,6 +283,13 @@
 	};
 
 	const loadContent = async () => {
+		if (revised) {
+			textRead?.abort();
+			textRead = new AbortController();
+			revisedText = readableEditFile(item.name, item.content_type, item.size)
+				? fetchEditFile(item.id, item.name, textRead.signal) : undefined;
+			return;
+		}
 		if (isMesh) { loading = false; return; }
 		if (item?.type === 'collection') {
 			loading = true;
@@ -323,6 +335,7 @@
 	};
 
 function clearPresentation() {
+	textRead?.abort();
 	slideRevision++;
 	presentation = null;
 	pptxCurrentSlide = 0;
@@ -434,7 +447,13 @@ $: if (show) {
 						</div>
 					{/if}
 
-					{#if isMesh}
+					{#if revised}
+						{#if revisedText}
+							{#await revisedText}<OrbitingSpheres className="size-5" />
+							{:then text}<pre data-generated-text-preview class="h-full overflow-auto whitespace-pre-wrap break-words p-3 text-sm">{text}</pre>
+							{:catch}<p role="alert">{$i18n.t('This file could not be read as bounded UTF-8 text.')}</p>{/await}
+						{:else}<p role="alert">{$i18n.t('This file could not be read as bounded UTF-8 text.')}</p>{/if}
+					{:else if isMesh}
 						{#await import('./MeshResult.svelte') then mesh}<svelte:component this={mesh.default} id={item.id} name={item.name} deferred={false} previewOnly />{/await}
 					{:else if isImage}
 						<div class="file-image-viewport relative h-full w-full overflow-hidden">

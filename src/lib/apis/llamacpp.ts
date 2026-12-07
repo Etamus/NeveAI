@@ -4,7 +4,7 @@
 import { NEVEAI_BASE_URL } from '$lib/constants';
 
 export interface HFModel { id: string; downloads: number; likes: number; gated?: boolean; }
-export interface HFModelFile { path: string; size: number; parts?: number; local_filename: string; installed: boolean; }
+export interface HFModelFile { path: string; size: number; parts?: number; local_filename: string; installed: boolean; component?: 'dspark'; }
 async function hfRequest(path: string, token: string, signal?: AbortSignal, body?: object) {
 	const response = await fetch(`${NEVEAI_BASE_URL}/llamacpp/huggingface/${path}`, {
 		method: body ? 'POST' : 'GET', signal,
@@ -74,6 +74,11 @@ export const emitLocalModelRuntimeEvent = (
 export const getLatestLocalModelRuntimeEvent = () => latestLocalModelRuntimeEvent;
 
 export interface LocalModel {
+	display_name?: string;
+	has_engram?: boolean;
+	engram_filename?: string | null;
+	engram_mode?: import('$lib/utils/llamacppLoadPreferences').EngramMode | null;
+	engram_effective_mode?: import('$lib/utils/llamacppLoadPreferences').EngramMode | null;
 	id: string;
 	filename: string;
 	file_size: number;
@@ -89,7 +94,7 @@ export interface LocalModel {
 	cache_type: string | null;
 	speculative_decoding: string | null;
 	token_prediction: string | null;
-	speculative_method?: 'off' | 'ngram' | 'mtp' | null;
+	speculative_method?: 'off' | 'ngram' | 'mtp' | 'dspark' | null;
 }
 
 export interface LocalVramGpu {
@@ -138,7 +143,10 @@ export const normalizeLlamaCppErrorMessage = (
 	const text = `${message || fallback}`.trim();
 	const lower = text.toLowerCase();
 
+	if (lower.startsWith('dspark')) return text.split('\n', 1)[0];
+
 	if (
+		lower.startsWith('este modelo não tem suporte a mtp') ||
 		lower.includes('predição de tokens') ||
 		lower.includes('predicao de tokens') ||
 		lower.includes('failed to measure mtp context memory') ||
@@ -146,7 +154,7 @@ export const normalizeLlamaCppErrorMessage = (
 		lower.includes('context type mtp') ||
 		lower.includes('draft-mtp')
 	) {
-		return 'Este modelo não tem suporte a MTP neste runtime. Selecione Auto ou Ngram em Decodificação especulativa e tente carregar novamente.';
+		return 'Este modelo não tem suporte a MTP. Defina outra decodificação e tente novamente.';
 	}
 	if (
 		lower.includes('exceed_context_size_error') ||
@@ -244,6 +252,15 @@ export const getLocalVramInfo = async (token: string = ''): Promise<LocalVramInf
 	return res.json();
 };
 
+export async function getCatalogRevision(since: string, signal: AbortSignal): Promise<string | null> {
+	const res = await fetch(`${NEVEAI_BASE_URL}/llamacpp/models/revision?since=${encodeURIComponent(since)}`, { signal, cache: 'no-store' });
+	if (res.status === 404 || res.status === 405) return null;
+	if (!res.ok) throw new Error('Catalog revision unavailable');
+	const { revision } = await res.json();
+	if (typeof revision !== 'string' || !revision) throw new Error('Invalid catalog revision');
+	return revision;
+}
+
 export const getLlamaCppStatus = async (token: string = '', signal?: AbortSignal): Promise<LlamaCppStatus> => {
 	const res = await fetch(`${NEVEAI_BASE_URL}/llamacpp/status`, {
 		signal,
@@ -292,7 +309,8 @@ export const loadLocalModel = async (
 	speculative_decoding: string = 'default',
 	token_prediction: string = 'off',
 	display_name?: string,
-	prioritize_gpu: boolean = false
+	prioritize_gpu: boolean = false,
+	engram_mode?: import('$lib/utils/llamacppLoadPreferences').EngramMode
 ): Promise<any> => {
 	if (n_ctx === 0 || prioritize_gpu) {
 		const status = await getLlamaCppStatus(token);
@@ -319,6 +337,7 @@ export const loadLocalModel = async (
 				n_gpu_layers,
 				n_ctx,
 				mmproj_filename: mmproj_filename ?? null,
+				engram_mode,
 				cache_type,
 				speculative_decoding,
 				token_prediction,
@@ -355,11 +374,11 @@ export const loadLocalModel = async (
 	}
 };
 
-export const deleteLocalModel = async (token: string, filename: string, preserveEncoders = false): Promise<any> => {
+export const deleteLocalModel = async (token: string, filename: string, preserveEncoders = false, component?: 'dspark'): Promise<any> => {
 	const response = await fetch(`${NEVEAI_BASE_URL}/llamacpp/models/delete`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
-		body: JSON.stringify({ filename, preserve_encoders: preserveEncoders })
+		body: JSON.stringify({ filename, preserve_encoders: preserveEncoders, ...(component === 'dspark' && { dspark: true }) })
 	});
 	if (!response.ok) {
 		const error = await response.json().catch(() => ({}));

@@ -275,7 +275,7 @@
 					type="text"
 					id="floating-message-input"
 					autocomplete="off"
-					class="h-7 min-w-0 w-full m-0 p-0 leading-5 placeholder:opacity-75 bg-transparent outline-hidden text-sm"
+					class="h-7 min-w-0 w-full m-0 p-0 leading-5 bg-transparent outline-hidden text-sm"
 					placeholder={$i18n.t('Ask a question')}
 					aria-label={$i18n.t('Ask a question')}
 					bind:value={floatingInputValue}

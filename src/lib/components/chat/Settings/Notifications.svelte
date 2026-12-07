@@ -14,10 +14,11 @@
 	] as const;
 </script>
 
-<div id="tab-notifications" class="pt-2 text-sm">
+<div id="tab-notifications" class="py-1 text-sm">
+	<h3 class="mb-1 flex min-h-7 items-center text-sm font-medium">{$i18n.t('All notifications')}</h3>
 	<div class="flex w-full items-center justify-between gap-4">
 		<span id="notification-master-label"
-			>{$i18n.t('Enable interface notifications')}</span
+			>{$i18n.t('Enable notifications')}</span
 		>
 		<div class="shrink-0 px-1">
 			<Switch
@@ -27,12 +28,9 @@
 			/>
 		</div>
 	</div>
+	<h3 class="mt-4 mb-1 flex min-h-7 items-center text-sm font-medium">{$i18n.t('Alerts')}</h3>
 	{#each options as option}
-		<div
-			class="flex w-full items-center justify-between gap-4 py-0.5 {option.category === 'runtime'
-				? 'mt-4'
-				: ''}"
-		>
+		<div class="flex w-full items-center justify-between gap-4 py-0.5">
 			<span
 				id={`notification-${option.category}-label`}
 				class={!enabled ? 'text-gray-400 dark:text-gray-600' : ''}>{$i18n.t(option.label)}</span

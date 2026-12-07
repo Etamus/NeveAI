@@ -17,14 +17,15 @@ beforeEach(() => {
 });
 
 describe('Reasoning and independent speed', () => {
-	it.each([0, 1, 2, 3] as const)('maps and persists level %i without changing speed', (level) => {
+	it.each([0, 1, 2, 3, 4] as const)('maps and persists level %i without changing speed', (level) => {
 		setResponseSpeed('fast');
 		setReasoningLevel(level);
 		expect(getReasoningLevel()).toBe(level);
 		expect(getReasoningState(level)).toEqual({
 			enabled: level > 0,
 			extended: level >= 2,
-			unlimited: level === 3
+			unlimited: level === 3,
+			maximum: level === 4
 		});
 		expect(getResponseSpeed()).toBe('fast');
 	});
@@ -64,9 +65,5 @@ describe('reasoning effort models', () => {
 	});
 	it.each([undefined, {}, { name: 'Qwen3.5' }, { name: 'Neve Strata S' }])('preserves instantaneous mode for %j', (model) => {
 		expect(usesReasoningEffort(model)).toBe(false);
-	});
-	it('keeps both upper levels extended, with only the last level unlimited', () => {
-		expect(getReasoningState(2)).toEqual({ enabled: true, extended: true, unlimited: false });
-		expect(getReasoningState(3)).toEqual({ enabled: true, extended: true, unlimited: true });
 	});
 });

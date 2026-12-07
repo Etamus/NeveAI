@@ -85,11 +85,13 @@ try {
 		await exported.locator('#count').waitFor({ timeout: 15000 });
 		await exported.locator('#count').click(); assert.equal(await exported.locator('#count').innerText(), 'Count 1');
 		await exported.close();
-		await page.locator('#artifacts-container button[title="Code"],#artifacts-container button[title="Código"]').click();
+		await page.locator('[data-artifact-menu]').click();
+		await page.getByRole('menuitem', {name:/^(Code|Código)$/}).click();
 		const editor = page.locator('#artifacts-container .cm-content');
 		await editor.click(); await page.keyboard.press('Control+a');
 		await page.keyboard.insertText('import React from "react";export default function App(){return <h1 id="manual">Manual edit</h1>}');
-		await page.locator('#artifacts-container button[title="Preview"],#artifacts-container button[title="Pré-visualização"],#artifacts-container button[title="Visualização"]').click();
+		await page.locator('[data-artifact-menu]').click();
+		await page.getByRole('menuitem', {name:/^(Preview|Visualização)$/}).click();
 		await frame.locator('#manual').waitFor();
 		await page.evaluate(source => window.__artifactStudy.append(source, true), react.replace('React TypeScript', 'Final React'));
 		await page.waitForTimeout(500); assert.equal(await frame.locator('#manual').innerText(), 'Manual edit', 'Unchanged source must not overwrite manual editor changes');

@@ -7,6 +7,7 @@
 	import LocalModelRuntimeToast from '$lib/components/chat/LocalModelRuntimeToast.svelte';
 	let content = '```python\n' + Array.from({length: 48}, (_, i) => `print("Line ${i + 1}")`).join('\n') + '\n```';
 	let streaming = false;
+	let thoughtDone = false;
 	let reasoning = {type: 'reasoning', done: 'true', duration: 5};
 	let clicks = 0;
 	let previews = 0;
@@ -29,7 +30,8 @@
 		<CodeBlock id="fixture-wide" code={Array.from({length:40},()=> 'const value = "' + 'a'.repeat(250) + '";').join('\n')} lang="javascript" edit={false} />
 		<div id="fixture-parsed"><Markdown id="parsed-reasoning" content={'<details type="reasoning" done="true" duration="5">\n<summary>Thought</summary>\n&gt; First paragraph.\n&gt;\n&gt; Second paragraph.\n</details>'} /></div>
 		<Collapsible id="fixture-interpreter" attributes={{type:'code_interpreter',done:'true'}} open><span slot="content">Interpreter content</span></Collapsible>
-		<div id="slow-thought"><Markdown id="slow" done={false} content={'<details type="reasoning" done="false">\n<summary>Thinking</summary>\n' + thought + '\n</details>'} /></div>
+		<div id="slow-thought"><Markdown id="slow" done={false} content={'<details type="reasoning" done="'+thoughtDone+'">\n<summary>Thinking</summary>\n' + thought + '\n</details>' + (thoughtDone ? '\n\nAnswer.' : '')} /></div>
+		<button id="finish-thought" on:click={() => thoughtDone = true}>Finish thought</button>
 		<button id="append-thought" on:click={() => thought += '\n&gt;\n&gt; Another line'}>Append thought</button>
 		<div id="tool-chevron"><Markdown id="tool" content={'<details type="tool_calls" name="Lookup" done="true" result="OK">\n<summary>Lookup</summary>\n</details>'} /></div>
 		<button id="append-code" on:click={() => {streaming = true; content = content.slice(0,-4) + '\nprint("New line")\n```';}}>Append</button>

@@ -8,7 +8,7 @@ from neveai.routers import llamacpp
 from neveai.models.models import Models
 from neveai.models.access_grants import AccessGrants
 from neveai.models.groups import Groups
-from neveai.utils.model_defaults import apply_default_model_metadata, model_has_user_edits
+from neveai.utils.model_defaults import apply_default_model_metadata, model_has_user_edits, with_local_display_name
 from neveai.config import BYPASS_ADMIN_ACCESS_CONTROL
 from neveai.env import BYPASS_MODEL_ACCESS_CONTROL, GLOBAL_LOG_LEVEL
 from neveai.models.users import UserModel
@@ -50,6 +50,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
         if custom_model.base_model_id is None:
             model = base_model_lookup.get(custom_model.id)
             if model and custom_model.is_active:
+                custom_model = with_local_display_name(custom_model)
                 model["name"] = custom_model.name
                 model["info"] = custom_model.model_dump()
                 if model_has_user_edits(custom_model):

@@ -80,8 +80,6 @@
 		return code;
 	};
 
-	$: isReasoningContent = attributes?.type === 'reasoning';
-
 	const headerComponent = (depth: number) => {
 		return 'h' + depth;
 	};
@@ -138,11 +136,10 @@
 			/>
 		</svelte:element>
 	{:else if token.type === 'code'}
-		{#if token.raw.includes('```')}
+		{#if token.codeBlockStyle !== 'indented'}
 			<CodeBlock
 				id={`${id}-${tokenIdx}`}
 				collapsed={$settings?.collapseCodeBlocks ?? false}
-				hideToolbar={isReasoningContent}
 				{token}
 				lang={normalizeLang(token?.lang ?? '')}
 				code={normalizeCode(token?.lang ?? '', token?.text ?? '')}
@@ -165,7 +162,7 @@
 			{token.text}
 		{/if}
 	{:else if token.type === 'table'}
-		<div class="relative w-full group mb-2">
+		<div class="table-frame relative w-full mb-2">
 			<div class="markdown-table scrollbar-hidden relative overflow-x-auto max-w-full rounded-xl border border-gray-200 dark:border-gray-800">
 				<table
 					class="w-full text-sm text-start text-gray-500 dark:text-gray-400 max-w-full !my-0"
@@ -226,9 +223,10 @@
 				</table>
 			</div>
 
-			<div class=" absolute top-1 right-1.5 z-20 invisible group-hover:visible flex gap-0.5">
+			<div class="table-actions absolute top-1 right-1.5 z-20 flex gap-0.5">
 				<Tooltip content={$i18n.t('Copy')}>
 					<button
+						aria-label={$i18n.t('Copy')}
 						class="p-1 rounded-lg bg-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
 						on:click={(e) => {
 							e.stopPropagation();
@@ -241,6 +239,7 @@
 
 				<Tooltip content={$i18n.t('Export to CSV')}>
 					<button
+						aria-label={$i18n.t('Export to CSV')}
 						class="p-1 rounded-lg bg-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
 						on:click={(e) => {
 							e.stopPropagation();
@@ -361,9 +360,9 @@
 			</ul>
 		{/if}
 	{:else if token.type === 'details'}
-		{@const textContent = decode(token.text || '')
-			.replace(/<summary>.*?<\/summary>/gi, '')
-			.trim()}
+		{@const decoded = decode(token.text || '')}
+		{@const reasoning = token.attributes?.type === 'reasoning'}
+		{@const textContent = reasoning ? decoded : decoded.replace(/<summary>.*?<\/summary>/gi, '').trim()}
 
 		{#if token?.attributes?.type === 'tool_calls'}
 			<!-- Tool calls have dedicated handling with ToolCallDisplay component -->
@@ -377,15 +376,17 @@
 			<Collapsible
 				title={token.summary}
 				open={textContent.length > 0 ? ($settings?.expandDetails ?? false) : false}
-				disabled={token?.attributes?.type === 'reasoning' ? !/[^>\s]/.test(textContent) : textContent.length === 0}
+				disabled={reasoning ? !/[^>\s]/.test(textContent) : textContent.length === 0}
 				attributes={token?.attributes}
 				className="w-full space-y-1"
 			>
 				<div class=" mb-1.5" slot="content">
-					{#if textContent.length > 0}
+					{#if reasoning}
+						<div dir="auto" class="whitespace-pre-wrap [overflow-wrap:anywhere]">{textContent.replace(/^>(?: |(?=$))/gm, '')}</div>
+					{:else if textContent.length > 0}
 						<svelte:self
 							id={`${id}-${tokenIdx}-d`}
-							tokens={marked.lexer(decode(token.text))}
+							tokens={marked.lexer(decoded)}
 							attributes={token?.attributes}
 							{done}
 							{editCodeBlock}
@@ -476,6 +477,12 @@
 {/each}
 
 <style>
+	@media (hover: hover) {
+		.table-frame:not(:hover) > .table-actions:not(:has(:focus-visible)) {
+			opacity: 0;
+			pointer-events: none;
+		}
+	}
 	.chat-primary-heading {
 		font-size: 1.5em;
 		line-height: 1.35;

@@ -1,4 +1,5 @@
 import morphdom from 'morphdom';
+import { artifactStackSymbols } from './stackSymbols';
 import type { PreviewPacket } from './types';
 import { isExecutableArtifactScript } from './scriptTypes';
 import { followCursorTarget } from './cursorFollow';
@@ -444,6 +445,36 @@ async function apply(packet: PreviewPacket) {
 }
 
 let pendingUpdate: PreviewPacket | null = null;
+// Snapshot only the first, untouched view. Never collect form input or execute a second copy.
+let interacted = false;
+window.addEventListener('pointerdown', () => port?.postMessage({type:'preview-pointerdown'}), {capture:true, passive:true});
+for (const type of ['pointerdown','keydown','input']) window.addEventListener(type, () => { interacted = true; }, {once:true, capture:true});
+function sendPoster(stamp: number) {
+	if (interacted || document.hidden || live || document.body.getElementsByTagName('*').length > 2500) return;
+	const copy = document.body.cloneNode(true) as HTMLElement;
+	copy.querySelectorAll('script,textarea,input,select,iframe,object,embed,[contenteditable],[data-neve-cursor]').forEach(el=>el.remove());
+	const canvases = document.body.querySelectorAll('canvas');
+	copy.querySelectorAll('canvas').forEach((node,i)=>{
+		const canvas = canvases[i];
+		if (!canvas?.width || !canvas.height || i > 2) return;
+		try {
+			const image = document.createElement('canvas');
+			const scale = Math.min(1, 400/Math.max(canvas.width,canvas.height));
+			image.width = Math.max(1, Math.round(canvas.width*scale));
+			image.height = Math.max(1, Math.round(canvas.height*scale));
+			image.getContext('2d')?.drawImage(canvas,0,0,image.width,image.height);
+			const img = document.createElement('img');
+			img.src = image.toDataURL('image/webp',0.78);
+			img.setAttribute('style',node.getAttribute('style')??'');
+			img.className = node.className;
+			img.width = canvas.clientWidth; img.height = canvas.clientHeight;
+			node.replaceWith(img);
+		} catch { /* Cross-origin textures are not readable. */ }
+	});
+	const style = Array.from(document.head.querySelectorAll('style'),el=>el.outerHTML).join('');
+	const html = '<html><head>' + style + '</head>' + copy.outerHTML + '</html>';
+	if (html.length < 650_000) port.postMessage({type:'poster', stamp, html});
+}
 let updating = false;
 async function drainUpdates() {
 	if (updating) return;
@@ -473,6 +504,10 @@ window.addEventListener('message', (event) => {
 	connected = true;
 	port = event.ports[0];
 	port.onmessage = ({ data }) => {
+		if (data.type === 'poster') {
+			requestAnimationFrame(()=>sendPoster(data.stamp));
+			return;
+		}
 		if (data.type === 'live') {
 			requestedLive = data.value === true;
 			setLive(requestedLive);
@@ -500,10 +535,10 @@ window.addEventListener('message', (event) => {
 	port.postMessage({ type: 'ready' });
 });
 window.addEventListener('error', (event) =>
-	port?.postMessage({ type: 'error', message: event.message })
+	port?.postMessage({ type: 'error', message: event.message, symbols: artifactStackSymbols(event.error?.stack) })
 );
 window.addEventListener('unhandledrejection', (event) =>
-	port?.postMessage({ type: 'error', message: String(event.reason?.message ?? event.reason) })
+	port?.postMessage({ type: 'error', message: String(event.reason?.message ?? event.reason), symbols: artifactStackSymbols(event.reason?.stack) })
 );
 document.addEventListener(
 	'click',

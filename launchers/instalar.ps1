@@ -2243,6 +2243,17 @@ $ctl.BtnPrimary.Add_Click({
         }
         function Complete-Installation([string[]]$summary, [string[]]$pythonDependencyFailures) {
             Test-InstallCancelled
+            try {
+                $setup = Join-Path $ROOT 'scripts\project_agent_runtime.py'
+                $rc = Run $VENV_PY @('-I', '-u', $setup, '--root', $ROOT, 'install') 'Preparar editor de arquivos opcional' 1500
+                if ($rc -ne 0) { throw "codigo $rc" }
+            } catch [System.OperationCanceledException] {
+                throw
+            } catch {
+                Remove-Item -LiteralPath (Join-Path $ROOT 'backend\project_agent\node_modules\.neve-runtime\ready.json') -Force -EA SilentlyContinue
+                Log "[!] Editor de arquivos indisponivel: $($_.Exception.Message). O restante do NeveAI continua disponivel." 'warn'
+            }
+            Test-InstallCancelled
             $finalInstallState = if ($pythonDependencyFailures.Count -eq 0) { 'done' } else { 'incomplete' }
             Set-InstallState $finalInstallState
             $recordedInstallState = (-join (Get-Content -LiteralPath $STATE_FILE -Raw -ErrorAction SilentlyContinue)).Trim()
@@ -2309,7 +2320,7 @@ $ctl.BtnPrimary.Add_Click({
 
             # ---- 2. Estrutura de pastas
             P 8 'Criando estrutura de pastas'
-            foreach ($d in @('logs','logs\webview2','logs\browser-app','models','mmproj',
+            foreach ($d in @('logs','logs\webview2','logs\browser-app','models','components\mmproj','components\dspark','components\engram',
                              'backend\data','backend\data\uploads','backend\data\vector_db',
                              'backend\data\cache','backend\data\cache\music_generation','backend\data\cache\video_generation','backend\data\tools',
                              'backend\neveai\frontend')) {

@@ -16,7 +16,7 @@
 		"lint:backend": "pylint backend/",
 		"format": "prettier --plugin-search-dir --write \"**/*.{js,ts,svelte,css,md,html,json}\"",
 		"format:backend": "black . --exclude \".venv/|/venv/\"",
-		"test:frontend": "vitest --passWithNoTests"
+		"test:frontend": "vitest src/ --passWithNoTests"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-static": "^3.0.2",
@@ -28,9 +28,11 @@
 		"@types/three": "^0.182.0",
 		"@typescript-eslint/eslint-plugin": "^8.31.1",
 		"@typescript-eslint/parser": "^8.31.1",
+		"esbuild": "0.28.2",
 		"eslint": "^8.56.0",
 		"eslint-config-prettier": "^9.1.0",
 		"eslint-plugin-svelte": "^2.45.1",
+		"playwright": "1.55.0",
 		"postcss": "^8.4.31",
 		"prettier": "^3.3.3",
 		"prettier-plugin-svelte": "^3.2.6",

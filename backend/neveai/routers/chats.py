@@ -10,6 +10,7 @@ import asyncio
 from neveai.socket.main import get_event_emitter
 from neveai.models.chats import (ChatForm, ChatImportForm, ChatsImportForm, ChatResponse, Chats, ChatTitleIdResponse)
 from neveai.models.chats import Chat
+from neveai.models.chats import ChatSaveReceipt, ChatSnapshotForm
 from neveai.models.tags import TagModel, Tags
 from neveai.models.folders import Folders
 from neveai.internal.db import get_session
@@ -478,6 +479,23 @@ def get_chat_by_id(
 ############################
 # UpdateChatById
 ############################
+
+
+@router.post("/{id}/snapshot", response_model=ChatSaveReceipt)
+@session_route
+def save_chat_snapshot(
+    id: str,
+    form_data: ChatSnapshotForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    if id == "new":
+        chat = Chats.insert_new_chat(user.id, form_data, db=db)
+    else:
+        chat = Chats.update_chat_by_id(id, form_data.chat, db=db, user_id=user.id, merge=True, raise_on_error=True)
+    if chat is None:
+        raise HTTPException(status_code=401, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+    return ChatSaveReceipt.model_validate(chat)
 
 
 @router.post("/{id}", response_model=Optional[ChatResponse])

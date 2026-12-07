@@ -5,6 +5,7 @@ import type { PreviewPacket } from './types';
 import { isExecutableArtifactScript } from './scriptTypes';
 
 export class ArtifactCompiler {
+	constructor(private readonly mode: 'preview' | 'export' = 'export') {}
 	private worker: Worker | null = null;
 	private serial = 0;
 	private pending = new Map<
@@ -153,7 +154,9 @@ export class ArtifactCompiler {
 								: (entry?.path ?? 'App.tsx'),
 						scripts,
 						react,
-						imports
+						imports,
+						previewAppsScriptData: this.mode === 'preview' && !artifact.live &&
+							entry?.language === 'html' && classic.some(code => code.includes('<?!='))
 					});
 				});
 			} catch (error) {

@@ -1,5 +1,9 @@
 <script lang="ts">
-	import { createEventDispatcher, getContext } from 'svelte';
+	import { attachmentProgressTip, progressLabel } from '$lib/utils/attachmentProgressTip';
+	import GeneratedResultCard from './GeneratedResultCard.svelte';
+	import { fetchEditFile } from '$lib/utils/artifactEditRequest';
+	import { createEventDispatcher, getContext, onDestroy } from 'svelte';
+	import { toast } from 'svelte-sonner';
 	import { NEVEAI_API_BASE_URL } from '$lib/constants';
 	import { downloadChatFile } from '$lib/utils/chatFileSave';
 
@@ -11,6 +15,8 @@
 	import OrbitingSpheres from './OrbitingSpheres.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import AttachmentFile from '$lib/components/icons/AttachmentFile.svelte';
+	import Pencil from '$lib/components/icons/Pencil.svelte';
+	import CodeBracket from '$lib/components/icons/CodeBracket.svelte';
 	import AttachmentRemoveButton from './AttachmentRemoveButton.svelte';
 
 	const i18n = getContext('i18n');
@@ -30,6 +36,12 @@
 	export let small = false;
 	export let inputChip = false;
 	export let chatAttachment = false;
+	export let resultName: string | undefined = undefined;
+	export let editTarget: (() => void) | undefined = undefined;
+	export let editId: string | undefined = undefined;
+	export let openGeneratedPreview: ((source: string) => void) | undefined = undefined;
+	let previewRead: AbortController | undefined;
+	onDestroy(() => previewRead?.abort());
 	export let composerTile = false;
 
 	export let name: string;
@@ -72,8 +84,22 @@
 			: null;
 
 	const downloadGeneratedFile = () => downloadChatFile(item?.name ?? item?.meta?.name ?? name ?? 'arquivo',
-		() => fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(item.id)}/content`, {credentials:'include'}));
-	const openAttachment = () => {
+		() => fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(item.id)}/content`, {
+			credentials: 'include', redirect: 'error',
+			headers: localStorage.token ? { authorization: `Bearer ${localStorage.token}` } : {}
+		}));
+	const openAttachment = async () => {
+		if (openGeneratedPreview) {
+			previewRead?.abort();
+			const request = previewRead = new AbortController();
+			try {
+				const source = await fetchEditFile(item.id, name, request.signal);
+				if (!request.signal.aborted) openGeneratedPreview(source);
+			} catch {
+				if (!request.signal.aborted) toast.error($i18n.t('This file could not be read as bounded UTF-8 text.'));
+			}
+			return;
+		}
 		if (item?.generated || item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
 			showModal = !showModal;
 		} else if (url) {
@@ -90,62 +116,30 @@
 {/if}
 
 {#if composerTile}
-	<div class="composer-file-tile relative group group/attachment shrink-0 {className}">
+	<div use:attachmentProgressTip={progressLabel(item, $i18n.t)} class="composer-file-tile relative group group/attachment shrink-0 {className}">
 		<button type="button" disabled={loading} aria-busy={loading} class="flex size-full flex-col overflow-hidden rounded-lg border border-gray-200/70 bg-gray-100/90 text-left text-gray-700 hover:bg-gray-200/80 dark:border-gray-700/50 dark:bg-gray-800/80 dark:text-gray-200 dark:hover:bg-gray-700/70" aria-label={decodeString(name)} on:click={openAttachment}>
 			<span class="flex min-h-0 flex-1 items-center justify-center">
-				{#if loading}<OrbitingSpheres className="size-5" />
+				{#if !loading}
+
+				{#if type==='artifact-edit'}<Pencil className="size-5" />
 				{:else if type==='collection'}<Database className="size-5" />
 				{:else if type==='note'}<PageEdit className="size-5" />
 				{:else if type==='chat'}<ChatBubble className="size-5" />
 				{:else if type==='folder'}<Folder className="size-5" />
 				{:else}<AttachmentFile {name} {contentType} kindOverride={attachmentKind} className="size-5" />{/if}
+
+				{/if}
 			</span>
 			<span class="block w-full min-w-0 shrink-0 bg-black/5 px-1 py-1 text-[11px] leading-[14px] dark:bg-black/20">
-				<span data-title-self title={decodeString(name)} class="block w-fit max-w-full truncate">{decodeString(name)}</span>
+				<span data-title-self title={loading ? undefined : decodeString(name)} class="block w-fit max-w-full truncate">{decodeString(name)}</span>
 			</span>
 		</button>
 		{#if dismissible}<AttachmentRemoveButton label={$i18n.t('Remove file')} on:click={()=>dispatch('dismiss')} />{/if}
 	</div>
 {:else if item?.generated}
-	<div class="relative group {className}">
-		<button
-			type="button"
-			class="flex h-12 w-full items-center gap-2.5 rounded-lg bg-gray-100 px-3 pr-11 text-left text-gray-800 transition hover:bg-gray-200/80 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700"
-			on:click={() => {
-				showModal = true;
-				dispatch('click');
-			}}
-		>
-			<div class="flex size-7 shrink-0 items-center justify-center">
-				<AttachmentFile {name} {contentType} kindOverride={attachmentKind} className="size-4.5" />
-			</div>
-			<div class="min-w-0 flex-1 truncate text-sm font-normal">
-				{decodeString(name)}
-			</div>
-		</button>
-		<button
-			type="button"
-			aria-label={$i18n.t('Download')}
-			class="absolute right-3 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-gray-600 transition hover:bg-black/5 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/10 dark:hover:text-white"
-			on:click|stopPropagation={downloadGeneratedFile}
-		>
-			<svg
-				aria-hidden="true"
-				xmlns="http://www.w3.org/2000/svg"
-				fill="none"
-				viewBox="0 0 24 24"
-				stroke-width="2"
-				stroke="currentColor"
-				class="block size-4 -translate-y-[0.5px]"
-			>
-				<path
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5 5-5M12 4v12"
-				/>
-			</svg>
-		</button>
-	</div>
+	<GeneratedResultCard {className} {editTarget} {editId} artifact={!!openGeneratedPreview} name={resultName ?? decodeString(name)} format={normalizedFileName.includes('.') ? fileExtension.toUpperCase() : contentType?.split('/').pop()?.toUpperCase() || $i18n.t('File')} open={openAttachment} download={downloadGeneratedFile}>
+		{#if openGeneratedPreview}<CodeBracket className="size-4.5" />{:else}<AttachmentFile {name} {contentType} kindOverride={attachmentKind} className="size-4.5" />{/if}
+	</GeneratedResultCard>
 {:else}
 	<div class="relative group {className}">
 		<button
@@ -276,4 +270,5 @@
 
 <style>
 	.composer-file-tile{width:var(--composer-attachment-size,4rem);height:var(--composer-attachment-size,4rem);}
+	.composer-file-tile:focus-within :global([data-attachment-remove]){visibility:visible;}
 </style>

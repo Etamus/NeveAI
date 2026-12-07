@@ -23,7 +23,7 @@ try{
   const user=page.getByRole('button',{name:/Usuário|User menu/i});if(!await user.isVisible())await page.locator('.chat-navbar-sidebar button').click();
   await user.click();await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();
   const positions={};
-  for(const [tab,text] of [['notifications','Ativar notificações na interface'],['about','Versão'],['data-controls','Conversas'],['personalization','Memória']]){
+  for(const [tab,text] of [['notifications','Habilitar notificações'],['about','Versão'],['data-controls','Conversas'],['personalization','Memória']]){
    const button=page.locator(`[role="tab"][aria-controls="tab-${tab}"]`);
    if(!await button.isVisible())await page.getByRole('button',{name:/Voltar|Back/}).last().click();
    await button.click();

@@ -10,14 +10,23 @@ try {
   const page=await context.newPage();const errors=[];page.on('pageerror',error=>{errors.push(error.message);console.error(error.stack);});
   await page.addInitScript(theme=>{localStorage.setItem('theme',theme);localStorage.setItem('neveai.language','pt-BR');},theme);
   let job={status:'completed',versions:{neve:'v1.0.0',llama:'b1'}};let selected=[];let preferences=null;let persisted=[];
+  let stateGate;
   let availability={current_tag:'v3.1.83',latest_tag:'v999.0.0',neve_update_available:true,llama_cpp:{current_tag:'b1',latest_tag:'b999999',update_available:true}};
   await page.route('**/api/version/updates',route=>route.fulfill({json:availability}));
   await page.route('**/api/updater/**',async route=>{
    const action=new URL(route.request().url()).pathname.split('/').pop();
+   if(action==='state' && stateGate)await stateGate;
    if(action==='download'){
-    selected=route.request().postDataJSON().targets;job={status:'downloading',id:'fixture',targets:selected,progress:25,phase:'Baixando pacote',versions:{neve:'v999.0.0',llama:'b999999'}};
+    selected=route.request().postDataJSON().targets;job={status:'downloading',id:'fixture',targets:selected,progress:64,phase:selected.includes('llama')?'Baixando runtime.zip':'Baixando neve.zip',versions:{neve:'v999.0.0',llama:'b999999'}};
+    job.components=Object.fromEntries(selected.map(id=>[id,{progress:64,phase:id==='llama'?'Baixando runtime.zip':'Baixando neve.zip'}]));
+   }else if(action==='cancel'){
+    const {id,target}=route.request().postDataJSON();assert.equal(id,job.id);assert(job.targets.includes(target));
+    const remaining=job.targets.filter(name=>name!==target);
+    job=remaining.length?{...job,targets:remaining}:{status:'idle'};
    }else if(action==='restart')job={...job,status:'restarting'};
-   await route.fulfill({json:job});
+   // A server from before component progress existed can return this first snapshot.
+   const snapshot=action==='download' && selected.length===2 ? {...job,components:null} : job;
+   await route.fulfill({json:snapshot});
   });
   await page.route(/\/api\/v1\/users\/user\/settings(?:\/update)?$/,async route=>{
    if(route.request().method()==='POST'){
@@ -50,7 +59,18 @@ try {
   const switches=page.locator('#tab-notifications [role="switch"]');assert.equal(await switches.count(),4);
   const notificationWeights=await page.locator('#notification-master-label,#notification-runtime-label').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fontWeight));
   assert.deepEqual(notificationWeights,['400','400']);
-  assert.equal(await page.locator('#notification-runtime-label').evaluate(node=>parseFloat(getComputedStyle(node.parentElement).marginTop)/parseFloat(getComputedStyle(document.documentElement).fontSize)),1);
+  assert.deepEqual(await page.locator('#tab-notifications h3').allTextContents(),['Todas','Alertas']);
+  if(!mobile){
+   await tab('Geral');
+   await page.getByRole('heading',{name:'Interface',exact:true}).waitFor();
+   assert.equal(await page.locator('#stream-response-label').evaluate(node=>node.parentElement.parentElement.nextElementSibling.querySelector('[id]')?.id),'temp-chat-default-label');
+   const divider=await page.locator('#settings-tabs-container').evaluate(node=>{
+    const line=getComputedStyle(node,'::after');
+    return [parseFloat(line.top),parseFloat(line.bottom),parseFloat(line.borderInlineEndWidth)];
+   });
+   assert(divider.every(v=>v>0),'the vertical divider should be inset at both ends');
+   await tab('Notificações');
+  }
   for(let i=0;i<4;i++)assert.equal(await switches.nth(i).getAttribute('aria-checked'),'true');
   await switches.nth(1).click();
   for(let i=0;i<100 && !persisted.length;i++)await page.waitForTimeout(100);
@@ -75,89 +95,97 @@ try {
   assert.equal(await switches.nth(3).getAttribute('aria-checked'),'true');
   await page.screenshot({path:`logs/settings-notifications-${mobile?'mobile':'desktop'}-${theme}.png`});
   await tab('Atualizações');
-  await page.locator('#tab-updates h3').getByText('Atualização disponível (v999.0.0)',{exact:true}).waitFor();
-  assert.equal(await page.locator('#tab-updates').getByText('v1.0.0',{exact:true}).count(),0);
-  assert.equal(await page.locator('#tab-updates input[type="checkbox"]:not([hidden])').count(),0);
-  assert.equal(await page.locator('#tab-updates header h3 svg').count(),0);
-  assert.equal(await page.locator('[data-update-component]').count(),1);
-  assert.equal(await page.locator('[data-update-component="neve"]').count(),0);
-  assert.equal(await page.locator('#tab-updates h3').innerText(),'Atualização disponível (v999.0.0)');
-  const cardVisual=await page.locator('#tab-updates > section').evaluate(node=>getComputedStyle(node).borderTopWidth);
-  assert.equal(cardVisual,'0px');
-  const labelVisual=await page.locator('[data-update-component="llama"] > span').first().evaluate(node=>({fontSize:getComputedStyle(node).fontSize,fontWeight:getComputedStyle(node).fontWeight}));
-  assert.deepEqual(labelVisual,{fontSize:'13px',fontWeight:'400'});
-  const rows=await page.locator('[data-update-component]').evaluateAll(nodes=>nodes.map(node=>{
-   const style=getComputedStyle(node),box=node.getBoundingClientRect();
-   return {top:box.top,bottom:box.bottom,left:box.left,right:box.right,borderTop:parseFloat(style.borderTopWidth),borderBottom:parseFloat(style.borderBottomWidth),borderLeft:parseFloat(style.borderLeftWidth),borderRight:parseFloat(style.borderRightWidth)};
-  }));
-  const headerBottom=await page.locator('#tab-updates header').evaluate(node=>({bottom:node.getBoundingClientRect().bottom,border:parseFloat(getComputedStyle(node).borderBottomWidth)}));
-  assert(rows[0].bottom<headerBottom.bottom);assert.equal(headerBottom.border,0);
-  assert(rows.every(row=>row.borderLeft===0&&row.borderRight===0));
-  assert((await page.locator('#llama-updates-label').boundingBox()).y>(await page.locator('#update-notifications-label').boundingBox()).y);
-  const header=await page.locator('#tab-updates header').boundingBox();
-  const button=await page.locator('#tab-updates .update-action').boundingBox();
-  const padding=await page.locator('#tab-updates header').evaluate(node=>parseFloat(getComputedStyle(node).paddingRight));
-  assert(Math.abs(button.x+button.width-header.x-header.width+padding)<1);
-  assert(Math.abs(button.height-button.width)<0.1,'icon action is square');
-  assert.equal(await page.locator('#tab-updates .update-action svg').count(),1);
-  assert.equal((await page.locator('#tab-updates .update-action').innerText()).trim(),'','update action is icon only');
-  const actionColors=await page.locator('#tab-updates .update-action').evaluate(button=>{
-   const reference=document.createElement('button');reference.className='text-gray-500 dark:text-gray-400';document.body.append(reference);
-   const actual=getComputedStyle(button),expected=getComputedStyle(reference);
-   const result={color:actual.color,expected:expected.color,background:actual.backgroundColor};reference.remove();return result;
-  });
-  assert.equal(actionColors.color,actionColors.expected,'same icon color as import model');
-  assert.equal(actionColors.background,'rgba(0, 0, 0, 0)','no inverted solid background');
-  assert(Math.abs(button.y+button.height/2-header.y-header.height/2)<1,'Update action must be centered within the card');
+  const card=id=>page.locator('[data-update-component="'+id+'"]');
+  const cards=page.locator('[data-update-component]');
+  await card('neve').getByText('v999.0.0',{exact:true}).waitFor();
+  assert.deepEqual(await cards.locator('h4').allTextContents(),['Neve','llama.cpp']);
+  assert.equal(await cards.locator('header img').count(),2);
+  await cards.locator('header img').evaluateAll(imgs=>Promise.all(imgs.map(img=>img.decode())));
+  await page.locator('#tab-updates').getByRole('heading',{name:'Instalações',exact:true}).waitFor();
+  assert.equal(await cards.locator('header p[title]').count(),0);
+  const [left,right]=await cards.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+  assert(left.right<right.left && left.y===right.y && left.height===right.height);
+  assert.equal(await cards.locator('.update-action svg').count(),2);
+  assert.equal(await cards.locator('[data-update-phase] svg[aria-hidden="true"]').count(),2);
   await page.screenshot({path:`logs/settings-updates-available-${mobile?'mobile':'desktop'}-${theme}.png`});
   const llama=page.getByRole('switch',{name:'Receber atualizações do llama.cpp',exact:true});
-  await llama.waitFor();
+  const all=page.getByRole('button',{name:'Atualizar tudo',exact:true});
+  const initialHeights=await cards.evaluateAll(nodes=>nodes.map(n=>n.offsetHeight));
+  const measure=nodes=>nodes.map(n=>[n.offsetWidth,...[...n.children].map(x=>[x.offsetHeight,x.textContent.trim(),getComputedStyle(x).minHeight])]);
+  const idleLayout=await cards.evaluateAll(measure);
+  const observeCards=()=>cards.evaluateAll(async nodes=>{
+   await Promise.all(nodes.map(n=>n.querySelector('header img').decode()));
+   const snapshots=nodes.map(n=>({n,logo:n.querySelector('header img'),box:n.getBoundingClientRect()}));
+   let error='';
+   let frame;
+   function sample(){
+    for(const {n,logo,box} of snapshots){
+     const r=n.getBoundingClientRect();
+     if(!n.isConnected || n.querySelector('header img')!==logo || !logo.complete ||
+        Math.abs(r.top-box.top)>0.5 || Math.abs(r.height-box.height)>0.5)error ||= JSON.stringify({connected:n.isConnected,sameLogo:n.querySelector('header img')===logo,loaded:logo.complete,before:[box.top,box.height],now:[r.top,r.height],text:n.innerText});
+    }
+    frame=requestAnimationFrame(sample);
+   }
+   sample();
+   window.finishCardObservation=()=>{cancelAnimationFrame(frame);return error;};
+  });
+  const verifyCards=async()=>assert.equal(await page.evaluate(()=>window.finishCardObservation()),'');
+  await observeCards();
+  await all.click();assert.deepEqual(selected,['neve','llama']);
+  await card('neve').getByRole('progressbar').waitFor();await card('llama').getByRole('progressbar').waitFor();
+  assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.offsetHeight)),initialHeights,JSON.stringify({idleLayout,activeLayout:await cards.evaluateAll(measure)}));
+  assert.equal(await page.locator('#tab-updates progress:not(article progress)').count(),0);
+  await card('llama').getByRole('button',{name:/Cancelar/}).click();
+  await card('llama').getByRole('progressbar').waitFor({state:'hidden'});
+  assert(await card('neve').getByRole('progressbar').isVisible());
+  await card('neve').getByRole('button',{name:/Cancelar/}).click();await all.waitFor();
+  await verifyCards();
   if(theme==='light'){
-   await llama.click();await page.locator('[data-update-component="llama"]').waitFor({state:'detached'});
+   await llama.click();await card('llama').getByText('Atualizações desativadas',{exact:true}).waitFor();
+   assert.equal(await card('llama').locator('[data-update-phase] svg').count(),1);
+   assert.equal(await card('llama').getByRole('button').count(),0);
+   assert.equal(await all.count(),0);
+   assert.equal((await card('neve').boundingBox()).width,left.width);
    for(let i=0;i<100 && !persisted.some(body=>body.ui.receiveLlamaUpdates===false);i++)await page.waitForTimeout(50);
    assert(persisted.some(body=>body.ui.receiveLlamaUpdates===false));
    await page.reload({waitUntil:'networkidle'});await menu();await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();await tab('Atualizações');
    assert.equal(await llama.getAttribute('aria-checked'),'false');
-   assert.equal(await page.locator('[data-update-component="llama"]').count(),0);
   }
-  await page.locator('#tab-updates').getByRole('button',{name:'Atualizar agora',exact:true}).click();
-  assert.deepEqual(selected,theme==='light'?['neve']:['neve','llama']);
+  const target=theme==='light'?'neve':'llama', other=target==='neve'?'llama':'neve';
+  await card(target).getByRole('button',{name:/Atualizar agora/}).click();
+  assert.deepEqual(selected,[target]);
+  await card(target).getByRole('progressbar').waitFor();
   assert(await llama.isDisabled());
-  await page.getByRole('progressbar').waitFor();
-  await page.locator('#tab-updates h3').getByText('Atualização em andamento (v999.0.0)',{exact:true}).waitFor();
-  assert.equal(await page.locator('[data-update-phase]').innerText(),'Baixando pacote');
-  const phaseBox=await page.locator('[data-update-phase]').boundingBox();
-  const trackBox=await page.getByRole('progressbar').locator('.h-1').boundingBox();
-  const headingBox=await page.locator('#tab-updates h3').boundingBox();
-  assert(Math.abs((trackBox.y-headingBox.y-headingBox.height)-(phaseBox.y-trackBox.y-trackBox.height))<1);
-  assert(phaseBox.y>trackBox.y+trackBox.height);
-  const downloadHeader=await page.locator('#tab-updates header').boundingBox();
-  const progressPadding=await page.getByRole('progressbar').evaluate(node=>parseFloat(getComputedStyle(node).paddingTop));
-  assert(Math.abs(trackBox.y-downloadHeader.y-downloadHeader.height-progressPadding)<1);
-  assert(progressPadding<6);
-  assert.equal(await page.locator('[data-update-component]').count(),0);
-  assert.equal(await page.locator('#tab-updates header').count(),1);
-  assert.notEqual(await page.locator('#tab-updates > section').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
-  assert.equal(await page.locator('#tab-updates').getByRole('button',{name:'Atualizar agora'}).count(),0);
+  assert.equal(await card(target).getByRole('progressbar').getAttribute('value'),'64');
+  assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.offsetHeight)),initialHeights,JSON.stringify(await cards.evaluateAll(measure)));
+  assert.equal(await card(target).locator('header p').isVisible(),false);
+  assert.equal(await card(target).locator('header img').isVisible(),false);
+  assert.equal(await card(other).locator('header img').isVisible(),true);
+  assert.equal(await card(target).locator('h4').innerText(),target==='llama'?'Atualizando llama.cpp':'Atualizando Neve');
+  const track=await card(target).getByRole('progressbar').boundingBox();
+  const phase=await card(target).locator('[data-update-phase]').boundingBox();
+  assert(phase.y>=track.y+track.height);
+  assert.equal(await card(other).getByRole('progressbar').count(),0);
+  if(theme==='dark')assert(await card(other).getByRole('button').isDisabled());
   await page.screenshot({path:`logs/settings-updates-downloading-${mobile?'mobile':'desktop'}-${theme}.png`});
-  const originalTargets=job.targets;
-  job={...job,targets:['llama']};
-  await page.locator('#tab-updates h3').getByText('Atualização em andamento (b999999)',{exact:true}).waitFor({timeout:4000});
-  job={...job,targets:originalTargets};
-  await page.locator('#tab-updates h3').getByText('Atualização em andamento (v999.0.0)',{exact:true}).waitFor({timeout:4000});
-  job={...job,status:'ready',progress:100};
-  await page.locator('#tab-updates').getByRole('button',{name:'Reiniciar',exact:true}).waitFor({timeout:4000});
-  assert.equal(await page.locator('#tab-updates h3').innerText(),'Reinicie para aplicar as alterações');
-  assert.equal(await page.locator('[data-update-component]').count(),0);
-  await page.screenshot({path:`logs/settings-updates-ready-${mobile?'mobile':'desktop'}-${theme}.png`});
+  const beforeRevisit=await card(target).boundingBox();
+  await tab('Notificações');
+  let releaseState;
+  stateGate=new Promise(resolve=>{releaseState=resolve;});
+  try{
+   await tab('Atualizações');
+   assert(await card(target).getByRole('progressbar').isVisible());
+   assert.deepEqual(await card(target).boundingBox(),beforeRevisit);
+  }finally{stateGate=null;releaseState();}
+  await observeCards();
+  job={...job,status:'ready',progress:100,targets:theme==='dark'?['neve','llama']:[target]};
+  await card(target).getByRole('button',{name:/Reiniciar/}).waitFor();
+  await verifyCards();
   await page.reload({waitUntil:'networkidle'});await menu();await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();await tab('Atualizações');
-  await page.locator('#tab-updates').getByRole('button',{name:'Reiniciar',exact:true}).waitFor();
-  assert.equal(await page.locator('#tab-updates h3').innerText(),'Reinicie para aplicar as alterações');
-  const beforeRestart=await page.locator('#tab-updates section,#tab-updates header,#tab-updates h3').evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,height:r.height};}));
-  await page.locator('#tab-updates').getByRole('button',{name:'Reiniciar',exact:true}).click();
-  await page.getByText('Reiniciando...', {exact:true}).waitFor();
-  const afterRestart=await page.locator('#tab-updates section,#tab-updates header,#tab-updates h3').evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,height:r.height};}));
-  assert.deepEqual(afterRestart,beforeRestart,'Restart must not shift the card, header or text');
+  const restartFrom=theme==='dark'&&mobile?other:target;
+  await card(restartFrom).getByRole('button',{name:/Reiniciar/}).click();
+  await card(target).getByText('Reiniciando...', {exact:true}).waitFor();
+  if(theme==='dark')await card(other).getByText('Reiniciando...', {exact:true}).waitFor();
   await tab('Sobre');assert.equal(await page.locator('#tab-about button').filter({hasText:/Atualizar/}).count(),0);
   await page.keyboard.press('Escape');await menu();
   await page.getByRole('menuitem').filter({hasText:'Personalização'}).click();await page.locator('#tab-personalization').waitFor();
@@ -166,11 +194,10 @@ try {
   await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();await tab('Sobre');await page.locator('#tab-about').waitFor();
   job={status:'completed'};availability={current_tag:'v3.1.83',latest_tag:'v3.1.83',neve_update_available:false,llama_cpp:{current_tag:'b1',latest_tag:'b1',update_available:false}};
   await page.reload({waitUntil:'networkidle'});await menu();await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();await tab('Atualizações');
-  await page.locator('#tab-updates h3').getByText('Tudo está atualizado',{exact:true}).waitFor();
-  assert.equal(await page.locator('#tab-updates h3 svg').count(),1);
-  assert.notEqual(await page.locator('#tab-updates > section').evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
-  assert.equal(await page.locator('[data-update-component]').count(),0);
-  assert.equal(await page.locator('#tab-updates .update-action').count(),0);
+  await card('neve').getByText('Tudo está atualizado',{exact:true}).waitFor();
+  assert.equal(await cards.count(),2);
+  assert.equal(await cards.locator('[data-update-phase] svg').count(),2);
+  assert.equal(await cards.locator('button').count(),0);
   await page.screenshot({path:`logs/settings-updates-current-${mobile?'mobile':'desktop'}-${theme}.png`});
   assert(persisted.some(body=>body.ui.showModelRuntimeToasts===false),JSON.stringify(persisted));
   assert.deepEqual(errors,[]);

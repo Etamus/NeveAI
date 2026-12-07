@@ -144,17 +144,20 @@ def test_batch_targets_exact_rows_even_with_identical_values():
 
 
 def test_middleware_reads_authorized_copy_not_inline_or_index(tmp_path):
+    from heapq import nlargest
+    from unittest.mock import AsyncMock
     # Importing all of middleware initializes unrelated live services. Exercise
     # its actual functions with a private record, like test_document_read_scope.
     path = tmp_path / "opaque-storage-key"
     path.write_bytes(fixture())
     record = SimpleNamespace(id="src", filename="test.db", path=str(path), user_id="owner")
     item = {"type": "file", "id": "src", "name": "test.db", "file": {"data": {"content": "FORGED"}}}
-    scope = dict(Files=SimpleNamespace(get_file_by_id=lambda _: record), Path=Path, re=re, asyncio=asyncio,
+    scope = dict(Files=SimpleNamespace(get_file_by_id=lambda _: record), Path=Path, re=re, asyncio=asyncio, nlargest=nlargest,
+                 _clipboard_retrieval_sources=AsyncMock(side_effect=lambda req, files, msgs, user: (files, [], False)),
                  get_last_user_message=lambda msgs: "K123", FILE_RETRIEVAL_FALLBACK_CHUNK_CHARS=4000,
                  FILE_RETRIEVAL_FALLBACK_MAX_CHARS=12_000)
     names = {"_sqlite_record_payload", "_get_accessible_file_content", "_get_file_generation_source_payloads",
-             "_build_file_fallback_sources", "_build_file_source", "_split_file_content", "chat_completion_files_handler"}
+             "_build_file_fallback_sources", "_rank_file_passages", "_build_file_source", "_split_file_content", "chat_completion_files_handler"}
     source = Path(__file__).parent / "neveai/utils/middleware.py"
     module = ast.parse("from __future__ import annotations")
     module.body.extend(n for n in ast.parse(source.read_text(encoding="utf8")).body if getattr(n, "name", None) in names)

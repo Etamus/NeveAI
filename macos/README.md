@@ -3,6 +3,10 @@
 Distribuicao isolada. Os scripts do Windows, `.env`, banco, modelos e dependencias
 da raiz nao sao alterados. Todos os arquivos gerados ficam em `macos/.runtime/`.
 
+O editor de arquivos opcional fica indisponivel no macOS enquanto nao existir
+isolamento de processos equivalente ao Job Object do Windows. A instalacao, o
+chat e a inferencia normal nao dependem desse editor, do Playwright ou de Chromium.
+
 ## Instalar e iniciar
 
 Recomendado: Apple Silicon nativo, macOS 14+, internet e espaco livre para as
@@ -23,6 +27,7 @@ Para abrir sem Terminal, use **Instalar Neve.app** e **Iniciar Neve.app**. O ZIP
 do projeto (ele contem apenas esta pasta, nao o projeto completo). Se o Gatekeeper
 bloquear um app nao assinado, use o fluxo de **Abrir** / **Privacidade e Seguranca**
 do macOS. Nao e necessario desativar o Gatekeeper globalmente.
+Para regenerar o ZIP a partir dos scripts desta copia: `python macos/package_launchers.py`.
 
 Os apps podem ser reconstruidos localmente, sem Xcode, com
 `macos/.runtime/venv/bin/python macos/build_launchers.py`. Esse comando usa
@@ -55,17 +60,31 @@ frontend/configuracao HTTP. Uma falha impede o estado de instalacao concluida.
 - Python gerenciado por uv, venv, Node, npm, cache e ferramentas ficam nesta pasta.
 - FFmpeg/FFprobe nativos sao verificados por SHA-256; Pandoc vem no wheel nativo.
 - O instalador usa uma lista permitida para copiar codigo e assets para `.runtime/app`.
-  Ele nao copia `.env`, dados, `.git`, venv, `node_modules` ou executaveis Windows.
+  A adaptacao ocorre em uma pasta temporaria antes de substituir o codigo. Nao importa
+  `.env`, dados, `.git`, venv, `node_modules`, o frontend publicado ou executaveis Windows.
 - Conversas do Mac ficam em `.runtime/data/neve.db`. Nao compartilhe o banco ativo
   entre Windows/macOS. O primeiro acesso cria uma conta local com autenticacao.
-- Coloque GGUFs em `.runtime/app/models/` e projetores em `.runtime/app/mmproj/`,
-  ou use o download integrado. Eles nao sao apagados ao reparar.
+- Coloque GGUFs em `.runtime/app/models/` e projetores em `.runtime/app/components/mmproj/`.
+  `components/dspark/` e `components/engram/` guardam pesos auxiliares, nao modelos de chat.
+  O reparo preserva esses diretorios, projetores legados, o `.env` local e os dados.
 - Ha trava de execucao: instalar/reparar e iniciar nao podem manipular o mesmo
   ambiente simultaneamente. Porta ocupada gera erro, sem matar outro aplicativo.
 - O servidor escuta somente `127.0.0.1:8080`. Nao e exposto a rede por padrao.
 - Adaptacoes de plataforma sao aplicadas somente a copia de execucao.
 - O indicador de memoria mostra RAM unificada no Apple Silicon, nao VRAM NVIDIA.
-- Reparar atualiza a copia a partir deste projeto. Nao faz `git pull` na raiz.
+
+## Atualizar ou reparar
+
+1. Para atualizar a Neve, traga os arquivos da nova versao para a mesma pasta do
+   projeto, **mantendo `macos/.runtime/` intacta**. Reparar nao faz `git pull`.
+2. Em Configuracoes > Atualizacoes > Instalacoes (administrador), a verificacao compara a Neve instalada com
+   o `version.txt` dessa copia e o llama.cpp com releases macOS da arquitetura
+   local com SHA-256. Quando ha atualizacao, o botao abre o instalador Cocoa.
+   Para reparar sem uma nova versao, abra `instalar.command` ou **Instalar Neve.app**.
+3. Feche a janela da Neve (em modo navegador, encerre o inicializador com Ctrl+C)
+   e confirme **Instalar / Reparar** no instalador. Ele atualiza o ambiente completo;
+   nao prepara ZIPs Windows, nao reinicia a Neve e nao encerra outra instancia.
+   Abra `iniciar.command` depois da verificacao de instalacao.
 
 ## Recursos
 
@@ -74,20 +93,24 @@ frontend/configuracao HTTP. Uma falha impede o estado de instalacao concluida.
 | Chat, GGUF, visao e raciocinio | llama.cpp nativo; Metal em Apple Silicon |
 | Contexto, KV, DE e MTP | Mantidos; disponibilidade depende do modelo/backend llama.cpp |
 | Pesquisa web/profunda, ferramentas e documentos | Mesma aplicacao; dependencias nativas e OfficeCLI |
+| PDF, OCR e busca de arquivos | pypdfium2, RapidOCR/ONNX em CPU e BM25; o worker opcional de tabelas complexas do Windows nao e instalado |
 | Embeddings | PyTorch MPS quando disponivel; CPU de fallback |
 | Transcricao local | faster-whisper em CPU (CTranslate2 nao usa MPS) |
 | Neve Image 1 / 1.5 | stable-diffusion.cpp compilado para Metal |
 | Neve Image 2 / 2.1 | ComfyUI e GGUF em MPS, sem wheel CUDA; requer memoria suficiente |
 | Musica | ACE-Step, cujo projeto oferece suporte macOS; runtime proprio |
-| Video MiniMax H3 atual | Desabilitado: o workflow deste projeto exige CUDA/Blackwell |
+| DSpark e cache MoE de Engram em GPU | Os diretorios existem, mas esses modos de aceleracao nao estao disponiveis em Metal |
+| Video MiniMax H3 e geracao 3D | Os workflows Windows/NVIDIA nao sao instalados como recursos Mac |
 
 Os modelos de imagem sao grandes; suporte de plataforma nao significa caber em
 qualquer Mac. Falhas por memoria nao devem ser confundidas com incompatibilidade.
 O fallback de operacoes PyTorch MPS esta habilitado, mas operacoes nao implementadas
 ou problemas upstream podem exigir atualizacao dos respectivos runtimes.
 
-Intel usa llama.cpp CPU/Accelerate e PyTorch 2.2.2 (ultima linha com wheels macOS
-x86_64), com Transformers/embeddings compativeis com essa linha. Apple Silicon e o alvo principal. O caminho ComfyUI MPS exige Apple
+O bootstrap parte de `backend/requirements-runtime.txt`, sem importar os locks
+Windows de OCR/tabelas. Intel usa llama.cpp CPU/Accelerate, PyTorch 2.2.2,
+Transformers 4.46, Hub anterior a 1 e OpenCV compativel com NumPy 1.26.
+Apple Silicon e o alvo principal. O caminho ComfyUI MPS exige Apple
 Silicon; em Intel use imagem via stable-diffusion.cpp/CPU. Dependencias sem wheels
 Intel podem impedir instalacao e precisam ser diagnosticadas, nao ignoradas.
 
@@ -103,7 +126,9 @@ bash macos/iniciar.command --browser
 `--smoke` inicia a instancia real, valida sua identidade, frontend e configuracao
 HTTP e a encerra. Nao testa inferencia de modelos ou todas as geracoes.
 
-Teste nativo completo de inicializacao: `bash macos/test-native.sh`.
+Depois de instalar em um Mac e fechar a Neve: `bash macos/test-native.sh`.
+O teste verifica dependencias, HTTP, o binario do llama.cpp, Cocoa, disponibilidade
+de MPS e uma chamada OCR em CPU. A resposta HTTP nao comprova inferencia em Metal.
 
 Logs: `.runtime/logs/install.log` e `.runtime/logs/backend.log`.
 Preparacao inicial: `.runtime/logs/bootstrap-install.log`; inicializador:

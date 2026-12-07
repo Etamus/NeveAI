@@ -3,8 +3,8 @@ import { runInNewContext } from 'node:vm';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { getVideoGenerationFeatures, snapshotVideoRequestFeatures } from './videoGeneration';
-import { normalizeLearningRequestFeatures } from './guidedLearning';
+import { getVideoGenerationFeatures } from './videoGeneration';
+import { isProjectAgentTurn, replaySelection, snapshotRequestFeatures, validSelection } from './chatIntegration';
 import { standaloneMedia } from './standaloneMedia';
 
 function sourceFunction(file: string, name: string, prefix = false) {
@@ -26,7 +26,8 @@ function sourceFunction(file: string, name: string, prefix = false) {
 
 function compile(source: string, globals: Record<string, unknown>) {
 	const js = ts.transpile(`const action = ${source};`, {target: ts.ScriptTarget.ES2022});
-	return runInNewContext(js + '\naction;', {structuredClone, getVideoGenerationFeatures, snapshotVideoRequestFeatures, normalizeLearningRequestFeatures, ...globals});
+	return runInNewContext(js + '\naction;', {structuredClone, getVideoGenerationFeatures, snapshotRequestFeatures, replaySelection,
+		validSelection, isProjectAgentTurn, composerSelection: {native:null, tools:[]}, atSelectedModel: undefined, ...globals});
 }
 
 const sendSource = sourceFunction('src/lib/components/chat/Chat.svelte', 'sendMessage', true);
@@ -59,7 +60,7 @@ function setup(features: Record<string, boolean>) {
 	}};
 	const sent = vi.fn();
 	const send = compile(sendSource, {
-		queueCheck: 0, $mobile: false, standaloneMedia,
+		queueCheck: 0, chatNavigation: 0, history, $mobile: false, standaloneMedia,
 		normalizeExclusiveFeatureToggles() {}, getFeatures: () => features,
 		$chatId: 'local:music-edit-test', atSelectedModel: undefined, selectedModels: ['local/qwen']
 	});

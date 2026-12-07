@@ -402,7 +402,6 @@
 
 	const onBlur = () => {
 		shiftKey = false;
-		selectedChatId = null;
 	};
 
 	const MIN_WIDTH = 220;

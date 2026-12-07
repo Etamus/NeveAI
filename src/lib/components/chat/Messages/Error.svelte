@@ -1,32 +1,21 @@
 <script lang="ts">
-	import Info from '$lib/components/icons/Info.svelte';
 	import { getContext } from 'svelte';
 	import type { I18nStore } from '$lib/i18n';
 	const i18n = getContext<I18nStore>('i18n');
 
 	export let content: any = '';
+	const legacyEditFailure = 'Três tentativas sem concluir a correção. Correction not submitted. Inspect the relevant lines, edit and submit.';
+	const editFailureLabel = 'The model inspected the file but did not return a correction after three attempts.';
+	const oldUnconfirmedEdit = 'A correção não foi concluída em três tentativas. Os trechos analisados não confirmaram que a alteração corrige o comportamento relatado. Nenhuma edição foi devolvida.';
+	const unconfirmedEditLabel = 'The correction was not completed. The evidence did not establish that the change fixes the reported behavior.';
 </script>
 
-<div class="flex my-2 gap-2.5 border px-4 py-3 border-red-600/10 bg-red-600/10 rounded-lg">
-	<div class="self-center shrink-0">
-		<Info className="size-5 text-red-700 dark:text-red-400" />
-	</div>
-
-	<div class=" self-center text-sm">
-		{#if typeof content === 'string'}
-			{content === 'Model not found' ? $i18n.t('Model not found') : content}
-		{:else if typeof content === 'object' && content !== null}
-			{#if content?.error && content?.error?.message}
-				{content.error.message}
-			{:else if content?.detail}
-				{content.detail}
-			{:else if content?.message}
-				{content.message}
-			{:else}
-				{JSON.stringify(content)}
-			{/if}
-		{:else}
-			{JSON.stringify(content)}
-		{/if}
-	</div>
-</div>
+<p role="status" class="mt-2 whitespace-pre-wrap break-words text-sm text-gray-500 dark:text-gray-400">
+	{#if typeof content === 'string'}
+		{content === legacyEditFailure ? $i18n.t(editFailureLabel) : content === oldUnconfirmedEdit ? $i18n.t(unconfirmedEditLabel) : content === 'Model not found' ? $i18n.t('Model not found') : content}
+	{:else if typeof content === 'object' && content !== null}
+		{content.error?.message ?? content.detail ?? content.message ?? JSON.stringify(content)}
+	{:else}
+		{JSON.stringify(content)}
+	{/if}
+</p>

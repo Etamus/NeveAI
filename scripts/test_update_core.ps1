@@ -26,6 +26,7 @@ try {
  function Run([string]$exe,[string[]]$argv,[string]$desc,[int]$timeoutSeconds){
   if($desc -like 'npm run build*') {Put (Join-Path $ROOT 'build/index.html') 'new-frontend'}
   if($desc -eq 'validar inicializacao apos atualizacao' -and $script:FailValidation){return 1}
+  if($desc -eq 'Preparar editor de arquivos opcional'){$script:AgentSetupCalls++;return 1}
   return 0
  }
  $results=@()
@@ -34,12 +35,19 @@ try {
   foreach($file in $required){Put (Join-Path $ROOT $file) 'old-content'}
   foreach($file in @('.env','models/keep.gguf','backend/data/neve.db','backend/data/updates/job/manifest.json','backend/neveai/venv/pyvenv.cfg','backend/neveai/venv/Scripts/python.exe','node_modules/@officecli/officecli/vendor/officecli.exe','.desktop/installed.json','llamacpp-server/version.txt')){Put (Join-Path $ROOT $file) 'protected'}
   Put (Join-Path $ROOT 'backend/neveai/frontend/index.html') 'old-frontend'
+  Put (Join-Path $ROOT 'backend/project_agent/node_modules/parse5/package.json') 'private parser'
+  $agentMarker=Join-Path $ROOT 'backend/project_agent/node_modules/.neve-runtime/ready.json'
+  Put $agentMarker 'old'
   Put (Join-Path $ROOT 'obsolete.txt') 'old'
   $VERSION_FILE=Join-Path $ROOT 'version.txt';Put $VERSION_FILE 'v1.0.0'
   $latestTag='v1.1.0';$currentVersion='v1.0.0';$zipUrl='fixture';$updateLlama=$false;$script:FailValidation=$fail
   $failed=$false
+  $script:AgentSetupCalls=0
   try{[void](Update-NeveAI)}catch{$failed=$true}
   Assert ($failed -eq $fail) "Unexpected update result: $fail"
+  Assert ($script:AgentSetupCalls -eq [int](-not $fail)) 'Optional setup ran before commit or was omitted'
+  Assert ((Test-Path -LiteralPath $agentMarker) -eq $fail) 'Optional failure did not revoke readiness, or rollback lost it'
+  Assert ([IO.File]::ReadAllText((Join-Path $ROOT 'backend/project_agent/node_modules/parse5/package.json')) -eq 'private parser') 'Update copied or removed optional runtime'
   foreach($file in @('.env','models/keep.gguf','backend/data/neve.db','backend/data/updates/job/manifest.json','.desktop/installed.json','llamacpp-server/version.txt')){Assert ([IO.File]::ReadAllText((Join-Path $ROOT $file)) -eq 'protected') "Protected file changed: $file"}
   Assert (([IO.File]::ReadAllText($VERSION_FILE)).Trim() -eq $(if($fail){'v1.0.0'}else{'v1.1.0'})) 'Version not transactional'
   Assert ([IO.File]::ReadAllText((Join-Path $ROOT 'backend/neveai/frontend/index.html')) -eq $(if($fail){'old-frontend'}else{'new-frontend'})) 'Frontend not transactional'

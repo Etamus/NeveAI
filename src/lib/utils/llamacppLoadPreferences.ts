@@ -1,14 +1,29 @@
 export type LocalModelContextPreference = 'auto' | number;
 export type LocalModelVisionPreference = 'yes' | 'no';
 export type LocalModelCachePreference = 'default' | 'f16' | 'q8_0' | 'q4_0';
-export type LocalModelSpeculativePreference = 'default' | 'high' | 'off';
+export type LocalModelSpeculativePreference = 'default' | 'high' | 'dspark' | 'off';
 export type LocalModelAccelerationMode = 'normal' | 'de' | 'mtp';
 export type LocalModelTokenPredictionPreference = 'default' | 'on' | 'off' | 'auto';
-export type SpeculativeMethod = 'auto' | 'ngram' | 'mtp';
+export const SPECULATIVE_METHODS = ['auto', 'ngram', 'mtp', 'dspark'] as const;
+export type SpeculativeMethod = (typeof SPECULATIVE_METHODS)[number];
 
 export const LOCAL_MODEL_CONTEXT_OPTIONS = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288];
 
 const CONTEXT_KEY = 'llamacpp_load_context';
+export const ENGRAM_MODES = ['auto', 'ssd', 'ram', 'ssd-moe'] as const;
+export type EngramMode = (typeof ENGRAM_MODES)[number];
+const ENGRAM_KEY = 'llamacpp_engram_mode';
+export function getEngramMode(): EngramMode {
+	const saved = hasStorage() ? localStorage.getItem(ENGRAM_KEY) : null;
+	return ENGRAM_MODES.find(mode => mode === saved) ?? 'auto';
+}
+export function setEngramMode(mode: EngramMode) {
+	if (!hasStorage()) return;
+	const key = ENGRAM_KEY;
+	if (mode === 'auto') localStorage.removeItem(key);
+	else localStorage.setItem(key, mode);
+	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
+}
 const COMPACTION_KEY = 'llamacpp_context_compaction';
 export const getContextCompactionPreference = () =>
 	hasStorage() && localStorage.getItem(COMPACTION_KEY) === 'true';
@@ -41,7 +56,7 @@ export function initializeSpeculativePreferences() {
 
 export function getSpeculativeMethod(): SpeculativeMethod {
 	const value = hasStorage() ? localStorage.getItem(SPECULATIVE_METHOD_KEY) : null;
-	return value === 'ngram' || value === 'mtp' ? value : 'auto';
+	return SPECULATIVE_METHODS.find((method) => method === value) ?? 'auto';
 }
 
 export function isSpeculativeSpeedEnabled(): boolean {
@@ -108,7 +123,7 @@ const parseCachePreference = (value: string | null): LocalModelCachePreference =
 
 const parseSpeculativePreference = (value: string | null): LocalModelSpeculativePreference => {
 	if (value === 'low') return 'high';
-	return value === 'high' || value === 'off' ? value : 'default';
+	return value === 'high' || value === 'off' || value === 'dspark' ? value : 'default';
 };
 
 export function getLocalModelAccelerationMode(): LocalModelAccelerationMode {
@@ -147,12 +162,12 @@ export const getLocalModelLoadPreferences = () => {
 		cache: parseCachePreference(localStorage.getItem(CACHE_KEY)),
 		prioritizeGpu: localStorage.getItem(GPU_PRIORITY_KEY) === 'true',
 		speculative:
-			newSpeculation ? (enabled && method === 'ngram' ? 'high' : 'off') as LocalModelSpeculativePreference :
+			newSpeculation ? (enabled && method === 'dspark' ? 'dspark' : enabled && method === 'ngram' ? 'high' : 'off') as LocalModelSpeculativePreference :
 			getResponseSpeed() === 'fast'
 				? ('off' as LocalModelSpeculativePreference)
 				: parseSpeculativePreference(localStorage.getItem(SPECULATIVE_KEY)),
 		tokenPrediction:
-			newSpeculation ? (enabled && method !== 'ngram' ? method === 'auto' ? 'auto' : 'on' : 'off') as LocalModelTokenPredictionPreference :
+			newSpeculation ? (enabled && method === 'auto' ? 'auto' : enabled && method === 'mtp' ? 'on' : 'off') as LocalModelTokenPredictionPreference :
 			getResponseSpeed() === 'fast'
 				? ('on' as LocalModelTokenPredictionPreference)
 				: ((localStorage.getItem(RESPONSE_SPEED_KEY) === 'default'
@@ -211,6 +226,7 @@ export const getCachePreferenceLabel = (preference: LocalModelCachePreference) =
 };
 
 export const getSpeculativePreferenceLabel = (preference: LocalModelSpeculativePreference) => {
+	if (preference === 'dspark') return 'DSpark';
 	if (preference === 'high') return 'Alto';
 	if (preference === 'off') return 'Desligado';
 	return 'Padrão';

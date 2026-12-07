@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.request
@@ -21,6 +22,7 @@ import uuid
 from pathlib import Path
 
 from adapt import adapt_snapshot
+from native_updates import LLAMA_RELEASES, native_llama_release
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
@@ -158,11 +160,14 @@ def environment():
             "PYTHONPATH": str(APP / "backend"),
             "PYTHONNOUSERSITE": "1",
             "DATA_DIR": str(RUNTIME / "data"),
+            "CACHE_DIR": str(RUNTIME / "data/cache"),
+            "WHISPER_MODEL_DIR": str(RUNTIME / "data/cache/whisper/models"),
             "DATABASE_URL": "sqlite:///" + (RUNTIME / "data/neve.db").as_posix(),
             "PIP_CACHE_DIR": str(RUNTIME / "cache/pip"),
             "npm_config_cache": str(RUNTIME / "cache/npm"),
             "TMPDIR": str(RUNTIME / "tmp"),
             "FRONTEND_BUILD_DIR": str(APP / "build"),
+            "STATIC_DIR": str(APP / "backend/neveai/static"),
             "HF_HOME": str(RUNTIME / "cache/huggingface"),
             "XDG_CACHE_HOME": str(RUNTIME / "cache"),
             "UV_CACHE_DIR": str(RUNTIME / "cache/uv"),
@@ -171,6 +176,8 @@ def environment():
             "TORCH_HOME": str(RUNTIME / "cache/torch"),
             "PYTORCH_ENABLE_MPS_FALLBACK": "1",
             "USE_CUDA_DOCKER": "false",
+            "OFFICECLI_SKIP_UPDATE": "1",
+            "OFFICECLI_NO_AUTO_RESIDENT": "1",
             "ENV": "production",
             "ENABLE_VIDEO_GENERATION": "false",
             "CORS_ALLOW_ORIGIN": "http://127.0.0.1:8080;http://localhost:8080",
@@ -210,42 +217,78 @@ def run(args, cwd=APP, emit=print, env=None):
         raise RuntimeError(f"Comando falhou (codigo {code}); consulte o log: {args[0]}")
 
 
+SNAPSHOT_TREES = ("src", "static", "backend/neveai")
+SNAPSHOT_FILES = (
+    "package.json", "package-lock.json", "svelte.config.js", "vite.config.ts",
+    "tailwind.config.js", "postcss.config.js", "tsconfig.json", "LICENSE.txt",
+    "version.txt", "backend/requirements-runtime.txt", "backend/prepare_video_edit.py",
+)
+RUNTIME_DIRS = ("models", "components/mmproj", "components/dspark", "components/engram",
+                "logs", "llamacpp-server/bin")
+BACKEND_PACKAGES = {"internal", "migrations", "models", "retrieval", "routers", "socket",
+                    "storage", "tools", "utils", "voice_assets"}
+BACKEND_ASSETS = {"alembic.ini", "migrations/README", "migrations/script.py.mako",
+                  "utils/STUDIO-REMASTER-LICENSE.txt", "voice_assets/neve.voice.gguf"}
+WEB_SUFFIXES = {".svelte", ".ts", ".js", ".mjs", ".css", ".json", ".html", ".map",
+                ".svg", ".png", ".webp", ".ico", ".ttf", ".woff", ".woff2", ".mp3",
+                ".txt", ".md", ".wasm"}
+
+
+def snapshot_ignore(directory, names):
+    directory = Path(directory)
+    backend = SOURCE / "backend/neveai"
+    ignored = []
+    for name in names:
+        path = directory / name
+        if (name.startswith(".") or name in {"__pycache__", "venv", "node_modules", "data", "cache"}
+                or path.is_symlink() or path == SOURCE / "static/artifacts"):
+            ignored.append(name)
+        elif path.is_relative_to(backend):
+            relative = path.relative_to(backend)
+            if path.is_dir():
+                allowed = relative.parts[0] in BACKEND_PACKAGES
+            else:
+                allowed = path.suffix == ".py" or relative.as_posix() in BACKEND_ASSETS
+            if not allowed:
+                ignored.append(name)
+        elif not path.is_dir() and path.suffix not in WEB_SUFFIXES:
+            # Pyodide's browser wheels/stdlib archives are assets, not native dependencies.
+            if path.parent != SOURCE / "static/pyodide" or path.suffix not in {".whl", ".zip"}:
+                ignored.append(name)
+    return ignored
+
+
 def snapshot():
-    # An allowlist avoids copying credentials, databases, Windows binaries and huge model folders.
-    checked_path(APP).mkdir(parents=True, exist_ok=True)
-    for name in ("src", "static"):
-        target = checked_path(APP / name)
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(SOURCE / name, target, symlinks=False)
-    target = APP / "backend/neveai"
-    if target.exists():
-        shutil.rmtree(checked_path(target))
-    shutil.copytree(
-        SOURCE / "backend/neveai",
-        target,
-        ignore=shutil.ignore_patterns("venv", ".venv", "__pycache__", "*.pyc"),
-    )
-    maker_setup = SOURCE / "backend/prepare_video_edit.py"
-    if maker_setup.is_file():
-        shutil.copy2(maker_setup, APP / "backend/prepare_video_edit.py")
-    for name in (
-        "package.json",
-        "package-lock.json",
-        "svelte.config.js",
-        "vite.config.ts",
-        "tailwind.config.js",
-        "postcss.config.js",
-        "tsconfig.json",
-        "LICENSE.txt",
-        "version.txt",
-        ".npmrc",
-    ):
-        shutil.copy2(SOURCE / name, APP / name)
-    for name in ("models", "mmproj", "logs", "llamacpp-server/bin"):
+    overlays = {"backend/neve_macos_app.py": "runtime_app.py",
+                "backend/neve_macos_updates.py": "native_updates.py"}
+    outputs = (*SNAPSHOT_TREES, *SNAPSHOT_FILES, *overlays, ".npmrc")
+    for name in (*outputs, *RUNTIME_DIRS):
+        path = APP / name
+        if checked_path(path) != HERE.resolve() / path.relative_to(HERE):
+            raise ValueError(f"Link inesperado no destino do snapshot: {path}")
+    checked_path(RUNTIME).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=RUNTIME, prefix="snapshot-") as folder:
+        stage = Path(folder)
+        for name in (*SNAPSHOT_TREES, *SNAPSHOT_FILES):
+            source = SOURCE / name
+            if source.resolve() != SOURCE.resolve() / name:
+                raise ValueError(f"Link inesperado na origem do snapshot: {name}")
+            if name in SNAPSHOT_TREES:
+                shutil.copytree(source, stage / name, ignore=snapshot_ignore)
+            else:
+                shutil.copy2(source, stage / name)
+        for name, source in overlays.items():
+            shutil.copy2(HERE / source, stage / name)
+        (stage / ".npmrc").write_text("engine-strict=true\n", encoding="utf-8")
+        adapt_snapshot(stage)
+        for name in outputs:
+            target = APP / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if name in SNAPSHOT_TREES and target.exists():
+                shutil.rmtree(target)
+            (stage / name).replace(target)
+    for name in RUNTIME_DIRS:
         (APP / name).mkdir(parents=True, exist_ok=True)
-    shutil.copy2(HERE / "runtime_app.py", APP / "backend/neve_macos_app.py")
-    adapt_snapshot(APP)
 
 
 def install_node(arch):
@@ -312,26 +355,8 @@ def install_media(arch, emit):
 
 
 def install_llama(arch, emit):
-    releases = get_json(
-        "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
-    )
-    suffix = f'-bin-macos-{ "arm64" if arch == "arm64" else "x64" }.tar.gz'
-    for release in releases:
-        if release.get("draft"):
-            continue
-        asset = next(
-            (
-                a
-                for a in release["assets"]
-                if a["name"].endswith(suffix) and a.get("digest")
-            ),
-            None,
-        )
-        if asset:
-            break
-    else:
-        raise RuntimeError("Nenhum binario macOS verificado do llama.cpp encontrado.")
-    emit(f'llama.cpp {release["tag_name"]}: {arch}')
+    tag, asset = native_llama_release(get_json(LLAMA_RELEASES), arch)
+    emit(f"llama.cpp {tag}: {arch}")
     archive = RUNTIME / "downloads" / asset["name"]
     download(
         asset["browser_download_url"], archive, asset["digest"].removeprefix("sha256:")
@@ -371,10 +396,10 @@ def install_llama(arch, emit):
             )
         run(["/usr/bin/git", "-C", repo, "fetch", "--tags"], emit=emit)
         run(
-            ["/usr/bin/git", "-C", repo, "checkout", "--detach", release["tag_name"]],
+            ["/usr/bin/git", "-C", repo, "checkout", "--detach", tag],
             emit=emit,
         )
-        build = repo / ("build-" + release["tag_name"])
+        build = repo / ("build-" + tag)
         cmake = PYTHON.parent / "cmake"
         run(
             [
@@ -412,9 +437,9 @@ def install_llama(arch, emit):
         run([destination / "llama-server", "--version"], emit=emit)
         backend = "metal" if arch == "arm64" else "cpu"
     (APP / "llamacpp-server/version.txt").write_text(
-        f'{release["tag_name"]}\n{backend}\n', encoding="utf-8"
+        f'{tag}\n{backend}\n{asset["name"]}\n', encoding="utf-8"
     )
-    return release["tag_name"]
+    return tag
 
 
 def install_images(arch, emit):
@@ -483,16 +508,14 @@ def install_images(arch, emit):
 
 def requirements(arch):
     from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
 
     by_name = {}
-    for name in ("requirements-runtime.txt", "requirements.txt"):
-        for line in (
-            (SOURCE / "backend" / name).read_text(encoding="utf-8-sig").splitlines()
-        ):
-            line = line.split("#", 1)[0].strip()
-            if line:
-                req = Requirement(line)
-                by_name[req.name.lower().replace("_", "-")] = line
+    manifest = APP / "backend/requirements-runtime.txt"
+    for line in manifest.read_text(encoding="utf-8-sig").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            by_name[canonicalize_name(Requirement(line).name)] = line
     by_name.update(
         {
             "torch": "torch==2.11.0" if arch == "arm64" else "torch==2.2.2",
@@ -506,6 +529,8 @@ def requirements(arch):
     )
     if arch != "arm64":
         by_name["numpy"] = "numpy>=1.26,<2"
+        by_name["opencv-python-headless"] = "opencv-python-headless==4.11.0.86"
+        by_name["huggingface-hub"] = "huggingface-hub>=0.34,<1"
         by_name["transformers"] = "transformers==4.46.3"
         by_name["sentence-transformers"] = "sentence-transformers==2.7.0"
         by_name["onnxruntime"] = "onnxruntime==1.19.2"
@@ -537,9 +562,9 @@ def _install(images=True, music=True, emit=print):
             "Para preparar imagens, instale os Command Line Tools da Apple "
             "(xcode-select --install), ou desmarque imagens / use --no-images."
         )
-    STATE.unlink(missing_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     snapshot()
+    STATE.unlink(missing_ok=True)
     emit("Instalando dependencias Python nativas...")
     run([PYTHON, "-m", "ensurepip", "--upgrade"], emit=emit)
     run(
@@ -551,16 +576,8 @@ def _install(images=True, music=True, emit=print):
     node = install_node(arch)
     media = install_media(arch, emit)
     run([node / "npm", "ci", "--no-audit", "--no-fund"], emit=emit)
-    run(
-        [
-            node / "node",
-            "--max-old-space-size=4096",
-            APP / "node_modules/vite/bin/vite.js",
-            "build",
-        ],
-        emit=emit,
-    )
-    run([node / "npm", "exec", "--", "officecli", "--version"], emit=emit)
+    run([node / "npm", "run", "build"], emit=emit)
+    run([node / "node", APP / "node_modules/@officecli/officecli/officecli.js", "--version"], emit=emit)
     llama = install_llama(arch, emit)
     sd_revision = install_images(arch, emit) if images else None
     config = APP / ".env"
@@ -587,7 +604,9 @@ def _install(images=True, music=True, emit=print):
         [
             PYTHON,
             "-c",
-            'import neveai.main; import torch; print("MPS:", torch.backends.mps.is_available())',
+            'import neve_macos_app, torch, torchvision, pypdfium2, rapidocr, rapidocr_onnxruntime; '
+            'import onnxruntime as ort; assert "CPUExecutionProvider" in ort.get_available_providers(); '
+            'print("MPS:", torch.backends.mps.is_available())',
         ],
         emit=emit,
         env=env,
@@ -753,7 +772,15 @@ class InstallerAPI:
         self.lock = threading.Lock()
 
     def capabilities(self):
-        return {"images": developer_tools_available()}
+        tools = developer_tools_available()
+        try:
+            previous = json.loads(STATE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = {}
+        if not isinstance(previous, dict):
+            previous = {}
+        return {"images": tools, "select_images": tools and previous.get("images", True),
+                "select_music": previous.get("music", True)}
 
     def emit(self, line):
         with self.lock:

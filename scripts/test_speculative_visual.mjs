@@ -10,7 +10,7 @@ try{
   await installMobileOfflineApi(page);
   await page.addInitScript(theme=>{localStorage.setItem('neveai.language','pt-BR');localStorage.setItem('theme',theme)},theme);
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:8080',{waitUntil:'networkidle',timeout:90000});
+  await page.goto(process.env.NEVE_TEST_BASE ?? 'http://127.0.0.1:8080',{waitUntil:'networkidle',timeout:90000});
   async function settings(){await page.locator('#model-selector-0-button').click();await page.getByRole('button',{name:'Predefinições',exact:true}).click();}
   await settings();
   const method=page.locator('#load-setting-speculative-method');
@@ -27,7 +27,7 @@ try{
   const panel=await page.locator('[data-model-load-settings]').boundingBox(),gpuBox=await gpu.boundingBox();
   if(height>700)assert(gpuBox.y+gpuBox.height<=panel.y+panel.height,'The last setting must fit when viewport space is available');
   assert.equal(await page.locator('#load-setting-compaction-label').innerText(),'Compactação de memória');
-  for(const expected of ['Ngram','MTP','Dinâmico']){
+  for(const expected of ['Ngram','MTP','DSpark','Dinâmico']){
    await method.click();assert.equal(await method.innerText(),expected);
    assert.equal(await page.evaluate(()=>localStorage.getItem('llamacpp_speculative_enabled')),'false');
   }
@@ -60,6 +60,20 @@ try{
    const first=await particle.evaluate(e=>getComputedStyle(e).transform);await page.waitForTimeout(120);
    assert.notEqual(await particle.evaluate(e=>getComputedStyle(e).transform),first,'Particles must really animate');
    assert.equal(await page.locator('.fast-flow').count(),0);
+   for (const n of [4,3]) {
+    await range.press(n === 4 ? 'End' : 'ArrowLeft');
+    assert.equal(await page.locator('#reasoning-dropdown .effort-fluid span').count(),n+1);
+    assert.equal(await page.locator('#reasoning-dropdown .effort-track.maximum').count(),Number(n===4));
+    if(n===4) {
+     assert.match(await range.getAttribute('aria-valuetext'),/Máximo/);
+     assert.match(await page.locator('#reasoning-dropdown .effort-track').evaluate(el=>getComputedStyle(el).backgroundImage), /139, 92, 246/);
+     if(height===1000) {
+      await page.mouse.move(1,1);
+      await range.evaluate(el=>el.blur());
+      await page.locator('#reasoning-dropdown').screenshot({path:`logs/reasoning-maximum-${theme}.png`});
+     }
+    }
+   }
    await page.screenshot({path:`logs/speculative-reasoning-${theme}.png`});
    await speed.click();assert.equal(await speed.getAttribute('data-mode'),'normal');
    assert.equal(await page.locator('.effort-fluid').count(),0);

@@ -628,7 +628,7 @@
 		uninstallTarget = null;
 		uninstallingModelId = file.local_filename;
 		try {
-			await deleteLocalModel(localStorage.token, file.local_filename, true);
+			await deleteLocalModel(localStorage.token, file.local_filename, true, file.component);
 			huggingFaceModels?.markRemoved(repo, file.local_filename);
 			dispatch('modelsChanged');
 			await loadCatalog();

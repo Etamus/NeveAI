@@ -7,6 +7,7 @@ export type CompileRequest = {
 	scripts: string[];
 	react: boolean;
 	imports?: Record<string, string>;
+	previewAppsScriptData?: boolean;
 };
 export type PreviewPacket = {
 	html: string;

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { createLiveTokenUsage, sharedTokenUsage } from './liveTokenUsage';
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); });
 it('counts only the latest reading per active reply of the same local model', () => {
 	vi.useFakeTimers();
 	const store = createLiveTokenUsage();

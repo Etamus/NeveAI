@@ -60,6 +60,7 @@
 	let folderElement;
 
 	let showFolderModal = false;
+	let folderMenuOpen = false;
 	let edit = false;
 
 	let showCreateSubFolderModal = false;
@@ -532,7 +533,7 @@
 			<div
 				id="folder-{folderId}-button"
 				class="relative w-full py-1 px-1.5 rounded-lg flex items-center gap-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 transition {$selectedFolder?.id ===
-				folderId
+				folderId || folderMenuOpen
 					? 'bg-gray-100 dark:bg-gray-800 selected'
 					: ''}"
 				on:click={async (e) => {
@@ -635,10 +636,12 @@
 					{/if}
 				</div>
 
-				<button
-					class="absolute z-10 right-2 invisible group-hover:visible self-center flex items-center dark:text-gray-300"
+				<div
+					class="absolute z-10 right-2 {folderMenuOpen ? 'visible' : 'invisible group-hover:visible'} self-center flex items-center dark:text-gray-300"
+					on:click|stopPropagation
 				>
 					<FolderMenu
+						bind:show={folderMenuOpen}
 						onEdit={() => {
 							showFolderModal = true;
 						}}
@@ -657,7 +660,7 @@
 							<EllipsisHorizontal className="size-4" strokeWidth="2.5" />
 						</div>
 					</FolderMenu>
-				</button>
+				</div>
 			</div>
 		</div>
 

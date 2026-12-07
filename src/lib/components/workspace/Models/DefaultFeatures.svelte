@@ -78,7 +78,7 @@
 		};
 
 	const normalizeFeatureIds = (ids: string[]) => {
-		const supportedIds = ids.filter((id) => id !== 'code_interpreter' && id !== 'code_execution');
+		const supportedIds = ids.filter((id) => id !== 'code_interpreter' && id !== 'code_execution' && id !== 'project_agent' && id !== 'artifact_edit');
 		const selectedExclusiveFeature = [...supportedIds]
 			.reverse()
 			.find((id) => isExclusiveFeature(id));
@@ -149,8 +149,8 @@
 							<Atom02 />
 						{:else if feature === 'guided_learning'}
 							<AcademicCap className="size-4" />
-					{:else if feature === 'file_generation'}
-						<EditFile className="size-4" />
+						{:else if feature === 'file_generation'}
+							<EditFile className="size-4" />
 						{:else if feature === 'stable_diffusion'}
 							<ImageIcon className="size-4" strokeWidth="1.5" />
 						{:else if feature === 'model3d_generation'}

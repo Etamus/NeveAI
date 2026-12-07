@@ -8,7 +8,7 @@
 
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
-	import Pencil from '$lib/components/icons/Pencil.svelte';
+	import EditPencil from '$lib/components/icons/EditPencil.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Download from '$lib/components/icons/Download.svelte';
 	import Folder from '$lib/components/icons/Folder.svelte';
@@ -19,7 +19,7 @@
 	export let onDelete = () => {};
 	export let onCreateSub = () => {};
 
-	let show = false;
+	export let show = false;
 </script>
 
 <Dropdown
@@ -31,14 +31,8 @@
 	}}
 >
 	<Tooltip content={$i18n.t('More')}>
-		<button
-			on:click={(e) => {
-				e.stopPropagation();
-				show = !show;
-			}}
-		>
-			<slot />
-		</button>
+		<span class="sr-only">{$i18n.t('More')}</span>
+		<slot />
 	</Tooltip>
 
 	<div slot="content">
@@ -56,7 +50,7 @@
 					onEdit();
 				}}
 			>
-				<Pencil strokeWidth="1.5" />
+				<EditPencil />
 				<div class="flex items-center">{$i18n.t('Edit')}</div>
 			</DropdownMenu.Item>
 

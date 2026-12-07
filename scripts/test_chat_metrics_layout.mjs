@@ -31,7 +31,7 @@ try {
         assert.ok(parseFloat(typography.h1)<=parseFloat(typography.p)*1.51);assert.ok(parseFloat(typography.h1)>=parseFloat(typography.h2));
         assert.equal(await page.locator('[data-token-usage-percentage]').count(),0);
         const trigger=page.locator('[data-token-usage-trigger]');
-        if(width<768)await trigger.click();else await trigger.hover();
+        await trigger.click();
         const popup=page.locator('[data-token-usage-popup]');await popup.waitFor();
         await page.evaluate(()=>window.__metrics.update({prompt_n:600,predicted_n:20,predicted_per_second:42.3,context_window:8192}));
         await page.waitForTimeout(100);assert.match(await popup.innerText(),/120/);assert.match(await popup.innerText(),/42/);

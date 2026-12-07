@@ -4,6 +4,7 @@
 	import type { I18nStore } from '$lib/i18n';
 	import Upload from '$lib/components/icons/Upload.svelte';
 	import AttachmentRemoveButton from '$lib/components/common/AttachmentRemoveButton.svelte';
+	import { attachmentProgressTip, progressLabel } from '$lib/utils/attachmentProgressTip';
 	import AttachmentThumbnail from '$lib/components/common/AttachmentThumbnail.svelte';
 	import { attachmentScroller } from '$lib/utils/attachmentScroll';
 	import { imageModeSource } from '$lib/utils/imageModes';
@@ -99,7 +100,7 @@
 		{@const label = model3dViewLabels[side]}
 		{@const nextView = !file && files.length > 0}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="mesh-view group/attachment relative h-[62px] {nextView ? 'w-[84px]' : 'w-max min-w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700"
+		<div use:attachmentProgressTip={progressLabel(file, $i18n.t)} class="mesh-view group/attachment relative h-[62px] {nextView ? 'w-[84px]' : 'w-max min-w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700"
 			on:dragover|preventDefault on:drop|preventDefault|stopPropagation={event => drop(event, index)}
 			on:dragend={() => draggedIndex = -1}>
 			<button type="button" data-image-slot={index === 0 ? 'base' : `reference-${index}`} data-model3d-view={index} data-mesh-side={side}
@@ -107,7 +108,7 @@
 				disabled={disabled || busy} aria-label={`${$i18n.t('Selecionar')}: ${$i18n.t(label)}`} on:click={() => choose(index)}>
 				<span class="slot-content grid {nextView ? 'size-5 -translate-x-[3px]' : 'size-10'} shrink-0 place-items-center overflow-hidden rounded text-gray-400">
 					{#if file}
-						<AttachmentThumbnail pending={file.status === 'uploading'} src={imageModeSource(file)} alt={$i18n.t(label)}
+						<AttachmentThumbnail showLoadingSpinner={false} pending={file.status === 'uploading'} src={imageModeSource(file)} alt={$i18n.t(label)}
 							draggable on:dragstart={event => { draggedIndex = index; event.dataTransfer?.setData('application/neve-model3d-view', String(index)); }} />
 					{:else if nextView}<span class="text-lg leading-none" aria-hidden="true">+</span>
 					{:else}<Upload className="size-4" />{/if}

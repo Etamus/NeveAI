@@ -1,0 +1,13 @@
+{
+  "name": "neve-project-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "css-tree": "3.1.0",
+    "eslint": "8.57.1",
+    "parse5": "7.3.0"
+  }
+}

@@ -25,7 +25,6 @@
 	export let profileImageUrl: string = '';
 
 	export let favoriteModelHandler: (modelId: string) => void = () => {};
-	export let reorderEnabled = false;
 
 	export let onClick: () => void = () => {};
 	export let canUnload = false;
@@ -69,7 +68,7 @@
 	aria-label={$i18n.t('Select {{modelName}} model', { modelName: item.label })}
 	class="flex group/item h-14 shrink-0 w-full text-left font-normal select-none items-center rounded-lg py-2 pl-3 pr-1.5 text-sm text-gray-700 dark:text-gray-100 outline-hidden transition-all duration-75 hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer data-highlighted:bg-muted {value === item.value
 		? 'bg-gray-100 dark:bg-gray-700/60'
-		: ''} {keyboardNavigation && index === selectedModelIdx && value !== item.value ? 'ring-1 ring-inset ring-gray-300 dark:ring-gray-600' : ''} {reorderEnabled ? 'cursor-grab active:cursor-grabbing' : ''}"
+		: ''} {keyboardNavigation && index === selectedModelIdx && value !== item.value ? 'ring-1 ring-inset ring-gray-300 dark:ring-gray-600' : ''}"
 	data-model-selector-row="true"
 	data-arrow-selected={index === selectedModelIdx}
 	data-value={item.value}

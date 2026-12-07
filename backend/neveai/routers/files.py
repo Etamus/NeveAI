@@ -25,7 +25,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL.Image import DecompressionBombError
 from sqlalchemy.orm import Session
 from neveai.utils.db_work import session_route, db_work
-from neveai.utils.file_queries import file_process_state, files_without_content, generated_files_response
+from neveai.utils.file_queries import (
+    artifact_source_response, artifact_source_rows, file_process_state, files_without_content, generated_files_response,
+)
 from neveai.internal.db import get_session, SessionLocal
 
 from neveai.constants import ERROR_MESSAGES
@@ -33,9 +35,11 @@ from neveai.retrieval.vector.factory import VECTOR_DB_CLIENT
 
 from neveai.models.users import Users
 from neveai.models.files import (
+    File as StoredFile,
     FileForm,
     FileModel,
     FileModelResponse,
+    FileUpdateForm,
     Files,
 )
 import neveai.models.chats
@@ -52,7 +56,7 @@ from neveai.storage.provider import Storage
 
 from neveai.config import BYPASS_ADMIN_ACCESS_CONTROL, CACHE_DIR
 from neveai.utils.auth import get_admin_user, get_verified_user
-from neveai.utils.misc import strict_match_mime_type
+from neveai.utils.misc import calculate_sha256_string, strict_match_mime_type
 from neveai.utils.file_thumbnails import get_image_thumbnail
 from pydantic import BaseModel
 
@@ -114,6 +118,85 @@ def _is_text_file(file_path: str, chunk_size: int = 8192) -> bool:
         return False
 
 
+CLIPBOARD_FILENAME = "Texto colado.txt"
+
+
+def _store_clipboard_upload(file_item, metadata, db) -> bool:
+    if not (isinstance(metadata, dict) and metadata.get("pastedText") is True
+            and file_item.filename == CLIPBOARD_FILENAME
+            and file_item.meta.get("content_type") == "text/plain"):
+        return False
+
+    try:
+        # TextLoader normalizes text. The clipboard is also the original user prompt.
+        with open(Storage.get_file(file_item.path), encoding="utf-8", newline="") as stream:
+            content = stream.read()
+    except (OSError, UnicodeError):
+        return False
+    if not content or "\x00" in content:
+        return False
+
+    from neveai.retrieval.upload_progress import extraction_progress
+    extraction_progress(25)
+    digest = calculate_sha256_string(content)
+    extraction_progress(75)
+    saved = Files.update_file_by_id(file_item.id, FileUpdateForm(
+        hash=digest,
+        data={"content": content, "status": "completed"},
+        meta={"clipboard_index": "deferred"},
+    ), db=db)
+    if not saved:
+        raise RuntimeError("Could not store clipboard text")
+    return True
+
+
+def clipboard_retrieval_records(file_ids, full_context, user, db):
+    """Only project server-written markers; never load unrelated document bodies."""
+    index = StoredFile.meta["clipboard_index"].as_string()
+    rows = db.query(StoredFile.id, StoredFile.user_id, index).filter(
+        StoredFile.id.in_(file_ids), StoredFile.filename == CLIPBOARD_FILENAME,
+        index.in_(("deferred", "indexed")),
+    ).all()
+    records = {}
+    for file_id, owner, state in rows:
+        if owner != user.id and user.role != "admin" and not has_access_to_file(file_id, "read", user, db=db):
+            records[file_id] = None
+        elif state == "deferred" or full_context:
+            record = Files.get_file_by_id(file_id, db=db)
+            records[file_id] = (state, (record.data or {}).get("content")) if record else None
+        else:
+            records[file_id] = (state, None)
+    return records
+
+
+AVI_TYPES = {"video/avi", "video/x-msvideo", "video/msvideo", "video/vnd.avi", "application/x-troff-msvideo"}
+
+
+def _avi_attachment_content(request, path, metadata, user):
+    import av
+
+    try:
+        with av.open(path, format="avi", options={"protocol_whitelist": "file"}) as media:
+            video = next(iter(media.streams.video), None)
+            audio = next(iter(media.streams.audio), None)
+            if not video and not audio:
+                raise ValueError("No media streams")
+            parts = ["AVI"]
+            if media.duration:
+                parts.append(f"{media.duration / av.time_base:.2f} s")
+            if video:
+                parts.append(f"Video: {video.codec_context.name} {video.width}x{video.height}")
+            if audio:
+                parts.append(f"Audio: {audio.codec_context.name} {audio.rate} Hz")
+    except (av.FFmpegError, ValueError, EOFError) as exc:
+        raise ValueError("Could not read this AVI file.") from exc
+    if audio:
+        transcript = transcribe(request, path, metadata, user, container_format="avi")
+        if transcript.get("text"):
+            parts.append(transcript["text"])
+    return "\n".join(parts)
+
+
 def process_uploaded_file(
     request,
     file,
@@ -126,6 +209,14 @@ def process_uploaded_file(
     def _process_handler(db_session):
         try:
             content_type = file.content_type
+            mime = (content_type or "").partition(";")[0].strip().lower()
+            if mime in AVI_TYPES or (mime in {"", "application/octet-stream"} and file_item.filename.lower().endswith(".avi")):
+                supported = getattr(request.app.state.config, "STT_SUPPORTED_CONTENT_TYPES", [])
+                if supported and not any(strict_match_mime_type(supported, alias) for alias in AVI_TYPES):
+                    raise ValueError(f"File type {mime or 'video/avi'} is not supported for processing")
+                content = _avi_attachment_content(request, Storage.get_file(file_path), file_metadata, user)
+                process_file(request, ProcessFileForm(file_id=file_item.id, content=content), user=user, db=db_session)
+                return
 
             # Detect mis-labeled text files (e.g. .ts → video/mp2t)
             if content_type and content_type.startswith(("image/", "video/")):
@@ -152,6 +243,8 @@ def process_uploaded_file(
                         db=db_session,
                     )
                 elif not content_type.startswith(("image/", "video/")):
+                    if _store_clipboard_upload(file_item, file_metadata, db_session):
+                        return
                     process_file(
                         request,
                         ProcessFileForm(file_id=file_item.id),
@@ -184,11 +277,13 @@ def process_uploaded_file(
                 db=db_session,
             )
 
-    if db:
-        _process_handler(db)
-    else:
-        with SessionLocal() as db_session:
-            _process_handler(db_session)
+    from neveai.retrieval.upload_progress import track
+    with track(file_item.id):
+        if db:
+            _process_handler(db)
+        else:
+            with SessionLocal() as db_session:
+                _process_handler(db_session)
 
 
 @router.post("/", response_model=FileModelResponse)
@@ -383,6 +478,18 @@ def list_generated_files(
     return generated_files_response(rows, request.headers.get("if-none-match", ""))
 
 
+@router.get("/artifact-sources")
+@session_route
+def artifact_source_index(user=Depends(get_verified_user), db: Session = Depends(get_session)):
+    return artifact_source_rows(user.id, db)
+
+
+@router.get("/artifact-sources/{source_id}")
+@session_route
+def artifact_source(source_id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)):
+    return artifact_source_response(user.id, source_id, db)
+
+
 @router.get("/search", response_model=list[FileModelResponse])
 @session_route
 def search_files(
@@ -528,31 +635,11 @@ async def get_file_process_status(
             MAX_FILE_PROCESSING_DURATION = 3600 * 2
 
             async def event_stream(file_id):
-                # NOTE: We intentionally do NOT capture the request's db session here.
-                # Each poll creates its own short-lived session to avoid holding a
-                # connection for hours. A WebSocket push would be more efficient.
-                for _ in range(MAX_FILE_PROCESSING_DURATION):
-                    file_item = await db_work(file_process_state, file_id)
-                    if file_item:
-                        data = file_item
-                        status = data.get("status")
-
-                        if status:
-                            event = {"status": status}
-                            if status == "failed":
-                                event["error"] = data.get("error")
-
-                            yield f"data: {json.dumps(event)}\n\n"
-                            if status in ("completed", "failed"):
-                                break
-                        else:
-                            # Legacy
-                            break
-                    else:
-                        yield f"data: {json.dumps({'status': 'not_found'})}\n\n"
-                        break
-
-                    await asyncio.sleep(1)
+                from neveai.retrieval.upload_progress import events
+                from contextlib import aclosing
+                async with aclosing(events(file_id, lambda: db_work(file_process_state, file_id), MAX_FILE_PROCESSING_DURATION)) as updates:
+                    async for event in updates:
+                        yield f"data: {json.dumps(event)}\n\n"
 
             return StreamingResponse(
                 event_stream(file["id"]),

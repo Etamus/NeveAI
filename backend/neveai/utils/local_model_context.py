@@ -33,6 +33,7 @@ def plan_auto_context(
     server_dir: Path, model_path: Path, gpu_layers: int, cache_type: str,
     mmproj_path: Path | None = None, prediction: bool = False, device: str | None = None,
     prioritize_gpu: bool = False,
+    extra_args=(),
 ) -> tuple[int, int]:
     binary = server_dir / ("llama-fit-params.exe" if sys.platform == "win32" else "llama-fit-params")
     if not binary.exists():
@@ -41,7 +42,7 @@ def plan_auto_context(
     cmd = [str(binary), "--model", str(model_path), "--ctx-size", "0",
            "--n-gpu-layers", "all" if prioritize_gpu else str(gpu_layers), "--flash-attn", "auto",
            "--cache-type-k", cache_type, "--cache-type-v", cache_type,
-           "--fit-target", str(margin), "--fit-ctx", "2048"]
+           "--fit-target", str(margin), "--fit-ctx", "2048", *extra_args]
     if device:
         cmd += ["--device", device]
     env = os.environ.copy()

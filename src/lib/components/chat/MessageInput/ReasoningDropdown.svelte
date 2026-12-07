@@ -151,7 +151,7 @@
 						{$i18n.t('Raciocínio')} <span class="text-gray-500 dark:text-gray-400">{$i18n.t(level === 0 ? 'Leve' : REASONING_LEVELS[level])}</span>
 					{/if}
 				</div>
-				<SteppedSlider {level} max={3} label={$i18n.t('Raciocínio')} valueText={levelLabel}
+				<SteppedSlider {level} max={REASONING_LEVELS.length - 1} accentMaximum={true} label={$i18n.t('Raciocínio')} valueText={levelLabel}
 					animated={accelerationMode === 'speculative'} choose={chooseLevel} />
 			</div>
 		</div>

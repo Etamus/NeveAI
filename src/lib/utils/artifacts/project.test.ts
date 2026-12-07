@@ -3,6 +3,20 @@ import { artifactEntry, artifactFiles, normalizeArtifactPath, isReactFile } from
 import { extractArtifactResults, getConversationArtifacts } from '../artifactResults';
 
 describe('artifact projects', () => {
+	it('uses the latest standalone revision of a page without joining two page lifecycles', () => {
+		const first = '<!DOCTYPE html><html><body>old</body></html>';
+		const last = '<!-- new revision -->\n<html lang="en"><body>new</body></html>';
+		const source = '~~~html\n' + first + '\n~~~\n\nUpdated version:\n\n~~~html\n' + last;
+		expect(artifactFiles(source, true)[0].content).toBe(first);
+		const result = extractArtifactResults(source + '\n~~~', 'revision')[0];
+		expect(result.files?.[0].content).toBe(last);
+		expect(result.content).toBe(last);
+		expect(artifactFiles(source.replace('~~~html\n' + last, '~~~html page.html\n' + last) + '\n~~~')).toHaveLength(2);
+	});
+	it('continues joining consecutive markup fragments of the same page', () => {
+		const files = artifactFiles('~~~html\n<header>Title</header>\n~~~\n\n~~~html\n<main>Content</main>\n~~~');
+		expect(files[0].content).toBe('<header>Title</header>\n<main>Content</main>');
+	});
 	it('does not interpret HTML text, JSON or CSS as executable React code', () => {
 		for (const language of ['html', 'css', 'json'])
 			expect(

@@ -57,13 +57,20 @@
 	$: isCodeInterpreterRunning = isCodeInterpreter && attributes?.done !== 'true';
 	$: showReasoningContent = isReasoning && !hide && open;
 	let mountReasoningBody = false;
+	let closingStreamViewport = false;
 	let releaseReasoningBody: ReturnType<typeof setTimeout>;
 	function syncReasoningBody(visible: boolean) {
 		clearTimeout(releaseReasoningBody);
-		if (visible) mountReasoningBody = true;
+		if (visible) {
+			closingStreamViewport = false;
+			mountReasoningBody = true;
+		}
 		else if (mountReasoningBody) {
 			// Keep the content only for the closing grid transition (duration-150).
-			releaseReasoningBody = setTimeout(() => { mountReasoningBody = false; }, 160);
+			releaseReasoningBody = setTimeout(() => {
+				mountReasoningBody = false;
+				closingStreamViewport = false;
+			}, 160);
 		}
 	}
 	$: syncReasoningBody(showReasoningContent);
@@ -80,7 +87,11 @@
 		if (isStreaming) {
 			wasStreamingReasoning = true;
 		} else if ((isDone || interruptedLabel) && wasStreamingReasoning) {
-			if (open) notifyReasoningLayout(true);
+			if (open) {
+				// Collapse from the height the reader actually sees, not the taller history viewport.
+				closingStreamViewport = true;
+				notifyReasoningLayout(true);
+			}
 			open = false;
 			wasStreamingReasoning = false;
 		}
@@ -240,7 +251,7 @@
 							id="reasoning-content-{collapsibleId}"
 							bind:this={reasoningScrollEl}
 							on:scroll={handleReasoningScroll}
-							class="reasoning-text scrollbar-hidden relative z-0 overflow-y-auto leading-relaxed text-gray-600 dark:text-gray-400 {isStreaming
+							class="reasoning-text scrollbar-hidden relative z-0 overflow-y-auto leading-relaxed text-gray-600 dark:text-gray-400 {isStreaming || closingStreamViewport
 									? 'h-40'
 									: 'max-h-72'}"
 						>

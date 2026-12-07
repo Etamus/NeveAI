@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	getEngramMode, setEngramMode,
 	getSpeculativeMethod,
+	SPECULATIVE_METHODS,
 	setSpeculativeMethod,
 	isSpeculativeSpeedEnabled,
 	setSpeculativeSpeedEnabled,
@@ -30,6 +32,18 @@ beforeEach(() => {
 	vi.stubGlobal('window', { dispatchEvent: vi.fn() });
 });
 
+it('shares Engram placement across models and ignores invalid saved modes', () => {
+	localStorage.setItem('llamacpp_engram_mode:local/b', 'ram');
+	expect(getEngramMode()).toBe('auto');
+	setEngramMode('ssd-moe');
+	expect(getEngramMode()).toBe('ssd-moe');
+	expect(localStorage.getItem('llamacpp_engram_mode')).toBe('ssd-moe');
+	localStorage.setItem('llamacpp_engram_mode', 'bogus');
+	expect(getEngramMode()).toBe('auto');
+	setEngramMode('auto');
+	expect(localStorage.getItem('llamacpp_engram_mode')).toBeNull();
+});
+
 describe('Context compaction preference', () => {
 	it('is opt-in and independent of the load profile', () => {
 		expect(getContextCompactionPreference()).toBe(false);
@@ -50,23 +64,32 @@ describe('Context compaction preference', () => {
 });
 
 describe('Speculative decoding method and independent activation', () => {
+	it('offers DSpark immediately after MTP and restores the saved choice on reload', () => {
+		expect(SPECULATIVE_METHODS).toEqual(['auto', 'ngram', 'mtp', 'dspark']);
+		localStorage.setItem('llamacpp_speculative_method', 'dspark');
+		localStorage.setItem('llamacpp_speculative_enabled', 'true');
+		initializeSpeculativePreferences();
+		expect(getLocalModelLoadPreferences()).toMatchObject({speculative: 'dspark', tokenPrediction: 'off'});
+	});
 	it('starts at Auto without enabling acceleration', () => {
 		initializeSpeculativePreferences();
 		expect(getSpeculativeMethod()).toBe('auto');
 		expect(isSpeculativeSpeedEnabled()).toBe(false);
 		expect(getLocalModelLoadPreferences()).toMatchObject({ speculative: 'off', tokenPrediction: 'off' });
 	});
-	it.each(['auto', 'ngram', 'mtp'] as const)('uses %s only when speed is enabled', (method) => {
+	it.each(['auto', 'ngram', 'mtp', 'dspark'] as const)('uses %s only when speed is enabled', (method) => {
 		initializeSpeculativePreferences();
 		const before = getLocalModelLoadPreferences();
 		setSpeculativeMethod(method);
 		expect(getLocalModelLoadPreferences()).toEqual(before);
 		setSpeculativeSpeedEnabled(true);
 		expect(getLocalModelLoadPreferences()).toEqual({ ...before,
-			speculative: method === 'ngram' ? 'high' : 'off',
+			speculative: method === 'ngram' ? 'high' : method === 'dspark' ? 'dspark' : 'off',
 			tokenPrediction: method === 'auto' ? 'auto' : method === 'mtp' ? 'on' : 'off' });
 		setSpeculativeSpeedEnabled(false);
 		expect(getLocalModelLoadPreferences()).toEqual(before);
+		expect(getSpeculativeMethod()).toBe(method);
+		initializeSpeculativePreferences();
 		expect(getSpeculativeMethod()).toBe(method);
 	});
 	it('ignores the retired preference without disabling the saved method', () => {

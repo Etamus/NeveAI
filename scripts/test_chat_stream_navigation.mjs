@@ -79,8 +79,10 @@ try {
 	assert.equal(await header.getAttribute('aria-expanded'),'false');
 	assert.equal(await assistant.locator('.reasoning-text *').count(),0,'closed reasoning must not render its body');
 	await header.click();
-	await assistant.locator('.reasoning-text strong').first().waitFor();
-	assert.equal(await assistant.locator('.reasoning-text strong').count(),900);
+	const thought = assistant.locator('.reasoning-text [dir="auto"]');
+	await thought.waitFor();
+	assert.equal((await thought.textContent()).split('**repeated**').length - 1, 900);
+	assert.equal(await thought.locator('*').count(), 0);
 	await header.click();
 	await page.waitForFunction(()=>!document.querySelector('#message-a-live .reasoning-text *'));
 	await link('other').click();

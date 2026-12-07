@@ -8,6 +8,7 @@
 	export let draggable=false;
 	export let loadingBackground=false;
 	export let pending=false;
+	export let showLoadingSpinner=true;
 	let loadedSource='';
 	let displaySource='',mounted=false,revision=0;
 	let release=()=>{};
@@ -31,7 +32,7 @@
 </script>
 <span class="attachment-thumbnail relative block shrink-0 overflow-hidden {className}">
 	<img src={displaySource||undefined} decoding="async" {alt} {draggable} class="size-full object-cover" class:invisible={!ready} on:load={loaded} on:error={()=>dispatch('loading',false)} on:dragstart />
-	{#if !ready}<span class="absolute inset-0 grid place-items-center {loadingBackground?'bg-gray-200 dark:bg-gray-800':''}" aria-hidden="true"><OrbitingSpheres className="size-4" /></span>{/if}
+	{#if !ready}<span class="absolute inset-0 grid place-items-center {loadingBackground?'bg-gray-200 dark:bg-gray-800':''}" aria-hidden="true">{#if showLoadingSpinner}<OrbitingSpheres className="size-4" />{/if}</span>{/if}
 </span>
 <style>
 	.attachment-thumbnail img{border-radius:inherit;object-fit:inherit;}

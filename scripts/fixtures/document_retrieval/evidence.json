@@ -1,0 +1,2126 @@
+{
+  "schema": 1,
+  "fixture": "pt_en_v1.json",
+  "fixture_sha256": "152c96802864af30b4eadf9a811203406a908de7abfd369b483c518a5f9fee52",
+  "benchmark_sha256": "99da4e0050e319f810cb9bb41c377b65f333e7e560b006c9a9fea007e95cc248",
+  "documents": 64,
+  "queries": 56,
+  "settings": {
+    "intra_threads": 1,
+    "inter_threads": 1,
+    "tokenizer_parallel": false,
+    "provider": "CPUExecutionProvider",
+    "cpu_arena": false,
+    "spinning": false,
+    "process_order": [
+      "minilm",
+      "e5"
+    ],
+    "cold_samples_per_model": 1,
+    "os_cache": "untouched",
+    "corpus_batch": 32,
+    "warm_query_batch": 1,
+    "batch_chunks": 32,
+    "batch_passes": 3,
+    "timing_workload": "Same ~900-character PT/EN composites, throughput only. Tokenization, forward pass and pooling included.",
+    "retrieval": "Text only; cosine by exact dot over precomputed unit vectors. No threshold, ANN, reranking or candidate re-encoding.",
+    "bm25": {
+      "k1": 1.2,
+      "b": 0.75,
+      "max_docs": 4096,
+      "doc_tokens": 512,
+      "query_tokens": 64
+    },
+    "fusion": {
+      "rank_depth_per_branch": 3,
+      "c": 12,
+      "lexical_weight": 0.5,
+      "ties": "Branch: doc ID. Fused: dense order, then doc ID. No lexical rank for non-hits."
+    },
+    "recall": "Single gold per query; @1 and @3 are prefixes of the same top-3 search.",
+    "memory": "OS process RSS high-water through the last timed batch, including runtime; excludes native parity.",
+    "scope": "Synthetic, balanced slices; neither a traffic sample nor a live app benchmark."
+  },
+  "runs": {
+    "minilm": {
+      "model": {
+        "repo": "sentence-transformers/all-MiniLM-L6-v2",
+        "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        "graph": "onnx/model_O2.onnx",
+        "graph_sha256": "1de3905029190b398c7d300b530e320cf4b5e7d3dfb9af1429ebd73fd9a16faf",
+        "graph_bytes": 90326566,
+        "tokenizer": "tokenizer.json",
+        "tokenizer_sha256": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+        "limit": 256,
+        "prefixes_query_passage": [
+          "",
+          ""
+        ],
+        "inputs": [
+          "input_ids",
+          "attention_mask",
+          "token_type_ids"
+        ],
+        "output": "last_hidden_state"
+      },
+      "environment": {
+        "cpu": "AMD Ryzen 7 9700X 8-Core Processor",
+        "avx512vnni": true,
+        "os": "Windows",
+        "os_release": "10",
+        "arch": "AMD64",
+        "python": "3.11.0",
+        "numpy": "2.4.6",
+        "onnxruntime": "1.30.0",
+        "psutil": "7.2.2",
+        "tokenizers": "0.23.2"
+      },
+      "cold": {
+        "worker_setup_ms": 74.31,
+        "model_load_ms": 90.5,
+        "first_query_encode_ms": 4.36,
+        "spawn_to_first_vector_ms": 212.03,
+        "corpus_encode_b32_ms": 432.94,
+        "bm25_build_ms": 1.22,
+        "spawn_to_first_indexed_hybrid_ms": 647.23
+      },
+      "warm": {
+        "query_encode": {
+          "n": 56,
+          "p50_ms": 2.609,
+          "p95_ms": 3.955
+        },
+        "dense": {
+          "n": 56,
+          "p50_ms": 2.624,
+          "p95_ms": 3.972
+        },
+        "hybrid": {
+          "n": 56,
+          "p50_ms": 2.667,
+          "p95_ms": 4.014
+        },
+        "bm25_and_fusion": {
+          "n": 56,
+          "p50_ms": 0.042,
+          "p95_ms": 0.058
+        }
+      },
+      "batch": {
+        "b8": {
+          "n": 12,
+          "p50_ms": 235.023,
+          "p95_ms": 252.287,
+          "pass_ms": [
+            934.69,
+            941.18,
+            991.51
+          ],
+          "docs_s": 34.0
+        },
+        "b32": {
+          "n": 3,
+          "p50_ms": 1117.41,
+          "p95_ms": 1171.377,
+          "pass_ms": [
+            1117.41,
+            1171.38,
+            1036.71
+          ],
+          "docs_s": 28.64
+        }
+      },
+      "rss_loaded_mib": 151.3,
+      "peak_rss_mib": 476.2,
+      "native_minilm_parity": {
+        "probes": 4,
+        "torch": "2.11.0+cu128",
+        "sentence_transformers": "5.2.3",
+        "max_abs_difference": 1.564621925354004e-07,
+        "rtol": 0.0001,
+        "atol": 1e-05
+      },
+      "tokens_including_specials_before_truncation": {
+        "docs": {
+          "min": 28,
+          "median": 46.0,
+          "max": 66,
+          "truncated": 0
+        },
+        "queries": {
+          "min": 7,
+          "median": 21.0,
+          "max": 40,
+          "truncated": 0
+        },
+        "batch_chunks": {
+          "min": 169,
+          "median": 252.5,
+          "max": 323,
+          "truncated": 16
+        }
+      }
+    },
+    "e5": {
+      "model": {
+        "repo": "intfloat/multilingual-e5-small",
+        "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+        "graph": "onnx/model_qint8_avx512_vnni.onnx",
+        "graph_sha256": "dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88",
+        "graph_bytes": 118346824,
+        "tokenizer": "tokenizer.json",
+        "tokenizer_sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+        "limit": 512,
+        "prefixes_query_passage": [
+          "query: ",
+          "passage: "
+        ],
+        "inputs": [
+          "input_ids",
+          "attention_mask",
+          "token_type_ids"
+        ],
+        "output": "last_hidden_state"
+      },
+      "environment": {
+        "cpu": "AMD Ryzen 7 9700X 8-Core Processor",
+        "avx512vnni": true,
+        "os": "Windows",
+        "os_release": "10",
+        "arch": "AMD64",
+        "python": "3.11.0",
+        "numpy": "2.4.6",
+        "onnxruntime": "1.30.0",
+        "psutil": "7.2.2",
+        "tokenizers": "0.23.2"
+      },
+      "cold": {
+        "worker_setup_ms": 92.02,
+        "model_load_ms": 597.22,
+        "first_query_encode_ms": 6.7,
+        "spawn_to_first_vector_ms": 751.57,
+        "corpus_encode_b32_ms": 576.24,
+        "bm25_build_ms": 1.46,
+        "spawn_to_first_indexed_hybrid_ms": 1329.39
+      },
+      "warm": {
+        "query_encode": {
+          "n": 56,
+          "p50_ms": 3.883,
+          "p95_ms": 5.131
+        },
+        "dense": {
+          "n": 56,
+          "p50_ms": 3.921,
+          "p95_ms": 5.17
+        },
+        "hybrid": {
+          "n": 56,
+          "p50_ms": 4.024,
+          "p95_ms": 5.267
+        },
+        "bm25_and_fusion": {
+          "n": 56,
+          "p50_ms": 0.077,
+          "p95_ms": 0.113
+        }
+      },
+      "batch": {
+        "b8": {
+          "n": 12,
+          "p50_ms": 230.141,
+          "p95_ms": 396.831,
+          "pass_ms": [
+            1362.7,
+            806.48,
+            953.74
+          ],
+          "docs_s": 33.55
+        },
+        "b32": {
+          "n": 3,
+          "p50_ms": 1198.378,
+          "p95_ms": 1244.517,
+          "pass_ms": [
+            1244.52,
+            1198.38,
+            1173.29
+          ],
+          "docs_s": 26.7
+        }
+      },
+      "rss_loaded_mib": 426.0,
+      "peak_rss_mib": 667.9,
+      "native_minilm_parity": null,
+      "tokens_including_specials_before_truncation": {
+        "docs": {
+          "min": 34,
+          "median": 42.5,
+          "max": 51,
+          "truncated": 0
+        },
+        "queries": {
+          "min": 9,
+          "median": 23.0,
+          "max": 34,
+          "truncated": 0
+        },
+        "batch_chunks": {
+          "min": 195,
+          "median": 221.0,
+          "max": 241,
+          "truncated": 0
+        }
+      }
+    }
+  },
+  "quality": {
+    "overall": {
+      "n": 56,
+      "lexical": {
+        "hits_at_1": 27,
+        "hits_at_3": 32,
+        "recall_at_1": 0.482143,
+        "recall_at_3": 0.571429
+      },
+      "minilm_dense": {
+        "hits_at_1": 23,
+        "hits_at_3": 34,
+        "recall_at_1": 0.410714,
+        "recall_at_3": 0.607143
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 24,
+        "hits_at_3": 36,
+        "recall_at_1": 0.428571,
+        "recall_at_3": 0.642857
+      },
+      "e5_dense": {
+        "hits_at_1": 32,
+        "hits_at_3": 43,
+        "recall_at_1": 0.571429,
+        "recall_at_3": 0.767857
+      },
+      "e5_hybrid": {
+        "hits_at_1": 29,
+        "hits_at_3": 42,
+        "recall_at_1": 0.517857,
+        "recall_at_3": 0.75
+      }
+    },
+    "pt_paraphrase": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 1,
+        "hits_at_3": 4,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.5
+      },
+      "minilm_dense": {
+        "hits_at_1": 0,
+        "hits_at_3": 1,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.125
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 1,
+        "hits_at_3": 2,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.25
+      },
+      "e5_dense": {
+        "hits_at_1": 5,
+        "hits_at_3": 6,
+        "recall_at_1": 0.625,
+        "recall_at_3": 0.75
+      },
+      "e5_hybrid": {
+        "hits_at_1": 3,
+        "hits_at_3": 6,
+        "recall_at_1": 0.375,
+        "recall_at_3": 0.75
+      }
+    },
+    "en_paraphrase": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 3,
+        "hits_at_3": 4,
+        "recall_at_1": 0.375,
+        "recall_at_3": 0.5
+      },
+      "minilm_dense": {
+        "hits_at_1": 6,
+        "hits_at_3": 8,
+        "recall_at_1": 0.75,
+        "recall_at_3": 1.0
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 6,
+        "hits_at_3": 8,
+        "recall_at_1": 0.75,
+        "recall_at_3": 1.0
+      },
+      "e5_dense": {
+        "hits_at_1": 7,
+        "hits_at_3": 7,
+        "recall_at_1": 0.875,
+        "recall_at_3": 0.875
+      },
+      "e5_hybrid": {
+        "hits_at_1": 6,
+        "hits_at_3": 7,
+        "recall_at_1": 0.75,
+        "recall_at_3": 0.875
+      }
+    },
+    "exact_code": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 8,
+        "hits_at_3": 8,
+        "recall_at_1": 1.0,
+        "recall_at_3": 1.0
+      },
+      "minilm_dense": {
+        "hits_at_1": 7,
+        "hits_at_3": 8,
+        "recall_at_1": 0.875,
+        "recall_at_3": 1.0
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 8,
+        "hits_at_3": 8,
+        "recall_at_1": 1.0,
+        "recall_at_3": 1.0
+      },
+      "e5_dense": {
+        "hits_at_1": 7,
+        "hits_at_3": 8,
+        "recall_at_1": 0.875,
+        "recall_at_3": 1.0
+      },
+      "e5_hybrid": {
+        "hits_at_1": 7,
+        "hits_at_3": 8,
+        "recall_at_1": 0.875,
+        "recall_at_3": 1.0
+      }
+    },
+    "numeric": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 8,
+        "hits_at_3": 8,
+        "recall_at_1": 1.0,
+        "recall_at_3": 1.0
+      },
+      "minilm_dense": {
+        "hits_at_1": 5,
+        "hits_at_3": 8,
+        "recall_at_1": 0.625,
+        "recall_at_3": 1.0
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 5,
+        "hits_at_3": 8,
+        "recall_at_1": 0.625,
+        "recall_at_3": 1.0
+      },
+      "e5_dense": {
+        "hits_at_1": 5,
+        "hits_at_3": 8,
+        "recall_at_1": 0.625,
+        "recall_at_3": 1.0
+      },
+      "e5_hybrid": {
+        "hits_at_1": 5,
+        "hits_at_3": 8,
+        "recall_at_1": 0.625,
+        "recall_at_3": 1.0
+      }
+    },
+    "near_miss": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 7,
+        "hits_at_3": 8,
+        "recall_at_1": 0.875,
+        "recall_at_3": 1.0
+      },
+      "minilm_dense": {
+        "hits_at_1": 4,
+        "hits_at_3": 7,
+        "recall_at_1": 0.5,
+        "recall_at_3": 0.875
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 4,
+        "hits_at_3": 8,
+        "recall_at_1": 0.5,
+        "recall_at_3": 1.0
+      },
+      "e5_dense": {
+        "hits_at_1": 6,
+        "hits_at_3": 8,
+        "recall_at_1": 0.75,
+        "recall_at_3": 1.0
+      },
+      "e5_hybrid": {
+        "hits_at_1": 6,
+        "hits_at_3": 8,
+        "recall_at_1": 0.75,
+        "recall_at_3": 1.0
+      }
+    },
+    "pt_to_en": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 0,
+        "hits_at_3": 0,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.0
+      },
+      "minilm_dense": {
+        "hits_at_1": 0,
+        "hits_at_3": 0,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.0
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 0,
+        "hits_at_3": 0,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.0
+      },
+      "e5_dense": {
+        "hits_at_1": 1,
+        "hits_at_3": 2,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.25
+      },
+      "e5_hybrid": {
+        "hits_at_1": 1,
+        "hits_at_3": 1,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.125
+      }
+    },
+    "en_to_pt": {
+      "n": 8,
+      "lexical": {
+        "hits_at_1": 0,
+        "hits_at_3": 0,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.0
+      },
+      "minilm_dense": {
+        "hits_at_1": 1,
+        "hits_at_3": 2,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.25
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 0,
+        "hits_at_3": 2,
+        "recall_at_1": 0.0,
+        "recall_at_3": 0.25
+      },
+      "e5_dense": {
+        "hits_at_1": 1,
+        "hits_at_3": 4,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.5
+      },
+      "e5_hybrid": {
+        "hits_at_1": 1,
+        "hits_at_3": 4,
+        "recall_at_1": 0.125,
+        "recall_at_3": 0.5
+      }
+    },
+    "all_pt_to_pt": {
+      "n": 20,
+      "lexical": {
+        "hits_at_1": 12,
+        "hits_at_3": 16,
+        "recall_at_1": 0.6,
+        "recall_at_3": 0.8
+      },
+      "minilm_dense": {
+        "hits_at_1": 8,
+        "hits_at_3": 12,
+        "recall_at_1": 0.4,
+        "recall_at_3": 0.6
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 9,
+        "hits_at_3": 14,
+        "recall_at_1": 0.45,
+        "recall_at_3": 0.7
+      },
+      "e5_dense": {
+        "hits_at_1": 15,
+        "hits_at_3": 18,
+        "recall_at_1": 0.75,
+        "recall_at_3": 0.9
+      },
+      "e5_hybrid": {
+        "hits_at_1": 13,
+        "hits_at_3": 18,
+        "recall_at_1": 0.65,
+        "recall_at_3": 0.9
+      }
+    },
+    "all_en_to_en": {
+      "n": 20,
+      "lexical": {
+        "hits_at_1": 15,
+        "hits_at_3": 16,
+        "recall_at_1": 0.75,
+        "recall_at_3": 0.8
+      },
+      "minilm_dense": {
+        "hits_at_1": 14,
+        "hits_at_3": 20,
+        "recall_at_1": 0.7,
+        "recall_at_3": 1.0
+      },
+      "minilm_hybrid": {
+        "hits_at_1": 15,
+        "hits_at_3": 20,
+        "recall_at_1": 0.75,
+        "recall_at_3": 1.0
+      },
+      "e5_dense": {
+        "hits_at_1": 15,
+        "hits_at_3": 19,
+        "recall_at_1": 0.75,
+        "recall_at_3": 0.95
+      },
+      "e5_hybrid": {
+        "hits_at_1": 14,
+        "hits_at_3": 19,
+        "recall_at_1": 0.7,
+        "recall_at_3": 0.95
+      }
+    }
+  },
+  "ranking_columns": [
+    "lexical",
+    "minilm_dense",
+    "minilm_hybrid",
+    "e5_dense",
+    "e5_hybrid"
+  ],
+  "top3": {
+    "p01": [
+      [
+        "d15",
+        "d10",
+        "d03"
+      ],
+      [
+        "d32",
+        "d07",
+        "d21"
+      ],
+      [
+        "d32",
+        "d15",
+        "d07"
+      ],
+      [
+        "d32",
+        "d31",
+        "d02"
+      ],
+      [
+        "d32",
+        "d15",
+        "d31"
+      ]
+    ],
+    "p02": [
+      [
+        "d32",
+        "d04",
+        "d11"
+      ],
+      [
+        "d06",
+        "d14",
+        "d25"
+      ],
+      [
+        "d06",
+        "d32",
+        "d14"
+      ],
+      [
+        "d03",
+        "d04",
+        "d32"
+      ],
+      [
+        "d32",
+        "d04",
+        "d03"
+      ]
+    ],
+    "p03": [
+      [
+        "d02",
+        "d25",
+        "d26"
+      ],
+      [
+        "d13",
+        "d32",
+        "d22"
+      ],
+      [
+        "d13",
+        "d02",
+        "d32"
+      ],
+      [
+        "d13",
+        "d14",
+        "d11"
+      ],
+      [
+        "d13",
+        "d02",
+        "d14"
+      ]
+    ],
+    "p04": [
+      [
+        "d32",
+        "d28",
+        "d15"
+      ],
+      [
+        "d27",
+        "d28",
+        "d30"
+      ],
+      [
+        "d28",
+        "d27",
+        "d32"
+      ],
+      [
+        "d07",
+        "d16",
+        "d15"
+      ],
+      [
+        "d15",
+        "d07",
+        "d32"
+      ]
+    ],
+    "p05": [
+      [
+        "d32",
+        "d05",
+        "d10"
+      ],
+      [
+        "d14",
+        "d07",
+        "d06"
+      ],
+      [
+        "d14",
+        "d32",
+        "d07"
+      ],
+      [
+        "d09",
+        "d30",
+        "d10"
+      ],
+      [
+        "d10",
+        "d09",
+        "d32"
+      ]
+    ],
+    "p06": [
+      [
+        "d30",
+        "d11",
+        "d15"
+      ],
+      [
+        "d07",
+        "d11",
+        "d01"
+      ],
+      [
+        "d11",
+        "d07",
+        "d30"
+      ],
+      [
+        "d11",
+        "d12",
+        "d16"
+      ],
+      [
+        "d11",
+        "d30",
+        "d12"
+      ]
+    ],
+    "p07": [
+      [
+        "d29",
+        "d11",
+        "d14"
+      ],
+      [
+        "d11",
+        "d07",
+        "d16"
+      ],
+      [
+        "d11",
+        "d29",
+        "d07"
+      ],
+      [
+        "d14",
+        "d08",
+        "d28"
+      ],
+      [
+        "d14",
+        "d29",
+        "d08"
+      ]
+    ],
+    "p08": [
+      [
+        "d15",
+        "d30",
+        "d29"
+      ],
+      [
+        "d32",
+        "d16",
+        "d13"
+      ],
+      [
+        "d32",
+        "d15",
+        "d16"
+      ],
+      [
+        "d15",
+        "d07",
+        "d14"
+      ],
+      [
+        "d15",
+        "d07",
+        "d30"
+      ]
+    ],
+    "e01": [
+      [
+        "d34",
+        "d59",
+        "d64"
+      ],
+      [
+        "d34",
+        "d33",
+        "d42"
+      ],
+      [
+        "d34",
+        "d33",
+        "d59"
+      ],
+      [
+        "d34",
+        "d33",
+        "d41"
+      ],
+      [
+        "d34",
+        "d33",
+        "d59"
+      ]
+    ],
+    "e02": [
+      [
+        "d36",
+        "d64",
+        "d46"
+      ],
+      [
+        "d36",
+        "d35",
+        "d46"
+      ],
+      [
+        "d36",
+        "d46",
+        "d35"
+      ],
+      [
+        "d36",
+        "d35",
+        "d51"
+      ],
+      [
+        "d36",
+        "d35",
+        "d64"
+      ]
+    ],
+    "e03": [
+      [
+        "d40",
+        "d64",
+        "d37"
+      ],
+      [
+        "d37",
+        "d52",
+        "d46"
+      ],
+      [
+        "d37",
+        "d40",
+        "d52"
+      ],
+      [
+        "d37",
+        "d52",
+        "d56"
+      ],
+      [
+        "d37",
+        "d40",
+        "d52"
+      ]
+    ],
+    "e04": [
+      [
+        "d39",
+        "d38",
+        "d46"
+      ],
+      [
+        "d39",
+        "d40",
+        "d51"
+      ],
+      [
+        "d39",
+        "d40",
+        "d38"
+      ],
+      [
+        "d40",
+        "d39",
+        "d51"
+      ],
+      [
+        "d39",
+        "d40",
+        "d38"
+      ]
+    ],
+    "e05": [
+      [
+        "d36",
+        "d38",
+        "d60"
+      ],
+      [
+        "d41",
+        "d42",
+        "d34"
+      ],
+      [
+        "d41",
+        "d36",
+        "d42"
+      ],
+      [
+        "d41",
+        "d42",
+        "d03"
+      ],
+      [
+        "d41",
+        "d36",
+        "d42"
+      ]
+    ],
+    "e06": [
+      [
+        "d60",
+        "d38",
+        "d49"
+      ],
+      [
+        "d44",
+        "d47",
+        "d43"
+      ],
+      [
+        "d44",
+        "d60",
+        "d47"
+      ],
+      [
+        "d44",
+        "d53",
+        "d47"
+      ],
+      [
+        "d44",
+        "d60",
+        "d53"
+      ]
+    ],
+    "e07": [
+      [
+        "d63",
+        "d37",
+        "d61"
+      ],
+      [
+        "d45",
+        "d46",
+        "d44"
+      ],
+      [
+        "d45",
+        "d63",
+        "d46"
+      ],
+      [
+        "d36",
+        "d45",
+        "d51"
+      ],
+      [
+        "d36",
+        "d63",
+        "d45"
+      ]
+    ],
+    "e08": [
+      [
+        "d47",
+        "d34",
+        "d43"
+      ],
+      [
+        "d47",
+        "d48",
+        "d50"
+      ],
+      [
+        "d47",
+        "d48",
+        "d34"
+      ],
+      [
+        "d47",
+        "d48",
+        "d54"
+      ],
+      [
+        "d47",
+        "d48",
+        "d34"
+      ]
+    ],
+    "c01": [
+      [
+        "d18",
+        "d17",
+        "d07"
+      ],
+      [
+        "d18",
+        "d17",
+        "d27"
+      ],
+      [
+        "d18",
+        "d17",
+        "d27"
+      ],
+      [
+        "d18",
+        "d17",
+        "d27"
+      ],
+      [
+        "d18",
+        "d17",
+        "d27"
+      ]
+    ],
+    "c02": [
+      [
+        "d17"
+      ],
+      [
+        "d17",
+        "d18",
+        "d20"
+      ],
+      [
+        "d17",
+        "d18",
+        "d20"
+      ],
+      [
+        "d17",
+        "d18",
+        "d26"
+      ],
+      [
+        "d17",
+        "d18",
+        "d26"
+      ]
+    ],
+    "c03": [
+      [
+        "d19",
+        "d20",
+        "d21"
+      ],
+      [
+        "d19",
+        "d20",
+        "d22"
+      ],
+      [
+        "d19",
+        "d20",
+        "d22"
+      ],
+      [
+        "d19",
+        "d20",
+        "d11"
+      ],
+      [
+        "d19",
+        "d20",
+        "d11"
+      ]
+    ],
+    "c04": [
+      [
+        "d20",
+        "d19",
+        "d04"
+      ],
+      [
+        "d20",
+        "d19",
+        "d22"
+      ],
+      [
+        "d20",
+        "d19",
+        "d22"
+      ],
+      [
+        "d20",
+        "d19",
+        "d07"
+      ],
+      [
+        "d20",
+        "d19",
+        "d07"
+      ]
+    ],
+    "c05": [
+      [
+        "d50",
+        "d64",
+        "d37"
+      ],
+      [
+        "d49",
+        "d50",
+        "d51"
+      ],
+      [
+        "d50",
+        "d49",
+        "d64"
+      ],
+      [
+        "d50",
+        "d49",
+        "d52"
+      ],
+      [
+        "d50",
+        "d49",
+        "d64"
+      ]
+    ],
+    "c06": [
+      [
+        "d49"
+      ],
+      [
+        "d49",
+        "d50",
+        "d20"
+      ],
+      [
+        "d49",
+        "d50",
+        "d20"
+      ],
+      [
+        "d49",
+        "d50",
+        "d54"
+      ],
+      [
+        "d49",
+        "d50",
+        "d54"
+      ]
+    ],
+    "c07": [
+      [
+        "d52",
+        "d51",
+        "d45"
+      ],
+      [
+        "d52",
+        "d51",
+        "d64"
+      ],
+      [
+        "d52",
+        "d51",
+        "d64"
+      ],
+      [
+        "d52",
+        "d51",
+        "d40"
+      ],
+      [
+        "d52",
+        "d51",
+        "d40"
+      ]
+    ],
+    "c08": [
+      [
+        "d51",
+        "d52",
+        "d45"
+      ],
+      [
+        "d51",
+        "d52",
+        "d64"
+      ],
+      [
+        "d51",
+        "d52",
+        "d64"
+      ],
+      [
+        "d52",
+        "d51",
+        "d37"
+      ],
+      [
+        "d52",
+        "d51",
+        "d37"
+      ]
+    ],
+    "n01": [
+      [
+        "d22",
+        "d21",
+        "d19"
+      ],
+      [
+        "d22",
+        "d21",
+        "d11"
+      ],
+      [
+        "d22",
+        "d21",
+        "d11"
+      ],
+      [
+        "d22",
+        "d21",
+        "d06"
+      ],
+      [
+        "d22",
+        "d21",
+        "d06"
+      ]
+    ],
+    "n02": [
+      [
+        "d23",
+        "d24",
+        "d25"
+      ],
+      [
+        "d24",
+        "d23",
+        "d25"
+      ],
+      [
+        "d24",
+        "d23",
+        "d25"
+      ],
+      [
+        "d23",
+        "d24",
+        "d13"
+      ],
+      [
+        "d23",
+        "d24",
+        "d13"
+      ]
+    ],
+    "n03": [
+      [
+        "d24",
+        "d23",
+        "d29"
+      ],
+      [
+        "d24",
+        "d21",
+        "d23"
+      ],
+      [
+        "d24",
+        "d23",
+        "d21"
+      ],
+      [
+        "d23",
+        "d24",
+        "d09"
+      ],
+      [
+        "d23",
+        "d24",
+        "d09"
+      ]
+    ],
+    "n04": [
+      [
+        "d26",
+        "d25",
+        "d03"
+      ],
+      [
+        "d26",
+        "d25",
+        "d22"
+      ],
+      [
+        "d26",
+        "d25",
+        "d22"
+      ],
+      [
+        "d26",
+        "d25",
+        "d17"
+      ],
+      [
+        "d26",
+        "d25",
+        "d17"
+      ]
+    ],
+    "n05": [
+      [
+        "d54",
+        "d53",
+        "d47"
+      ],
+      [
+        "d54",
+        "d53",
+        "d48"
+      ],
+      [
+        "d54",
+        "d53",
+        "d48"
+      ],
+      [
+        "d54",
+        "d53",
+        "d47"
+      ],
+      [
+        "d54",
+        "d53",
+        "d47"
+      ]
+    ],
+    "n06": [
+      [
+        "d56",
+        "d55",
+        "d45"
+      ],
+      [
+        "d55",
+        "d56",
+        "d37"
+      ],
+      [
+        "d55",
+        "d56",
+        "d37"
+      ],
+      [
+        "d55",
+        "d56",
+        "d37"
+      ],
+      [
+        "d55",
+        "d56",
+        "d37"
+      ]
+    ],
+    "n07": [
+      [
+        "d57",
+        "d58",
+        "d37"
+      ],
+      [
+        "d57",
+        "d58",
+        "d40"
+      ],
+      [
+        "d57",
+        "d58",
+        "d40"
+      ],
+      [
+        "d57",
+        "d58",
+        "d54"
+      ],
+      [
+        "d57",
+        "d58",
+        "d54"
+      ]
+    ],
+    "n08": [
+      [
+        "d58",
+        "d57",
+        "d46"
+      ],
+      [
+        "d57",
+        "d58",
+        "d39"
+      ],
+      [
+        "d57",
+        "d58",
+        "d39"
+      ],
+      [
+        "d57",
+        "d58",
+        "d54"
+      ],
+      [
+        "d57",
+        "d58",
+        "d54"
+      ]
+    ],
+    "s01": [
+      [
+        "d28",
+        "d27",
+        "d32"
+      ],
+      [
+        "d27",
+        "d28",
+        "d08"
+      ],
+      [
+        "d27",
+        "d28",
+        "d08"
+      ],
+      [
+        "d28",
+        "d27",
+        "d32"
+      ],
+      [
+        "d28",
+        "d27",
+        "d32"
+      ]
+    ],
+    "s02": [
+      [
+        "d30",
+        "d16",
+        "d29"
+      ],
+      [
+        "d30",
+        "d29",
+        "d27"
+      ],
+      [
+        "d30",
+        "d29",
+        "d16"
+      ],
+      [
+        "d30",
+        "d29",
+        "d27"
+      ],
+      [
+        "d30",
+        "d29",
+        "d16"
+      ]
+    ],
+    "s03": [
+      [
+        "d30",
+        "d29",
+        "d15"
+      ],
+      [
+        "d30",
+        "d29",
+        "d13"
+      ],
+      [
+        "d30",
+        "d29",
+        "d13"
+      ],
+      [
+        "d30",
+        "d29",
+        "d14"
+      ],
+      [
+        "d30",
+        "d29",
+        "d14"
+      ]
+    ],
+    "s04": [
+      [
+        "d31",
+        "d32",
+        "d12"
+      ],
+      [
+        "d27",
+        "d32",
+        "d28"
+      ],
+      [
+        "d32",
+        "d27",
+        "d31"
+      ],
+      [
+        "d31",
+        "d32",
+        "d28"
+      ],
+      [
+        "d31",
+        "d32",
+        "d28"
+      ]
+    ],
+    "s05": [
+      [
+        "d59",
+        "d60",
+        "d63"
+      ],
+      [
+        "d59",
+        "d60",
+        "d53"
+      ],
+      [
+        "d59",
+        "d60",
+        "d53"
+      ],
+      [
+        "d59",
+        "d60",
+        "d54"
+      ],
+      [
+        "d59",
+        "d60",
+        "d54"
+      ]
+    ],
+    "s06": [
+      [
+        "d60",
+        "d59",
+        "d64"
+      ],
+      [
+        "d60",
+        "d59",
+        "d54"
+      ],
+      [
+        "d60",
+        "d59",
+        "d54"
+      ],
+      [
+        "d60",
+        "d59",
+        "d54"
+      ],
+      [
+        "d60",
+        "d59",
+        "d54"
+      ]
+    ],
+    "s07": [
+      [
+        "d62",
+        "d61",
+        "d60"
+      ],
+      [
+        "d62",
+        "d61",
+        "d35"
+      ],
+      [
+        "d62",
+        "d61",
+        "d35"
+      ],
+      [
+        "d62",
+        "d61",
+        "d51"
+      ],
+      [
+        "d62",
+        "d61",
+        "d51"
+      ]
+    ],
+    "s08": [
+      [
+        "d64",
+        "d63",
+        "d36"
+      ],
+      [
+        "d63",
+        "d64",
+        "d43"
+      ],
+      [
+        "d63",
+        "d64",
+        "d43"
+      ],
+      [
+        "d63",
+        "d64",
+        "d43"
+      ],
+      [
+        "d63",
+        "d64",
+        "d43"
+      ]
+    ],
+    "x01": [
+      [
+        "d03",
+        "d32",
+        "d09"
+      ],
+      [
+        "d22",
+        "d21",
+        "d06"
+      ],
+      [
+        "d22",
+        "d03",
+        "d21"
+      ],
+      [
+        "d32",
+        "d11",
+        "d33"
+      ],
+      [
+        "d32",
+        "d03",
+        "d11"
+      ]
+    ],
+    "x02": [
+      [
+        "d06",
+        "d03",
+        "d32"
+      ],
+      [
+        "d27",
+        "d07",
+        "d32"
+      ],
+      [
+        "d32",
+        "d27",
+        "d06"
+      ],
+      [
+        "d13",
+        "d08",
+        "d30"
+      ],
+      [
+        "d13",
+        "d06",
+        "d08"
+      ]
+    ],
+    "x03": [
+      [
+        "d21",
+        "d22",
+        "d03"
+      ],
+      [
+        "d22",
+        "d30",
+        "d21"
+      ],
+      [
+        "d22",
+        "d21",
+        "d30"
+      ],
+      [
+        "d15",
+        "d14",
+        "d16"
+      ],
+      [
+        "d15",
+        "d21",
+        "d14"
+      ]
+    ],
+    "x04": [
+      [
+        "d32",
+        "d16",
+        "d06"
+      ],
+      [
+        "d32",
+        "d01",
+        "d11"
+      ],
+      [
+        "d32",
+        "d01",
+        "d16"
+      ],
+      [
+        "d32",
+        "d31",
+        "d01"
+      ],
+      [
+        "d32",
+        "d31",
+        "d16"
+      ]
+    ],
+    "x05": [
+      [
+        "d23",
+        "d24",
+        "d19"
+      ],
+      [
+        "d29",
+        "d30",
+        "d32"
+      ],
+      [
+        "d29",
+        "d23",
+        "d30"
+      ],
+      [
+        "d04",
+        "d16",
+        "d30"
+      ],
+      [
+        "d04",
+        "d23",
+        "d16"
+      ]
+    ],
+    "x06": [
+      [
+        "d14",
+        "d03",
+        "d29"
+      ],
+      [
+        "d32",
+        "d21",
+        "d22"
+      ],
+      [
+        "d32",
+        "d14",
+        "d21"
+      ],
+      [
+        "d43",
+        "d12",
+        "d05"
+      ],
+      [
+        "d43",
+        "d14",
+        "d12"
+      ]
+    ],
+    "x07": [
+      [
+        "d05",
+        "d31",
+        "d03"
+      ],
+      [
+        "d21",
+        "d22",
+        "d12"
+      ],
+      [
+        "d21",
+        "d05",
+        "d22"
+      ],
+      [
+        "d16",
+        "d07",
+        "d12"
+      ],
+      [
+        "d16",
+        "d05",
+        "d07"
+      ]
+    ],
+    "x08": [
+      [
+        "d07",
+        "d16",
+        "d09"
+      ],
+      [
+        "d07",
+        "d11",
+        "d32"
+      ],
+      [
+        "d07",
+        "d11",
+        "d16"
+      ],
+      [
+        "d07",
+        "d14",
+        "d29"
+      ],
+      [
+        "d07",
+        "d14",
+        "d16"
+      ]
+    ],
+    "y01": [
+      [
+        "d63",
+        "d35",
+        "d36"
+      ],
+      [
+        "d02",
+        "d62",
+        "d36"
+      ],
+      [
+        "d36",
+        "d02",
+        "d63"
+      ],
+      [
+        "d02",
+        "d01",
+        "d51"
+      ],
+      [
+        "d02",
+        "d63",
+        "d01"
+      ]
+    ],
+    "y02": [
+      [
+        "d41",
+        "d48",
+        "d44"
+      ],
+      [
+        "d42",
+        "d41",
+        "d61"
+      ],
+      [
+        "d41",
+        "d42",
+        "d48"
+      ],
+      [
+        "d42",
+        "d41",
+        "d47"
+      ],
+      [
+        "d41",
+        "d42",
+        "d48"
+      ]
+    ],
+    "y03": [
+      [
+        "d55",
+        "d56",
+        "d36"
+      ],
+      [
+        "d46",
+        "d45",
+        "d44"
+      ],
+      [
+        "d46",
+        "d55",
+        "d45"
+      ],
+      [
+        "d46",
+        "d34",
+        "d45"
+      ],
+      [
+        "d46",
+        "d55",
+        "d34"
+      ]
+    ],
+    "y04": [
+      [
+        "d45",
+        "d46",
+        "d44"
+      ],
+      [
+        "d35",
+        "d46",
+        "d37"
+      ],
+      [
+        "d46",
+        "d35",
+        "d45"
+      ],
+      [
+        "d61",
+        "d07",
+        "d41"
+      ],
+      [
+        "d61",
+        "d45",
+        "d07"
+      ]
+    ],
+    "y05": [
+      [
+        "d38",
+        "d35",
+        "d55"
+      ],
+      [
+        "d38",
+        "d10",
+        "d46"
+      ],
+      [
+        "d38",
+        "d10",
+        "d35"
+      ],
+      [
+        "d38",
+        "d10",
+        "d51"
+      ],
+      [
+        "d38",
+        "d10",
+        "d35"
+      ]
+    ],
+    "y06": [
+      [
+        "d64",
+        "d33",
+        "d59"
+      ],
+      [
+        "d43",
+        "d44",
+        "d39"
+      ],
+      [
+        "d43",
+        "d64",
+        "d44"
+      ],
+      [
+        "d43",
+        "d12",
+        "d37"
+      ],
+      [
+        "d43",
+        "d64",
+        "d12"
+      ]
+    ],
+    "y07": [
+      [
+        "d55",
+        "d56",
+        "d60"
+      ],
+      [
+        "d49",
+        "d50",
+        "d61"
+      ],
+      [
+        "d49",
+        "d55",
+        "d50"
+      ],
+      [
+        "d47",
+        "d48",
+        "d53"
+      ],
+      [
+        "d47",
+        "d55",
+        "d48"
+      ]
+    ],
+    "y08": [
+      [
+        "d44",
+        "d46",
+        "d60"
+      ],
+      [
+        "d45",
+        "d46",
+        "d41"
+      ],
+      [
+        "d46",
+        "d45",
+        "d44"
+      ],
+      [
+        "d45",
+        "d16",
+        "d37"
+      ],
+      [
+        "d45",
+        "d44",
+        "d16"
+      ]
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 import { NEVEAI_BASE_URL } from '$lib/constants';
 import { convertOpenApiToToolPayload } from '$lib/utils';
 import { versionUpdateStatus } from '$lib/utils/updateAvailability';
+import { withLocalModelDisplayName } from '$lib/utils/localModelNames';
 
 export const shutdownApp = async (token: string) => {
 	const res = await fetch(`${NEVEAI_BASE_URL}/api/shutdown`, {
@@ -13,11 +14,11 @@ export const shutdownApp = async (token: string) => {
 	return res?.ok ?? false;
 };
 
-export const updateRequest = async (token: string, action: 'state' | 'download' | 'restart', targets?: string[]) => {
+export const updateRequest = async (token: string, action: 'state' | 'download' | 'restart' | 'cancel', targets?: string[], jobId?: string) => {
 	const response = await fetch(`${NEVEAI_BASE_URL}/api/updater/${action}`, {
 		method: action === 'state' ? 'GET' : 'POST', cache: 'no-store',
 		headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
-		...(action === 'download' ? {body: JSON.stringify({targets})} : {})
+		...(action === 'download' ? {body: JSON.stringify({targets})} : action === 'cancel' ? {body: JSON.stringify({id: jobId, target: targets?.[0]})} : {})
 	});
 	const data = await response.json();
 	if (!response.ok) throw new Error(data.detail || 'Não foi possível atualizar.');
@@ -28,7 +29,8 @@ export const getModels = async (
 	token: string = '',
 	connections: object | null = null,
 	base: boolean = false,
-	refresh: boolean = false
+	refresh: boolean = false,
+	signal?: AbortSignal
 ) => {
 	const searchParams = new URLSearchParams();
 	if (refresh) {
@@ -40,6 +42,8 @@ export const getModels = async (
 		`${NEVEAI_BASE_URL}/api/models${base ? '/base' : ''}?${searchParams.toString()}`,
 		{
 			method: 'GET',
+			signal,
+			cache: refresh ? 'no-store' : 'default',
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
@@ -53,7 +57,7 @@ export const getModels = async (
 		})
 		.catch((err) => {
 			error = err;
-			console.error(err);
+			if (!signal?.aborted) console.error(err);
 			return null;
 		});
 
@@ -61,9 +65,7 @@ export const getModels = async (
 		throw error;
 	}
 
-	let models = res?.data ?? [];
-
-	return models;
+	return (res?.data ?? []).map((model) => withLocalModelDisplayName(model));
 };
 
 type ChatCompletedForm = {

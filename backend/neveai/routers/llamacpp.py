@@ -20,7 +20,7 @@ import mimetypes
 import subprocess
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
 import psutil
@@ -55,9 +55,14 @@ MODELS_DIR = BASE_DIR / "models"
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 _MODEL_FILES_LOCK = asyncio.Lock()
 
-# Separate directory for mmproj (vision encoder) files
-MMPROJ_DIR = BASE_DIR / "mmproj"
-MMPROJ_DIR.mkdir(parents=True, exist_ok=True)
+from neveai.utils.component_storage import prepare_components
+from neveai.utils import engram, hub_storage
+from neveai.utils.hf_model_catalog import display_stem, local_model_display_name, migrate_download_history
+
+COMPONENTS_DIR = prepare_components(BASE_DIR)
+MMPROJ_DIR = COMPONENTS_DIR / "mmproj"
+DSPARK_DIR = COMPONENTS_DIR / "dspark"
+ENGRAM_DIR = engram.component_dir(MODELS_DIR)
 
 LLAMACPP_LOG_DIR = BASE_DIR / "logs" / "llamacpp"
 LLAMACPP_LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -112,6 +117,26 @@ def _detect_reasoning_control(
     )
     if re.search(r"gpt[\s._-]*oss|\bneve[\s._-]*sense(?:\d+)?\b", combined) or harmony_tokens or harmony_format:
         return "effort"
+    if isinstance(template, str):
+        if ("[MODEL_SETTINGS]" in template and "[/MODEL_SETTINGS]" in template
+                and re.search(r"""reasoning_effort\s+not\s+in\s*\[\s*['"]none['"]\s*,\s*['"]high['"]\s*\]""", template)):
+            return "mistral_effort"
+        if ("[gMASK]<sop>" in template and "effective_reasoning_effort" in template
+                and re.search(r"""reasoning_effort\s+in\s*\[\s*['"]low['"]\s*,\s*['"]high['"]\s*\]\s+else\s+['"]max['"]""", template)):
+            return "glm_effort"
+    if isinstance(template, str) and "enable_thinking" in template:
+        # Match the template's validation clause, not the model's display name.
+        guard = re.search(
+            r"{%-?\s*if\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
+            r"((?:resolved_)?reasoning_effort)\s+not\s+in\s*\(([^()\n]{1,100})\)\s*-?%}", template,
+        )
+        if guard:
+            levels = set(re.findall(r"""['"](\w+)['"]""", guard[2]))
+            if guard[1] == "reasoning_effort" and levels == {"off", "low", "high", "xhigh"}:
+                return "qwen4_effort"
+            if (guard[1] == "resolved_reasoning_effort" and levels == {"low", "medium", "xhigh"}
+                    and re.search(r"\bset\s+resolved_reasoning_effort\s*=\s*reasoning_effort\s*\|", template)):
+                return "bonsai_effort"
     if "enable_thinking" in combined:
         return "toggle"
     if "thinking_budget" in combined or "reasoning_budget" in combined:
@@ -124,22 +149,44 @@ def _resolve_reasoning_settings(
     mode: str,
     extended: Optional[bool],
     unlimited: bool = False,
+    maximum: bool = False,
 ) -> tuple[bool, Optional[int], Optional[str]]:
     """Return no_think, token budget and effort for a semantic UI state."""
     quick = mode == "quick"
     budget = None
     if not quick:
-        if unlimited:  # Historical request flag for Extra High.
+        if maximum:
+            budget = 131072
+        elif unlimited:  # Historical request flag for Extra High.
             budget = 32768
         elif extended is not None:
-            budget = 4096 if extended else 1024
+            budget = 8192 if extended else 2048
     if control == "inkling_effort":
-        return quick, budget, ("none" if quick else "max" if unlimited else "high" if extended else "medium")
+        return quick, budget, ("none" if quick else "max" if unlimited or maximum else "high" if extended else "medium")
+
+    if control == "mistral_effort":
+        return quick, budget, "none" if quick else "high"
+    if control == "glm_effort":
+        # Its generation prompt always opens <think>; bound the fastest supported effort.
+        if quick:
+            return False, 1024, "low"
+        return False, budget, ("max" if unlimited or maximum else "high" if extended else "low" if extended is not None else None)
+
+    if control in {"qwen4_effort", "bonsai_effort"}:
+        if quick:
+            return True, None, None
+        if unlimited or maximum:
+            return False, budget, "xhigh"
+        if extended:
+            return False, budget, "high" if control == "qwen4_effort" else "medium"
+        return False, budget, "low" if extended is not None else None
 
     if control == "effort":
-        effort = "low" if quick else "high" if extended else "medium"
-        return False, None, effort
+        effort = "low" if quick else "high" if extended or unlimited or maximum else "medium"
+        return False, 1024 if quick else budget, effort
 
+    if quick and control == "budget":
+        return False, 1024, None
     if quick:
         return True, None, None
     return False, budget, None
@@ -395,6 +442,8 @@ class _LoadedModelInfo:
         "loaded_at",
         "n_gpu_layers",
         "requested_gpu_layers",
+        "engram_mode",
+        "engram_effective_mode",
         "n_ctx",
         "context_auto",
         "file_size",
@@ -414,6 +463,8 @@ class _LoadedModelInfo:
         self.model_id = model_id
         self.filename = filename
         self.loaded_at = int(time.time())
+        self.engram_mode = None
+        self.engram_effective_mode = None
         self.n_gpu_layers = n_gpu_layers
         self.requested_gpu_layers = n_gpu_layers
         self.n_ctx = n_ctx
@@ -437,6 +488,8 @@ class _LoadedModelInfo:
             "id": self.model_id,
             "filename": self.filename,
             "status": "loaded",
+            "engram_mode": self.engram_mode,
+            "engram_effective_mode": self.engram_effective_mode,
             "n_gpu_layers": self.n_gpu_layers,
             "n_ctx": self.n_ctx,
             "context_auto": self.context_auto,
@@ -455,7 +508,7 @@ def _normalize_speculative_decoding(value: Optional[str]) -> str:
         return "off"
     if value == "low":
         return "high"
-    if value in {"high", "off"}:
+    if value in {"high", "off", "dspark"}:
         return value
     return "off"
 
@@ -492,8 +545,7 @@ def _token_prediction_args(mode: str) -> list[str]:
 
 
 MTP_UNSUPPORTED_MESSAGE = (
-    "Este modelo não tem suporte a MTP neste runtime. "
-    "Selecione Auto ou Ngram em Decodificação especulativa e tente carregar novamente."
+    "Este modelo não tem suporte a MTP. Defina outra decodificação e tente novamente."
 )
 
 
@@ -582,14 +634,28 @@ class LocalModelManager:
 
         for f in sorted(MODELS_DIR.iterdir()):
             if f.suffix.lower() == ".gguf" and f.is_file():
-                model_id = f"local/{f.stem}"
-                file_size = f.stat().st_size
+                model_id = hub_storage.model_id(f)
+                try:
+                    file_size = f.stat().st_size
+                except FileNotFoundError:
+                    continue
+                split = engram.split_names(f.name)
+                if split and f.name == split[1] and (engram.header(f) or (None,))[0] == 'table':
+                    continue
+                table = engram.find_table(f)
+                if table:
+                    file_size += table.stat().st_size
                 info = self._loaded.get(model_id)
                 is_loaded = info is not None and not info.unload_requested and self._is_process_alive(model_id)
                 results.append({
                     "id": model_id,
                     "filename": f.name,
+                    "display_name": display_stem(f.name),
                     "file_size": file_size,
+                    "has_engram": table is not None,
+                    "engram_filename": table.name if table else None,
+                    "engram_mode": info.engram_mode if is_loaded else None,
+                    "engram_effective_mode": info.engram_effective_mode if is_loaded else None,
                     "file_size_human": _human_size(file_size),
                     "is_loaded": is_loaded,
                     "loaded_at": info.loaded_at if is_loaded else None,
@@ -667,7 +733,7 @@ class LocalModelManager:
 
     def auto_detect_mmproj(self, model_filename: str) -> Optional[str]:
         """Auto-detect a compatible mmproj file for the given model."""
-        model_base = _model_base_name(model_filename)
+        model_base = _model_base_name(hub_storage.logical_name(MODELS_DIR / model_filename))
         best_match = None
         best_score = 0
 
@@ -744,16 +810,28 @@ class LocalModelManager:
         on_load_start=None,
         *,
         restore_auto_context: bool = False,
+        engram_mode: str = "auto",
     ) -> dict:
         """Load a .gguf model by starting a new llama-server subprocess."""
         # Clean up stale entries before loading to prevent phantom models
         self._cleanup_stale()
 
+        if Path(filename).name != filename:
+            raise ValueError("Invalid model filename")
         filepath = MODELS_DIR / filename
+        if not filepath.exists() and '--' in filename:
+            wanted = f'local/{filepath.stem}'
+            filepath = next((p for p in MODELS_DIR.glob('*.gguf') if hub_storage.model_id(p) == wanted), filepath)
+            filename = filepath.name
         if not filepath.exists():
             raise FileNotFoundError(f"Model file not found: {filename}")
         if not filepath.suffix.lower() == ".gguf":
             raise ValueError("Only .gguf files are supported")
+        if filepath.parent != MODELS_DIR or filepath.name != filename:
+            raise ValueError("Invalid model filename")
+        from neveai.utils import engram
+        table = await asyncio.to_thread(engram.runtime_table, filepath, engram_mode)
+        placement = engram.runtime_args(table, engram_mode)
 
         # Auto-detect mmproj if not explicitly provided (None = not specified; empty string = explicitly no mmproj)
         if mmproj_filename is None:
@@ -770,7 +848,9 @@ class LocalModelManager:
                 else:
                     raise FileNotFoundError(f"mmproj file not found: {mmproj_filename}")
 
-        model_id = f"local/{filepath.stem}"
+        model_id = hub_storage.model_id(filepath)
+        if engram_mode == "ssd-moe" and prioritize_gpu:
+            raise ValueError("SSD + cache MoE requer especialistas na CPU. Desative a prioridade de GPU.")
         if prioritize_gpu and is_cpu_only_runtime():
             prioritize_gpu = False
         if prioritize_gpu:
@@ -783,13 +863,6 @@ class LocalModelManager:
             speculative_decoding = "off"
 
         effective_prediction, effective_speculative = token_prediction, speculative_decoding
-        if token_prediction == "auto":
-            from neveai.utils.speculative_decoding import supports_embedded_mtp
-
-            has_mtp = not mmproj_path and await asyncio.to_thread(supports_embedded_mtp, filepath, LLAMACPP_SERVER_BIN)
-            effective_prediction = "on" if has_mtp else "off"
-            effective_speculative = "off" if has_mtp or mmproj_path else "high"
-
         async with self._lock:
             # Recheck after waiting: another request may have loaded this exact profile.
             existing = self._loaded.get(model_id)
@@ -801,11 +874,36 @@ class LocalModelManager:
                 and (existing.context_auto if n_ctx == 0 else existing.n_ctx == n_ctx and not existing.context_auto)
                 and (existing.mmproj_filename or "") == (mmproj_filename or "")
                 and existing.cache_type == cache_type
+                and existing.engram_mode == (engram_mode if table else None)
                 and existing.speculative_decoding == speculative_decoding
                 and existing.token_prediction == token_prediction
                 and existing.prioritize_gpu == prioritize_gpu
             ):
                 return existing.load_result()
+
+            pair, draft_args = None, ()
+            automatic = token_prediction == "auto"
+            if automatic or speculative_decoding == "dspark":
+                from neveai.utils.dspark import DSparkUnavailable, find_pair, plan_draft
+
+                if mmproj_path and not automatic:
+                    raise DSparkUnavailable("DSpark requer um modelo de texto. Desative a visão ou selecione Dinâmico.")
+                if not mmproj_path:
+                    try:
+                        pair = await asyncio.to_thread(find_pair, filepath, DSPARK_DIR)
+                        if table:
+                            # The external table / MoE cache is not priced by DSpark admission.
+                            pair = None
+                            raise DSparkUnavailable("DSpark: combinação com tabela Engram ainda não dimensionada. Selecione Dinâmico.")
+                    except DSparkUnavailable:
+                        if not automatic:
+                            raise
+            if automatic:
+                from neveai.utils.speculative_decoding import supports_embedded_mtp
+
+                has_mtp = not mmproj_path and await asyncio.to_thread(supports_embedded_mtp, filepath, LLAMACPP_SERVER_BIN)
+                effective_prediction = "on" if has_mtp else "off"
+                effective_speculative = "off" if has_mtp or mmproj_path else "high"
 
             if on_load_start is not None:
                 await on_load_start()
@@ -825,20 +923,68 @@ class LocalModelManager:
 
             # Assign a free port
             port = self._next_free_port()
-            self._ports[model_id] = port
-
             auto_context = n_ctx == 0
+            auto_mode = 'auto'
+            skip_auto_cache = False
+            async def placement_args():
+                nonlocal auto_mode
+                mtp = effective_prediction == 'on' and mmproj_path is None
+                if engram_mode == 'ssd-moe':
+                    from neveai.utils.engram_moe_cache import cached_expert_args
+                    return placement + await asyncio.to_thread(cached_expert_args, LLAMACPP_SERVER_BIN,
+                        filepath, table, n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, cache_type, mtp)
+                if table and engram_mode == 'auto':
+                    from neveai.utils.engram_moe_cache import choose_auto_cached_expert_args
+                    extra = [] if skip_auto_cache else await asyncio.to_thread(
+                        choose_auto_cached_expert_args, LLAMACPP_SERVER_BIN, filepath, table,
+                        n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, cache_type, mtp)
+                    auto_mode = 'ssd-moe' if extra else 'auto'
+                    return engram.runtime_args(table, auto_mode) + extra
+                return placement
             if auto_context:
                 device = preferred_vulkan_device(LLAMACPP_SERVER_BIN) if sys.platform == "win32" and n_gpu_layers != 0 else None
                 n_ctx, n_gpu_layers = await asyncio.to_thread(
                     plan_auto_context, LLAMACPP_SERVER_DIR, filepath, n_gpu_layers, cache_type,
                     mmproj_path, effective_prediction == "on" and mmproj_path is None, device,
                     prioritize_gpu=prioritize_gpu,
+                    extra_args=await placement_args(),
                 )
-            # Retry smaller contexts only for automatic memory-allocation failures.
-            for attempt in range(6):
+            if pair:
                 try:
-                    await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu)
+                    # A native-fit context (0) isn't a bound on KV allocation.
+                    draft_ctx = n_ctx or AUTO_CONTEXT_CAP
+                    draft_args = await asyncio.to_thread(plan_draft, pair, LLAMACPP_SERVER_BIN, draft_ctx,
+                                                         n_gpu_layers, is_cpu_only_runtime(), cache_type, automatic)
+                    n_ctx = draft_ctx
+                    effective_prediction, effective_speculative = "off", "dspark"
+                except DSparkUnavailable as exc:
+                    if not automatic:
+                        raise
+                    log.info("Dynamic skipped DSpark for %s: %s", model_id, exc)
+
+            # Retry smaller contexts only for automatic memory-allocation failures.
+            self._ports[model_id] = port
+            for attempt in range(6):
+                actual_placement = []
+                try:
+                    actual_placement = await placement_args()
+                    for cache_attempt in range(3):
+                        try:
+                            await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu, placement=actual_placement, draft_args=draft_args)
+                            break
+                        except Exception as error:
+                            if '--moe-cache-mib' not in actual_placement or not is_memory_failure(error):
+                                raise
+                            index = actual_placement.index('--moe-cache-mib') + 1
+                            current = int(actual_placement[index])
+                            if current <= 1024 or cache_attempt == 2:
+                                raise
+                            smaller = max(1024, (current * 3 // 4) // 256 * 256) if cache_attempt == 0 else 1024
+                            await self._kill_server(model_id)
+                            self._ports[model_id] = port
+                            actual_placement = actual_placement.copy()
+                            actual_placement[index] = str(smaller)
+                            log.info("Retrying expert cache at %d MiB (was %d MiB)", smaller, current)
                     if auto_context:
                         try:
                             props_response = await _get_http_client(port).get("/props")
@@ -856,6 +1002,20 @@ class LocalModelManager:
                     break
                 except Exception as error:
                     await self._kill_server(model_id)
+                    if draft_args and (is_memory_failure(error) or any(marker in str(error).lower()
+                                       for marker in ("dspark", "model-draft", "draft model", "out_of_memory",
+                                                      "out_of_device_memory", "llama-server exited with code"))):
+                        if not automatic:
+                            raise RuntimeError(f"DSpark não pôde iniciar. Reduza o contexto ou selecione Dinâmico. {error}") from error
+                        draft_args = ()
+                        effective_prediction, effective_speculative = "off", "high"
+                        self._ports[model_id] = port
+                        log.warning("DSpark startup failed for %s; retrying Ngram at the same context: %s", model_id, error)
+                        continue
+                    if auto_mode == 'ssd-moe' and is_memory_failure(error) and attempt < 5:
+                        skip_auto_cache = True
+                        self._ports[model_id] = port
+                        continue
                     if token_prediction == "auto" and effective_prediction == "on" and (
                         str(error) == MTP_UNSUPPORTED_MESSAGE or is_memory_failure(error)
                     ) and attempt < 5:
@@ -880,6 +1040,8 @@ class LocalModelManager:
                 raise RuntimeError("Could not find a safe automatic context")
 
             file_size = filepath.stat().st_size
+            if table:
+                file_size += table.stat().st_size
             self._loaded[model_id] = _LoadedModelInfo(
                 model_id,
                 filename,
@@ -894,8 +1056,11 @@ class LocalModelManager:
             )
             self._loaded[model_id].context_auto = auto_context or restore_auto_context
             self._loaded[model_id].requested_gpu_layers = requested_gpu_layers
+            self._loaded[model_id].engram_mode = engram_mode if table else None
+            self._loaded[model_id].engram_effective_mode = auto_mode if table and engram_mode == 'auto' else self._loaded[model_id].engram_mode
             self._loaded[model_id].speculative_method = (
                 "off" if mmproj_path else
+                "dspark" if draft_args else
                 "mtp" if effective_prediction == "on" else
                 "ngram" if effective_speculative == "high" else "off"
             )
@@ -962,6 +1127,7 @@ class LocalModelManager:
                 "filename": info.filename,
                 "n_gpu_layers": info.n_gpu_layers,
                 "requested_gpu_layers": info.requested_gpu_layers,
+                "engram_mode": info.engram_mode or "auto",
                 "chat_profile": info.chat_profile,
                 "n_ctx": info.n_ctx,
                 "context_auto": info.context_auto,
@@ -992,6 +1158,7 @@ class LocalModelManager:
                 n_gpu_layers=m["n_gpu_layers"],
                 n_ctx=m["n_ctx"],
                 restore_auto_context=m.get("context_auto", False),
+                engram_mode=m.get("engram_mode", "auto"),
                 mmproj_filename=m.get("mmproj_filename") or "",
                 cache_type=m.get("cache_type", "f16"),
                 speculative_decoding=m.get("speculative_decoding", "off"),
@@ -1005,7 +1172,7 @@ class LocalModelManager:
 
     # -- subprocess management ------------------------------------------
 
-    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, prioritize_gpu: bool = False):
+    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, prioritize_gpu: bool = False, placement=(), draft_args=()):
         """Start llama-server.exe with the given model on the given port."""
         if not LLAMACPP_SERVER_BIN.exists():
             raise FileNotFoundError(
@@ -1024,12 +1191,13 @@ class LocalModelManager:
             "--cache-type-k", cache_type,
             "--cache-type-v", cache_type,
             "--no-webui",
+            *placement,
         ]
         if prioritize_gpu:
             cmd += ["--fit", "off"]
         elif n_ctx == 0:
             cmd += ["--fit", "on", "--fit-target", str(context_memory_margin(mmproj_path, token_prediction != "off" and mmproj_path is None)), "--fit-ctx", "2048"]
-        if auto_context:
+        if auto_context or draft_args:
             cmd += ["--parallel", "1"]
         if sys.platform == "win32" and n_gpu_layers != 0:
             vulkan_device = preferred_vulkan_device(LLAMACPP_SERVER_BIN)
@@ -1040,7 +1208,9 @@ class LocalModelManager:
         # multimodal prefill can make speculative paths unreliable.
         if mmproj_path is None:
             token_prediction = _normalize_token_prediction(token_prediction)
-            if token_prediction != "off":
+            if draft_args:
+                cmd += draft_args
+            elif token_prediction != "off":
                 cmd += _token_prediction_args(token_prediction)
             else:
                 cmd += _speculative_decoding_args(speculative_decoding)
@@ -1350,7 +1520,10 @@ class LocalModelManager:
         if thinking_budget_tokens is not None:
             payload["thinking_budget_tokens"] = thinking_budget_tokens
 
-        if reasoning_effort in {"low", "medium", "high"}:
+        control = getattr(info, "reasoning_control", None)
+        if control in {"qwen4_effort", "bonsai_effort", "mistral_effort", "glm_effort"} and reasoning_effort:
+            payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
+        elif reasoning_effort in {"low", "medium", "high"}:
             payload["reasoning_effort"] = reasoning_effort
             payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
 
@@ -1360,7 +1533,7 @@ class LocalModelManager:
             payload.pop("reasoning_effort", None)
             payload["chat_template_kwargs"] = {"reasoning_effort": "none" if no_think else reasoning_effort}
             payload["reasoning_format"] = "deepseek"
-        elif no_think:
+        elif no_think and control not in {"mistral_effort", "glm_effort"}:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             # A constrained JSON grammar is applied to the answer channel only.
             # Keeping the reasoning parser enabled avoids treating the template's
@@ -1494,12 +1667,13 @@ model_manager = LocalModelManager()
 
 class LoadModelRequest(BaseModel):
     filename: str
+    engram_mode: Literal["auto", "ssd", "ram", "ssd-moe"] = "auto"
     n_gpu_layers: int = -1  # -1 = all layers on GPU
     n_ctx: int = Field(default=0, ge=0)  # 0 = automatic; positive values are manual
     mmproj_filename: Optional[str] = None
     cache_type: str = "f16"  # f16 | q8_0 | q4_0
-    speculative_decoding: str = "default"  # default/off | high (legacy low maps to high)
-    token_prediction: str = "off"  # on | off | auto (embedded MTP, otherwise Ngram)
+    speculative_decoding: str = "default"  # default/off | high (Ngram) | dspark
+    token_prediction: str = "off"  # on (MTP) | off | auto (DSpark, MTP or Ngram)
     prioritize_gpu: bool = False
 
 class UnloadModelRequest(BaseModel):
@@ -1681,10 +1855,30 @@ async def list_local_models():
     return {"models": models}
 
 
+@router.get("/models/revision")
+async def models_directory_revision(request: Request, since: str = ""):
+    """Watch directory entries, not multi-GB GGUFs; stop when the selector disconnects."""
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            revision = str(MODELS_DIR.stat().st_mtime_ns)
+        except FileNotFoundError:
+            revision = "missing"
+        if revision != since or time.monotonic() >= deadline or await request.is_disconnected():
+            return {"revision": revision}
+        await asyncio.sleep(0.5)
+
+
 @router.post('/models/import')
 async def import_local_model(request: Request, filename: str, user=Depends(get_admin_user)):
     try:
-        result = await import_model_stream(MODELS_DIR, filename, request.stream())
+        async with _MODEL_FILES_LOCK:
+            split = engram.split_names(filename)
+            if split and filename == split[1] and (ENGRAM_DIR / filename).exists():
+                raise FileExistsError('Ja existe uma tabela Engram com esse nome.')
+            result = await import_model_stream(MODELS_DIR, filename, request.stream())
+            if split:
+                await asyncio.to_thread(engram.migrate, MODELS_DIR / split[0])
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -1731,6 +1925,7 @@ async def get_llamacpp_status():
         "server_binary_exists": LLAMACPP_SERVER_BIN.exists(),
         "server_binary_path": str(LLAMACPP_SERVER_BIN),
         "models_dir": str(MODELS_DIR),
+        "engram_dir": str(ENGRAM_DIR),
         "mmproj_dir": str(MMPROJ_DIR),
         "models_count": len(model_manager.scan_models()),
         "mmproj_count": len(model_manager.scan_mmproj_files()),
@@ -1746,7 +1941,7 @@ async def load_model(req: LoadModelRequest, request: Request):
     try:
         from neveai.utils.chat_hardware import chat_hardware
         async def check_switch():
-            chat_hardware.check_model_switch(f"local/{Path(req.filename).stem}")
+            chat_hardware.check_model_switch(_catalog_model_id(Path(req.filename).name))
         async with chat_hardware.hold(check=check_switch):
             result = await model_manager.load_model(**req.model_dump())
         # Invalidate cached base models so /api/models returns fresh n_ctx
@@ -1756,6 +1951,8 @@ async def load_model(req: LoadModelRequest, request: Request):
         raise
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except (TimeoutError, RuntimeError) as e:
         log.error(f"Error loading model: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1784,6 +1981,7 @@ async def unload_model(req: UnloadModelRequest, request: Request):
 class DeleteLocalModelRequest(BaseModel):
     filename: str
     preserve_encoders: bool = False
+    dspark: bool = False
 
 
 @router.post('/models/delete')
@@ -1799,7 +1997,16 @@ async def delete_local_model(req: DeleteLocalModelRequest, request: Request):
         if _find_active_download():
             raise HTTPException(status_code=409, detail='Aguarde o download de modelos terminar antes de excluir modelos.')
         try:
+            if req.dspark:
+                if any(info.speculative_method == 'dspark' for info in model_manager._loaded.values()):
+                    raise HTTPException(409, detail='Descarregue o modelo que usa DSpark antes de excluir um auxiliar.')
+                drafts = await asyncio.to_thread(model_removal_paths, DSPARK_DIR, req.filename)
+                for draft in drafts:
+                    await asyncio.to_thread(_unlink_file_inside, draft, DSPARK_DIR)
+                return {'removed_models': [draft.name for draft in drafts], 'removed_mmproj': []}
             paths = await asyncio.to_thread(model_removal_paths, MODELS_DIR, req.filename)
+            table = await asyncio.to_thread(engram.find_table, paths[0])
+            owned_table = table if table and table.parent == ENGRAM_DIR else None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except FileNotFoundError:
@@ -1808,13 +2015,17 @@ async def delete_local_model(req: DeleteLocalModelRequest, request: Request):
         mmproj_paths = [] if req.preserve_encoders else await asyncio.to_thread(_catalog_mmproj_paths, {'repo': ''}, paths)
         mmproj_paths = [path for path in mmproj_paths if not path.is_symlink() and _path_is_inside(path, MMPROJ_DIR)]
         removed = []
+        removed_table = None
         try:
             for path in paths:
-                model_id = f'local/{path.stem}'
+                model_id = hub_storage.model_id(path)
                 if model_id in model_manager._loaded:
                     model_manager._loaded[model_id].unload_requested = True
                     await model_manager._kill_server(model_id)
                     model_manager._loaded.pop(model_id, None)
+                # Retain the primary (and its catalog identity) if the table is locked.
+                if owned_table and path == paths[0] and await asyncio.to_thread(_unlink_file_inside, owned_table, ENGRAM_DIR):
+                    removed_table = owned_table.name
                 if await asyncio.to_thread(_unlink_file_inside, path, MODELS_DIR):
                     removed.append(path.name)
                     def remove_records():
@@ -1823,6 +2034,8 @@ async def delete_local_model(req: DeleteLocalModelRequest, request: Request):
                             if record.id == model_id or record.base_model_id == model_id:
                                 Models.delete_model_by_id(record.id)
                     await asyncio.to_thread(remove_records)
+            if removed_table and removed_table not in removed:
+                removed.append(removed_table)
             for path in mmproj_paths:
                 await asyncio.to_thread(_unlink_file_inside, path, MMPROJ_DIR)
         except Exception as exc:
@@ -1930,13 +2143,17 @@ async def get_all_models(request=None, user=None) -> dict:
         "models": [
             {
                 "id": m["id"],
-                "name": m["filename"].replace(".gguf", "").replace("-", " ").replace("_", " ").title(),
+                "name": local_model_display_name(m["id"].removeprefix("local/") + ".gguf"),
                 "object": "model",
                 "created": m["loaded_at"] or int(time.time()),
                 "owned_by": "llamacpp",
                 "connection_type": "local",
                 "llamacpp": {
                     "filename": m["filename"],
+                    "has_engram": m["has_engram"],
+                    "engram_filename": m["engram_filename"],
+                    "engram_mode": m["engram_mode"],
+                    "engram_effective_mode": m["engram_effective_mode"],
                     "file_size": m["file_size"],
                     "file_size_human": m["file_size_human"],
                     "n_gpu_layers": m["n_gpu_layers"],
@@ -1997,7 +2214,7 @@ async def generate_chat_completion(
 
     # --- Thinking/Reasoning toggle ---
     reasoning_requested = any(
-        key in form_data for key in ("reasoning_mode", "reasoning_extended", "reasoning_unlimited", "no_think")
+        key in form_data for key in ("reasoning_mode", "reasoning_extended", "reasoning_unlimited", "reasoning_maximum", "no_think")
     )
     requested_no_think = bool(form_data.pop("no_think", False))
     reasoning_mode = str(form_data.pop("reasoning_mode", "") or "").strip().lower()
@@ -2007,6 +2224,7 @@ async def generate_chat_completion(
     reasoning_extended = form_data.pop("reasoning_extended", None)
     reasoning_unlimited_value = form_data.pop("reasoning_unlimited", False)
     reasoning_unlimited = reasoning_unlimited_value is True or str(reasoning_unlimited_value).lower() == "true"
+    reasoning_maximum = str(form_data.pop("reasoning_maximum", False)).lower() == "true"
     thinking_budget_tokens = None
     reasoning_extended_enabled = False
     if reasoning_extended is not None:
@@ -2078,6 +2296,7 @@ async def generate_chat_completion(
                         n_ctx=loaded_info.n_ctx,
                         mmproj_filename=mmproj,
                         cache_type=loaded_info.cache_type,
+                        engram_mode=loaded_info.engram_mode or "auto",
                         speculative_decoding=loaded_info.speculative_decoding,
                         token_prediction=loaded_info.token_prediction,
                         prioritize_gpu=loaded_info.prioritize_gpu,
@@ -2094,6 +2313,7 @@ async def generate_chat_completion(
             reasoning_mode,
             reasoning_extended_enabled if reasoning_extended is not None else None,
             reasoning_unlimited,
+            reasoning_maximum,
         )
 
     # Preserve the legacy marker so the response middleware also removes any
@@ -2123,7 +2343,7 @@ async def generate_chat_completion(
         loaded = model_manager._loaded.get(model_id)
         client = _get_http_client(model_manager._ports[model_id])
         template_options = {}
-        if getattr(loaded, "reasoning_control", None) == "inkling_effort" and reasoning_effort:
+        if getattr(loaded, "reasoning_control", None) in {"inkling_effort", "mistral_effort", "glm_effort"} and reasoning_effort:
             template_options["reasoning_effort"] = reasoning_effort
         elif no_think:
             template_options["enable_thinking"] = False
@@ -2466,6 +2686,22 @@ def _persist_download_tasks(force=False):
 _DOWNLOAD_TASKS: dict = _load_persisted_download_tasks()
 
 
+def _migrate_idle_inventory():
+    # Another backend may still own an mmap, including its separate --ple table.
+    try:
+        for proc in psutil.process_iter(['name']):
+            name = proc.info.get('name')
+            if not name or 'llama-server' in name.lower().replace('_', '-'):
+                return
+        engram.migrate_inventory(MODELS_DIR)
+        migrate_download_history(MODELS_DIR, _DOWNLOAD_TASKS.values())
+    except (psutil.Error, OSError) as exc:
+        log.warning('Local inventory migration deferred: %s', exc)
+
+
+_migrate_idle_inventory()
+
+
 def _get_model_download_lock(model_id: str) -> asyncio.Lock:
     with _DOWNLOAD_MODEL_LOCKS_LOCK:
         lock = _DOWNLOAD_MODEL_LOCKS.get(model_id)
@@ -2557,7 +2793,15 @@ def get_catalog_profile_image_url(meta: Optional[dict] = None) -> Optional[str]:
 
 
 def _catalog_model_id(repo_filename: str) -> str:
-    return f"local/{Path(repo_filename).stem}"
+    return hub_storage.model_id(MODELS_DIR / repo_filename)
+
+
+def _catalog_owned_files(entry):
+    files = {_catalog_model_id(p.name): p.name for p in MODELS_DIR.glob('*.gguf') if engram.regular(p)}
+    return {files[row.id] for row in Models.get_models_by_ids(list(files)) if row.meta
+            and getattr(row.meta, 'managed_by', None) == 'neve_download'
+            and getattr(row.meta, 'neve_catalog_repo', None) == entry['repo']
+            and getattr(row.meta, 'neve_catalog_id', None) == entry['id']}
 
 
 def _catalog_model_form(entry: dict, repo_filename: str) -> ModelForm:
@@ -2652,13 +2896,13 @@ def _catalog_mmproj_paths(entry: dict, main_paths: list[Path]) -> list[Path]:
                 continue
 
             matches_this_model = (bool(repo_short) and repo_short in path.name.lower()) or any(
-                _mmproj_compatible(main_path.name, path.name) for main_path in main_paths
+                _mmproj_compatible(hub_storage.logical_name(main_path), path.name) for main_path in main_paths
             )
             if not matches_this_model:
                 continue
 
             used_by_other_model = any(
-                _mmproj_compatible(other_path.name, path.name) for other_path in other_model_paths
+                _mmproj_compatible(hub_storage.logical_name(other_path), path.name) for other_path in other_model_paths
             )
             if not used_by_other_model:
                 mmproj_paths.append(path)
@@ -2683,33 +2927,6 @@ def _unlink_file_inside(path: Path, root: Path) -> bool:
         return False
     path.unlink()
     return True
-
-
-async def _hf_list_files(repo_id: str) -> list[dict]:
-    """Return file listing of a HF repo (main branch). Each item: {path, size}."""
-    url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.get(url)
-        r.raise_for_status()
-        return r.json()
-
-
-def _pick_main_gguf(files: list[dict]) -> Optional[dict]:
-    """Pick the first non-mmproj .gguf file from a HF repo listing."""
-    for f in files:
-        path = f.get("path", "")
-        if path.lower().endswith(".gguf") and "mmproj" not in path.lower():
-            return f
-    return None
-
-
-def _pick_mmproj(files: list[dict]) -> Optional[dict]:
-    for f in files:
-        path = f.get("path", "")
-        lower = path.lower()
-        if lower.endswith(".gguf") and "mmproj" in lower:
-            return f
-    return None
 
 
 def _hf_file_size(file_info: dict) -> int:
@@ -3173,80 +3390,27 @@ async def _run_download_task(task_id: str, model_id: str, app=None):
     try:
         _set_task(task_id, status="resolving", model_id=model_id, repo_id=repo_id, name=entry["name"])
         _raise_if_download_cancelled(task_id)
-        files = await _hf_list_files(repo_id)
+        from neveai.routers import hf_models
+        models, encoders, _ = await hf_models.inventory(repo_id)
         _raise_if_download_cancelled(task_id)
-        main_file = _pick_main_gguf(files)
-        if not main_file:
-            _set_task(task_id, status="error", error=f"Nenhum .gguf encontrado em {repo_id}")
+        # Preserve the root-level catalog default; never select a draft or a lone shard.
+        model = min((row for row in models if not row.get('component')),
+                    key=lambda row: '/' in row['path'], default=None)
+        if not model:
+            _set_task(task_id, status="error", error=f"Nenhum modelo GGUF completo em {repo_id}")
             return
-        mmproj_file = _pick_mmproj(files)
-        _set_task(task_id, main_filename=main_file['path'])
-
-        targets: list[tuple[dict, Path, bool]] = []
-        if not _is_installed(main_file["path"]):
-            targets.append((main_file, MODELS_DIR / main_file["path"], True))
-        if mmproj_file and not (MMPROJ_DIR / mmproj_file["path"]).exists():
-            targets.append((mmproj_file, MMPROJ_DIR / mmproj_file["path"], False))
-
-        if not targets:
-            _set_task(task_id, status="completed", message="Já instalado", progress=1.0)
-            return
-
-        _set_task(
-            task_id,
-            target_paths=[str(dest_path) for _, dest_path, _ in targets],
-            tmp_paths=[str(dest_path.with_suffix(dest_path.suffix + ".part")) for _, dest_path, _ in targets],
-            files=[
-                {
-                    "path": file_info.get("path"),
-                    "size": _hf_file_size(file_info),
-                    "sha256": _hf_file_sha256(file_info),
-                }
-                for file_info, _, _ in targets
-            ],
-        )
-
-        total_files = len(targets)
-        main_model_downloaded = False
-        for i, (file_info, dest_path, is_main_model) in enumerate(targets, start=1):
-            _raise_if_download_cancelled(task_id)
-            await _stream_download_file(
-                task_id,
-                repo_id,
-                file_info["path"],
-                dest_path,
-                i,
-                total_files,
-                expected_size=_hf_file_size(file_info),
-                expected_sha256=_hf_file_sha256(file_info),
-            )
-            main_model_downloaded = main_model_downloaded or is_main_model
-
+        encoder = min(encoders, key=lambda row: '/' in row['path'], default=None)
+        filename = model['local_filename']
+        _set_task(task_id, main_filename=filename)
+        selected = await asyncio.to_thread(hf_models.missing_targets, hf_models.runtime(), repo_id,
+                                           model, encoder, entry)
         _raise_if_download_cancelled(task_id)
-
-        defaults_status = None
-        if main_model_downloaded:
-            defaults_status = _apply_catalog_model_defaults(entry, main_file["path"])
-            if defaults_status == "failed":
-                _set_task(
-                    task_id,
-                    status="error",
-                    error="Download concluído, mas não foi possível aplicar as definições do modelo",
-                )
-                return
-
-        if app is not None:
-            app.state.BASE_MODELS = None
-
-        _set_task(
-            task_id,
-            status="completed",
-            progress=1.0,
-            message="Download concluído",
-            defaults_status=defaults_status,
-            current_tmp_path=None,
-            current_dest_path=None,
-        )
+        if selected:
+            await hf_models.run_download(task_id, repo_id, selected, app,
+                                         model['path'] + '|' + (encoder['path'] if encoder else ''),
+                                         (entry, filename))
+        else:
+            _set_task(task_id, status="completed", message="Ja instalado", progress=1.0)
     except (asyncio.CancelledError, _DownloadCancelled):
         if not _get_task(task_id).get("cancel_requested"):
             _set_task(task_id, status="error", error="Download interrompido", resume_available=True)
@@ -3290,6 +3454,9 @@ def get_neve_catalog():
         meta = record.meta.model_dump()
         entry = entries.get(meta.get("neve_catalog_id"))
         if not entry or meta.get("managed_by") != "neve_download":
+            continue
+        names = engram.split_names(local[record.id])
+        if names and (local[record.id] != names[0] or not engram.installed_path(MODELS_DIR, names[1]).is_file()):
             continue
         installed.add(entry["id"])
         if meta.get("neve_catalog_defaults_version", 0) < NEVE_CATALOG_DEFAULTS_VERSION:

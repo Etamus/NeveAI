@@ -6,6 +6,7 @@
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { slowTooltipDelay } from '$lib/utils/tooltipTiming';
+	import { ENGRAM_MODES, getEngramMode, setEngramMode } from '$lib/utils/llamacppLoadPreferences';
 	const helpTooltip = { trigger: 'mouseenter', delay: [slowTooltipDelay, 0] as [number, number], duration: [100, 0] as [number, number] };
 	import {
 		getLocalModelLoadPreferences,
@@ -15,7 +16,7 @@
 		getSpeculativeMethod,
 		initializeSpeculativePreferences,
 		setSpeculativeMethod,
-		type SpeculativeMethod,
+		SPECULATIVE_METHODS,
 		LOCAL_MODEL_CONTEXT_OPTIONS,
 		getVisionPreferenceLabel,
 		getCachePreferenceLabel,
@@ -35,9 +36,11 @@
 		'h-[1.6875rem] w-6 flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 transition disabled:opacity-30';
 	let preferences = getLocalModelLoadPreferences();
 	export let showGpuPriority: boolean;
+	export let engramModelId = '';
+	let engramMode = getEngramMode();
 	let compactionEnabled = getContextCompactionPreference();
 	let speculativeMethod = getSpeculativeMethod();
-	const speculativeMethods: SpeculativeMethod[] = ['auto', 'ngram', 'mtp'];
+	const methodLabels = { ngram: 'Ngram', mtp: 'MTP', dspark: 'DSpark' };
 	type Preferences = ReturnType<typeof getLocalModelLoadPreferences>;
 	const fieldHelp = {
 		cache: 'Compresses the attention cache to save memory, with a possible loss of precision.',
@@ -46,7 +49,7 @@
 	const fields = [
 		{
 			key: 'cache',
-			label: 'Cache KV quantizado',
+			label: 'Quantização do cache',
 			options: ['default', 'f16', 'q8_0', 'q4_0'],
 			format: getCachePreferenceLabel
 		},
@@ -79,6 +82,7 @@
 	onMount(() => {
 		initializeSpeculativePreferences();
 		const sync = () => {
+			engramMode = getEngramMode();
 			preferences = getLocalModelLoadPreferences();
 			compactionEnabled = getContextCompactionPreference();
 			speculativeMethod = getSpeculativeMethod();
@@ -181,9 +185,22 @@
 					</Tooltip>
 					<button id="load-setting-speculative-method" type="button" class={`${controlClass} rounded-full`}
 						aria-label={$i18n.t('Speculative decoding')}
-						on:click={() => setSpeculativeMethod(speculativeMethods[(speculativeMethods.indexOf(speculativeMethod) + 1) % speculativeMethods.length])}
-						>{speculativeMethod === 'auto' ? $i18n.t('Dinâmico') : speculativeMethod === 'ngram' ? 'Ngram' : 'MTP'}</button>
+						on:click={() => setSpeculativeMethod(SPECULATIVE_METHODS[(SPECULATIVE_METHODS.indexOf(speculativeMethod) + 1) % SPECULATIVE_METHODS.length])}
+						>{speculativeMethod === 'auto' ? $i18n.t('Dinâmico') : methodLabels[speculativeMethod]}</button>
 				</div>
+					<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0" class:opacity-50={!engramModelId}>
+						<Tooltip content={$i18n.t('Set whether the Engram table is kept in RAM or read from SSD on demand, with or without caching MoE experts on the GPU.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+							{#if engramMode === 'auto'}
+								<span class={labelClass}>{$i18n.t('Data allocation')}</span>
+							{:else}
+								<button type="button" class={resetClass} disabled={!engramModelId} on:click={() => setEngramMode('auto')}>{$i18n.t('Data allocation')}</button>
+							{/if}
+						</Tooltip>
+						<button id="load-setting-engram" type="button" disabled={!engramModelId} class={`${controlClass} rounded-full`}
+							aria-label={`${$i18n.t('Data allocation')}: ${engramMode}`}
+							on:click={() => setEngramMode(ENGRAM_MODES[(ENGRAM_MODES.indexOf(engramMode) + 1) % ENGRAM_MODES.length])}
+							>{engramMode === 'auto' ? $i18n.t('Dinâmico') : engramMode === 'ssd-moe' ? 'MoE' : engramMode.toUpperCase()}</button>
+					</div>
 			{/if}
 		{/each}
 		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
@@ -192,13 +209,11 @@
 			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
 		</div>
-		{#if showGpuPriority}
-			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
+			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0" class:opacity-50={!showGpuPriority}>
 				<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
 					<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
 				</Tooltip>
-				<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" bind:state={gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
+				<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" disabled={!showGpuPriority} state={showGpuPriority && gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
 			</div>
-		{/if}
 	</div>
 </div>

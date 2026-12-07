@@ -1,23 +1,24 @@
 <script lang="ts">
 	import { recordIntegrationUse } from '$lib/utils/integrationSuggestions';
-	import { integrationSelection, lastTurnSelection, validSelection, type ChatIntegrationId } from '$lib/utils/chatIntegration';
+	import { editInstructionTooLong, explicitEditFilename, fetchEditFile, maxEditFileBytes, previewEditTarget, type ArtifactCardRef, type ArtifactEditRequest, type ArtifactEditTarget } from '$lib/utils/artifactEditRequest';
+	import { artifactEditTarget, ownedArtifactEdit, integrationSelection, isProjectAgentTurn, lastTurnSelection, localChatModelId, nextQueueBatch, projectAgentLocalOnly, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures, validSelection, type ChatIntegrationId, type IntegrationSelection } from '$lib/utils/chatIntegration';
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
 	import { PaneGroup, Pane, type PaneAPI } from 'paneforge';
 
 	import { flushSync, getContext, setContext, onMount, tick } from 'svelte';
-	import { fade } from 'svelte/transition';
 	const i18n: Writable<i18nType> = getContext('i18n');
 
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
-	import { page } from '$app/stores';
+	import { navigating, page } from '$app/stores';
 
-	import { get, type Unsubscriber, type Writable } from 'svelte/store';
+	import { get, writable, type Unsubscriber, type Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 
 	import { chatId, chats, config, type Model, models, tags as allTags, settings, banners, user, socket, audioQueue, showControls, showCallOverlay, currentChatPage, temporaryChatEnabled, mobile, chatTitle, showArtifacts, artifactContents, tools, toolServers, terminalServers, selectedFolder, pinnedChats, showEmbeds, selectedTerminalId, showFileNavPath, showFileNavDir, activeChatIds } from '$lib/stores';
-	import {getConversationArtifacts} from '$lib/utils/artifactResults';
+	import { artifactDisplayName, editPreviewContext, getConversationArtifacts, messageArtifacts, revisionDisplayName } from '$lib/utils/artifactResults';
+	import { mergeProjectSteps, type ProjectStep } from '$lib/utils/projectAgentSteps';
 	import { artifactCode, artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
 
 
@@ -34,21 +35,21 @@
 	} from '$lib/utils';
 	import { AudioQueue } from '$lib/utils/audio';
 	import { getUsageContextWindow } from '$lib/utils/chatUsage';
+	import { uniqueChatAttachments } from '$lib/utils/chatAttachments';
 	import { activateDeferredChatImages } from '$lib/utils/deferredChatImage';
 	import { prepareLoadedChatLayout } from '$lib/utils/loadedChatLayout';
 	import { RESIDUAL_CHAT_SCROLL_ATTRIBUTE, stabilizeResidualChatScroll } from '$lib/utils/residualChatScroll';
 
 	import {
-		createNewChat,
 		getAllTags,
 		getChatById,
 		getChatList,
 		getPinnedChatList,
 		getTagsById,
-		updateChatById,
 		persistQueuedStop,
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
+	import { applyChatReceipt, pendingChatWrite, saveChatSnapshot } from '$lib/apis/chats/snapshot';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 	import { processWeb, processYoutubeVideo } from '$lib/apis/retrieval';
 	import { getAndUpdateUserLocation, updateUserSettings } from '$lib/apis/users';
@@ -72,8 +73,8 @@
 	import { getAccordionScrollPosition } from '$lib/utils/accordionScrollPosition';
 	import { dismissTooltipsOnMediaScroll } from '$lib/utils/mediaGenerationHover';
 	import { HISTORY_LAYOUT_EVENT } from '$lib/utils/historyScrollLock';
-	import { getLocalModelLoadPreferences, getContextCompactionPreference } from '$lib/utils/llamacppLoadPreferences';
-	import { legacyLearningId, normalizeLearningRequestFeatures } from '$lib/utils/guidedLearning';
+	import { getEngramMode, getLocalModelLoadPreferences, getContextCompactionPreference } from '$lib/utils/llamacppLoadPreferences';
+	import { legacyLearningId } from '$lib/utils/guidedLearning';
 	import { updateFolderById } from '$lib/apis/folders';
 
 	import Banner from '../common/Banner.svelte';
@@ -101,6 +102,7 @@
 	let installingHistory = false;
 	let restoringComposer = false;
 	const filesDuringRead = new Map<string, {replace: boolean; files: any[]}>();
+	const projectStepsDuringRead = new Map<string, ProjectStep[]>();
 	let displayedChatId = '';
 	let terminalRevision = 0;
 
@@ -163,6 +165,7 @@
 	let webSearchEnabled = false;
 	let deepSearchEnabled = false;
 	let learningEnabled = false;
+	let integrationRevision = 0;
 	let fileGenerationEnabled = false;
 	let stableDiffusionEnabled = false;
 	let stableDiffusionQuality:
@@ -179,7 +182,7 @@
 	import { getModel3dQualityPreference, normalizeModel3dQuality, type Model3dQuality } from '$lib/utils/model3dQuality';
 	import { labelModel3dViews, model3dViewError, validModel3dViews } from '$lib/utils/model3dViews';
 	let model3dQuality: Model3dQuality = getModel3dQualityPreference();
-	import { normalizeVideoGenerationModel, normalizeVideoResolution, normalizeVideoDuration, snapshotVideoRequestFeatures, getVideoGenerationFeatures, type VideoGenerationModel, type VideoResolution, type VideoDuration } from '$lib/utils/videoGeneration';
+	import { normalizeVideoGenerationModel, normalizeVideoResolution, normalizeVideoDuration, getVideoGenerationFeatures, type VideoGenerationModel, type VideoResolution, type VideoDuration } from '$lib/utils/videoGeneration';
 	let videoGenerationModel: VideoGenerationModel = 'vdn_h3';
 	let videoGenerationResolution: VideoResolution = '352p';
 	let videoGenerationDuration: VideoDuration = '5s';
@@ -193,6 +196,7 @@
 	}
 	let thinkingEnabled = true;
 	let thinkingUnlimitedEnabled = false;
+	let thinkingMaximumEnabled = false;
 	let thinkingExtendedEnabled = true;
 
 
@@ -349,16 +353,62 @@
 
 
 	// Message queue for storing messages while generating
-	let messageQueue: {
+	type QueuedPrompt = {
 		id: string;
 		prompt: string;
 		files: any[];
 		features?: Record<string, any> | null;
+		selection?: IntegrationSelection;
 		imageModeDisplay?: ImageModeDisplay;
-	}[] = [];
+	};
+	let messageQueue: QueuedPrompt[] = [];
+	let sendingQueuedNow = false;
+
+	const sendQueuedPrompts = (batch: QueuedPrompt[]) => {
+		const first = batch[0];
+		const selection = first.selection ?? integrationSelection(first.features ?? {});
+		return submitPrompt(batch.map(item => item.prompt).join('\n\n'), {
+			features: first.features ?? getFeatures(selection.native), selection,
+			queuedFiles: batch.flatMap(item => item.files),
+			imageModeDisplay: batch.length === 1 ? first.imageModeDisplay : undefined,
+			onAccepted: () => {
+				if (!batch.every(item => messageQueue.includes(item))) return false;
+				messageQueue = messageQueue.filter(item => !batch.includes(item));
+				return true;
+			}
+		});
+	};
+
+	const editQueuedPrompt = async (id: string) => {
+		const item = messageQueue.find(m => m.id === id);
+		if (!item) return;
+		const features = item.features ?? {};
+		const selection = item.selection ?? integrationSelection(features);
+		setNativeIntegration(selection.native);
+		selectedToolIds = [...selection.tools];
+		if (features.stable_diffusion) {
+			stableDiffusionQuality = features.stable_diffusion_quality ?? stableDiffusionQuality;
+			stableDiffusionStyle = features.stable_diffusion_style ?? stableDiffusionStyle;
+			stableDiffusionModeOptions = features.stable_diffusion_mode_options ?? { mode: 'normal' };
+			if (features.stable_diffusion_resolution && features.stable_diffusion_resolution !== 'auto') stableDiffusionResolution = features.stable_diffusion_resolution;
+		} else if (features.video_generation) {
+			videoGenerationModel = normalizeVideoGenerationModel(features.video_generation_model);
+			videoGenerationResolution = normalizeVideoResolution(features.video_generation_resolution);
+			videoGenerationDuration = normalizeVideoDuration(features.video_generation_duration);
+			videoGenerationAspectRatio = features.video_generation_aspect_ratio ?? videoGenerationAspectRatio;
+		} else if (features.model3d_generation) {
+			model3dQuality = normalizeModel3dQuality(features.model3d_quality);
+		}
+		messageQueue = messageQueue.filter(m => m !== item);
+		files = item.files;
+		const navigation = chatNavigation;
+		await tick(); // Switching away from a media editor can remount the text input.
+		if (navigation === chatNavigation) messageInput?.setDraftText(item.prompt);
+	};
 
 	let queueCheck = 0;
 	const settleChatQueue = async ({knownIdle = false, confirmFinishedTasks = false} = {}) => {
+		if (sendingQueuedNow) return;
 		const check = ++queueCheck;
 		const navigation = chatNavigation;
 		const owner = $chatId;
@@ -382,23 +432,44 @@
 			}
 		}
 		if (!current() || !messageQueue.length) return;
-		const batch = messageQueue;
-		messageQueue = [];
-		files = batch.flatMap(m => m.files);
-		await submitPrompt(batch.map(m => m.prompt).join('\n\n'), {
-			features: batch[0]?.features ?? null,
-			imageModeDisplay: batch.length === 1 ? batch[0].imageModeDisplay : undefined
-		});
+		await sendQueuedPrompts(nextQueueBatch(messageQueue));
 	};
 
 	$: if (chatIdProp) {
 		navigateHandler();
 	}
 
+
+	const restoreComposerDraft = (storageChatInput: string | null) => {
+		if (!storageChatInput) return;
+		try {
+			const input = JSON.parse(storageChatInput);
+			if (!$temporaryChatEnabled) {
+				messageInput?.setText(input.prompt);
+				files = input.files;
+				selectedToolIds = input.selectedToolIds ?? [];
+				webSearchEnabled = input.webSearchEnabled;
+				deepSearchEnabled = input.deepSearchEnabled ?? false;
+				learningEnabled = input.learningEnabled ?? false;
+				fileGenerationEnabled = input.fileGenerationEnabled === true;
+				stableDiffusionEnabled = input.stableDiffusionEnabled ?? false;
+				musicGenerationEnabled = input.musicGenerationEnabled ?? false;
+				videoGenerationEnabled = input.videoGenerationEnabled ?? false;
+				model3dEnabled = input.model3dEnabled ?? false;
+				model3dQuality = getModel3dQualityPreference(input.model3dQuality);
+				videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel') ?? input.videoGenerationModel);
+				normalizeExclusiveFeatureToggles();
+				thinkingExtendedEnabled = input.thinkingExtendedEnabled ?? thinkingExtendedEnabled;
+			}
+		} catch (e) {}
+	};
+
 	const navigateHandler = async () => {
+		cancelCardEdit();
 		const navigation = ++chatNavigation;
 		const revisionAtStart = terminalRevision;
 		filesDuringRead.clear();
+		projectStepsDuringRead.clear();
 		displayedChatId = '';
 		discardContentBuffers();
 		installingHistory = restoringComposer = true;
@@ -431,29 +502,7 @@
 		const storageChatInput = sessionStorage.getItem(
 			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
 		);
-		const restoreInputDraft = () => {
-			if (!storageChatInput) return;
-			try {
-				const input = JSON.parse(storageChatInput);
-				if (!$temporaryChatEnabled) {
-					messageInput?.setText(input.prompt);
-					files = input.files;
-					selectedToolIds = input.selectedToolIds ?? [];
-					webSearchEnabled = input.webSearchEnabled;
-					deepSearchEnabled = input.deepSearchEnabled ?? false;
-					learningEnabled = input.learningEnabled ?? false;
-					fileGenerationEnabled = input.fileGenerationEnabled === true;
-					stableDiffusionEnabled = input.stableDiffusionEnabled ?? false;
-					musicGenerationEnabled = input.musicGenerationEnabled ?? false;
-					videoGenerationEnabled = input.videoGenerationEnabled ?? false;
-					model3dEnabled = input.model3dEnabled ?? false;
-					model3dQuality = getModel3dQualityPreference(input.model3dQuality);
-					videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel') ?? input.videoGenerationModel);
-					normalizeExclusiveFeatureToggles();
-					thinkingExtendedEnabled = input.thinkingExtendedEnabled ?? thinkingExtendedEnabled;
-				}
-			} catch (e) {}
-		};
+		const restoreInputDraft = () => restoreComposerDraft(storageChatInput);
 
 		const loadedChatId = chatIdProp;
 		const current = () => navigation === chatNavigation && chatIdProp === loadedChatId && $chatId === loadedChatId;
@@ -499,7 +548,12 @@
 
 					if (restoredQueue.length > 0) {
 						sessionStorage.removeItem(`chat-queue-${chatIdProp}`);
-						messageQueue = restoredQueue;
+						messageQueue = restoredQueue.filter(item => item?.selection?.native !== 'project_agent' && item?.selection?.native !== 'artifact_edit' &&
+							!item?.features?.project_agent && !item?.features?.artifact_edit && !item?.artifact_edit).map((item: QueuedPrompt) =>
+							item.selection != null && !validSelection(item.selection)
+								? { ...item, selection: integrationSelection({}), features: null }
+								: item
+						);
 						if (tasksKnown && !taskIds && terminalRevision === revisionAtStart) await settleChatQueue({knownIdle:true});
 						else void settleChatQueue();
 					}
@@ -536,22 +590,22 @@
 	let newChatSelectionReady = false;
 	let waitingForModelList = false;
 	$: if (waitingForModelList && !chatIdProp && $models.length) restoreNewChatModels();
-	$: if (selectedModels && (chatIdProp !== '' || (newChatSelectionReady && !$selectedFolder && !$page.url.searchParams.has('model') && !$page.url.searchParams.has('models')))) {
-		saveSessionSelectedModels();
+	// Restoring a conversation's selector is not a new model preference.
+	$: if (!chatIdProp && newChatSelectionReady && $page.url.pathname === '/' && !$selectedFolder && !$page.url.searchParams.has('model') && !$page.url.searchParams.has('models')) {
+		saveSessionSelectedModels(selectedModels);
 	}
 
-	const saveSessionSelectedModels = () => {
-		const selectedModelsString = JSON.stringify(selectedModels);
-		if (!selectedModels.length || selectedModels.some((id) => !id)) {
+	const saveSessionSelectedModels = (ids: string[]) => {
+		const selectedModelsString = JSON.stringify(ids);
+		if (!ids.length || ids.some((id) => !id)) {
 			return;
 		}
 		sessionStorage.selectedModels = selectedModelsString;
 		if (JSON.stringify($settings?.models) === selectedModelsString) return;
 		// Auto-save last used model(s) to settings (replaces manual 'Set as default')
-		const newSettings = { ...$settings, models: selectedModels };
+		const newSettings = { ...$settings, models: [...ids] };
 		settings.set(newSettings);
 		updateUserSettings(localStorage.token, { ui: newSettings }).catch(() => {});
-		console.log('saveSessionSelectedModels', selectedModels, sessionStorage.selectedModels);
 	};
 
 	let oldSelectedModelIds = [''];
@@ -564,7 +618,7 @@
 		oldSelectedModelIds = structuredClone(selectedModelIds);
 	};
 
-	const resetInput = () => {
+	const resetInput = (afterFeatureDefaults?: () => void) => {
 		selectedToolIds = [];
 		webSearchEnabled = false;
 		deepSearchEnabled = false;
@@ -577,22 +631,22 @@
 		params = {};
 
 		if (selectedModelIds.filter((id) => id).length > 0) {
-			setDefaults();
-		}
+			void setDefaults(afterFeatureDefaults);
+		} else afterFeatureDefaults?.();
 	};
 
 	let integrationOwner: string | null = null;
 	const integrationKey = (id: string) => `neveai.chat-integration:${$user?.id ?? ''}:${id}`;
+	$: composerSelection = integrationSelection({
+		web_search: webSearchEnabled, deep_search: deepSearchEnabled, guided_learning: learningEnabled,
+		file_generation: fileGenerationEnabled, stable_diffusion: stableDiffusionEnabled,
+		music_generation: musicGenerationEnabled, video_generation: videoGenerationEnabled,
+		model3d_generation: model3dEnabled
+	}, selectedToolIds);
 	$: if (integrationOwner && integrationOwner === $chatId && !$temporaryChatEnabled) {
-		const selection = integrationSelection({
-			web_search: webSearchEnabled, deep_search: deepSearchEnabled, guided_learning: learningEnabled,
-			file_generation: fileGenerationEnabled, stable_diffusion: stableDiffusionEnabled,
-			music_generation: musicGenerationEnabled, video_generation: videoGenerationEnabled,
-			model3d_generation: model3dEnabled
-		}, selectedToolIds);
 		try {
 			const key = integrationKey(integrationOwner);
-			const value = JSON.stringify(selection);
+			const value = JSON.stringify(composerSelection);
 			if (localStorage.getItem(key) !== value) localStorage.setItem(key, value);
 		} catch {}
 	}
@@ -633,6 +687,7 @@
 	};
 
 	const setNativeIntegration = (integration: ChatIntegrationId | null) => {
+		integrationRevision++;
 		webSearchEnabled = integration === 'web_search';
 		deepSearchEnabled = integration === 'deep_search';
 		learningEnabled = integration === 'guided_learning';
@@ -644,19 +699,20 @@
 		selectedToolIds = [];
 	};
 
-	const setDefaults = async () => {
+	const setDefaults = async (afterFeatureDefaults?: () => void) => {
 		const navigation = chatNavigation;
+		const revision = integrationRevision;
 		if (!$tools) {
 			const target = $chatId;
 			tools.set(await getTools(localStorage.token));
 			if ($chatId !== target || navigation !== chatNavigation) return;
 		}
 		if (selectedModels.length !== 1 && !atSelectedModel) {
+			afterFeatureDefaults?.();
 			return;
 		}
-
 		const model = atSelectedModel ?? $models.find((m) => m.id === selectedModels[0]);
-		if (model) {
+		if (model && revision === integrationRevision) {
 			// Set Default Tools
 			if (model?.info?.meta?.toolIds) {
 				selectedToolIds = [
@@ -717,7 +773,9 @@
 			}
 
 			normalizeExclusiveFeatureToggles();
-
+		}
+		if (revision === integrationRevision) afterFeatureDefaults?.();
+		if (model) {
 			// Auto-populate Chat Controls params from model settings
 			// model.info.params is stripped by the backend for security; fetch full model via dedicated API
 			if (Object.keys(params).length === 0) {
@@ -767,6 +825,7 @@
 
 	const showMessage = async (message, scroll = true) => {
 		const _chatId = JSON.parse(JSON.stringify($chatId));
+		const view = history;
 		let _messageId = JSON.parse(JSON.stringify(message.id));
 
 		let messageChildrenIds = [];
@@ -798,7 +857,7 @@
 		await tick();
 		await tick();
 
-		saveChatHandler(_chatId, history);
+		if (view === history) void saveChatHandler(_chatId, view);
 	};
 
 	const terminalEventHandler = (type: string, data: any) => {
@@ -826,6 +885,9 @@
 		if (event.chat_id === $chatId) {
 			const type = event?.data?.type ?? null;
 			const data = event?.data?.data ?? null;
+			if (installingHistory && event.message_id && type === 'status' && (data?.action === 'artifact_edit' || data?.action === 'project_agent')) {
+				projectStepsDuringRead.set(event.message_id, mergeProjectSteps(projectStepsDuringRead.get(event.message_id) ?? [], [data]));
+			}
 			if ((type === 'chat:completion' && data?.done) || type === 'chat:tasks:cancel') terminalRevision++;
 			if (type === 'files' || type === 'chat:message:files') {
 				if (!event.message_id || !Array.isArray(data?.files)) return;
@@ -845,6 +907,8 @@
 					const payload = event.data.data;
 					if (typeof payload?.content === 'string') message.content = payload.content;
 					if (payload?.output) message.output = payload.output;
+					if (type === 'chat:tasks:cancel' && payload?.interrupted === true && !message.done && !message.error)
+						message.generationInterrupted = true;
 					if (payload?.done || event.data.type === 'chat:tasks:cancel') message.done = true;
 					history.messages[event.message_id] = message;
 				}
@@ -868,7 +932,9 @@
 					autoScroll = false;
 				}
 				if (type === 'status') {
-					if (message?.statusHistory) {
+					if (data?.action === 'artifact_edit' || data?.action === 'project_agent') {
+						message.statusHistory = mergeProjectSteps(message.statusHistory ?? [], [data]);
+					} else if (message?.statusHistory) {
 						const lastStatus = message.statusHistory.at(-1);
 						if (
 						['stable_diffusion', 'video_generation', 'model3d_generation'].includes(data?.action) &&
@@ -1842,6 +1908,8 @@
 		console.log('mounted');
 		stopChatRenderDebug = startChatRenderDebug();
 		window.addEventListener('message', onMessageHandler);
+		window.addEventListener('neve:artifact-edit', onArtifactEdit);
+		window.addEventListener('neve:stage-artifact-edit', onStageArtifactCard);
 		$socket?.on('events', chatEventHandler);
 
 		$audioQueue?.destroy();
@@ -1893,10 +1961,6 @@
 			}
 		});
 
-		const storageChatInput = sessionStorage.getItem(
-			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
-		);
-
 		const init = async () => {
 			if (!chatIdProp) {
 				loading = false;
@@ -1905,43 +1969,6 @@
 				if (!newChatSelectionReady && $page.url.pathname === '/') await restoreNewChatModels();
 			}
 
-			if (!chatIdProp && storageChatInput) {
-				prompt = '';
-				messageInput?.setText('');
-
-				files = [];
-				selectedToolIds = [];
-				webSearchEnabled = false;
-				deepSearchEnabled = false;
-				learningEnabled = false;
-				fileGenerationEnabled = false;
-				stableDiffusionEnabled = false;
-				musicGenerationEnabled = false;
-				videoGenerationEnabled = false;
-				model3dEnabled = false;
-
-				try {
-					const input = JSON.parse(storageChatInput);
-
-					if (!$temporaryChatEnabled) {
-						messageInput?.setText(input.prompt);
-						files = input.files;
-						selectedToolIds = input.selectedToolIds ?? [];
-						webSearchEnabled = input.webSearchEnabled;
-						deepSearchEnabled = input.deepSearchEnabled ?? false;
-						learningEnabled = input.learningEnabled ?? false;
-						fileGenerationEnabled = input.fileGenerationEnabled === true;
-						stableDiffusionEnabled = input.stableDiffusionEnabled ?? false;
-						musicGenerationEnabled = input.musicGenerationEnabled ?? false;
-						videoGenerationEnabled = input.videoGenerationEnabled ?? false;
-						model3dEnabled = input.model3dEnabled ?? false;
-						model3dQuality = getModel3dQualityPreference(input.model3dQuality);
-						videoGenerationModel = normalizeVideoGenerationModel(localStorage.getItem('neveai.videoModel') ?? input.videoGenerationModel);
-						normalizeExclusiveFeatureToggles();
-						thinkingExtendedEnabled = input.thinkingExtendedEnabled ?? thinkingExtendedEnabled;
-					}
-				} catch (e) {}
-			}
 
 			const chatInput = document.getElementById('chat-input');
 			chatInput?.focus();
@@ -1956,6 +1983,9 @@
 				showControlsSubscribe();
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
+				window.removeEventListener('neve:artifact-edit', onArtifactEdit);
+				window.removeEventListener('neve:stage-artifact-edit', onStageArtifactCard);
+				cancelCardEdit();
 				$socket?.off('events', chatEventHandler);
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
@@ -2051,6 +2081,7 @@
 	let contentsDebounceTimer = null;
 
 	beforeNavigate(({ from, to }) => {
+		if (from?.url.pathname === '/' && !history.currentId) flushDraft();
 		const id = displayedChatId;
 		if (id ? to?.params?.id === id : from?.url.pathname === to?.url.pathname) return;
 		const tip = history.messages[history.currentId];
@@ -2114,7 +2145,7 @@
 	afterNavigate(async ({ to }) => {
 		if (to?.url.pathname === '/') {
 			await tick();
-			initNewChat();
+			initNewChat(true);
 			banners.set(await getBanners(localStorage.token).catch(() => []));
 		}
 		stopAudio();
@@ -2212,9 +2243,10 @@
 		newChatSelectionReady = true;
 	};
 
-	const initNewChat = async () => {
+	const initNewChat = async (restoreDraft = false) => {
 		const navigation = chatNavigation;
 		if ($page.url.pathname !== '/') return;
+		const draft = restoreDraft ? sessionStorage.getItem('chat-input') : null;
 		displayedChatId = '';
 		firstChatPreparation?.abort();
 		integrationOwner = null;
@@ -2259,8 +2291,8 @@
 		lastMessagesScrollTop = 0;
 		generationSpacerUpwardScrollIntentUntil = 0;
 
-		resetInput();
 		await chatId.set('');
+		resetInput(draft ? () => restoreComposerDraft(draft) : undefined);
 		await chatTitle.set('');
 
 		history = {
@@ -2341,6 +2373,8 @@
 				restoreLiveReply(requestedId, message, readStarted);
 				const files = filesDuringRead.get(message.id);
 				if (files) message.files = mergeReplyFiles(message.files, files);
+				const steps = projectStepsDuringRead.get(message.id);
+				if (steps) message.statusHistory = mergeProjectSteps(message.statusHistory ?? [], steps);
 			}
 		};
 		const taskLookup = getTaskIdsByChatId(localStorage.token, requestedId).catch(() => null);
@@ -2397,6 +2431,7 @@
 						: convertMessagesToHistory(chatContent.messages);
 				restoreSnapshot();
 				filesDuringRead.clear();
+				projectStepsDuringRead.clear();
 				displayedChatId = requestedId;
 				installingHistory = false;
 
@@ -3124,11 +3159,16 @@
 		if (readingDetachedReply()) return;
 		if (event.defaultPrevented || event.ctrlKey) return;
 		if (anchoredGeneratingMessageId && visualMediaGenerationAnchorId !== anchoredGeneratingMessageId) {
-			// A code/reasoning block retains its own scrolling, including its boundary behavior.
+			// Leave the gesture inside a nested scroller until it chains to the transcript.
 			for (const target of event.composedPath()) {
 				if (target === messagesContainerElement) break;
-				if (target instanceof HTMLElement && target.scrollHeight > target.clientHeight + 1 &&
-					/^(auto|scroll)$/.test(getComputedStyle(target).overflowY)) return;
+				if (!(target instanceof HTMLElement)) continue;
+				const end = target.scrollHeight - target.clientHeight;
+				if (end <= 1) continue;
+				const style = getComputedStyle(target);
+				if (!/^(auto|scroll)$/.test(style.overflowY)) continue;
+				if (style.overscrollBehaviorY !== 'auto' || event.shiftKey || !event.deltaY ||
+					(event.deltaY < 0 ? target.scrollTop > 0.5 : end - target.scrollTop > 0.5)) return;
 			}
 		}
 		if (anchoredGeneratingMessageId) {
@@ -3389,13 +3429,37 @@
 		node.addEventListener('wheel', cancelReasoningLayout, { passive: true });
 		node.addEventListener('pointerdown', cancelReasoningLayout);
 		node.addEventListener('keydown', cancelReasoningLayout);
+		const followingGenerationAnchor = () => {
+			if (textGenerationAnchorUserMoved) return false;
+			if (messagesContainerElement && textGenerationAnchorScrollTop !== null &&
+				visualMediaGenerationAnchorId !== anchoredGeneratingMessageId) {
+				const top = messagesContainerElement.scrollTop;
+				// Native scrolling can precede its scroll event in either direction. A
+				// shrink can also move us up, but only by clamping us to the new maximum.
+				const movedUp = top < textGenerationAnchorScrollTop - 1 && top < getMessagesMaxScrollTop() - 1;
+				const movedDown = top > textGenerationAnchorScrollTop + 1 && top <= getMaxScrollWithoutGenerationSpacer() + 1;
+				if (movedUp || movedDown) {
+					textGenerationAnchorUserMoved = true;
+					cancelGenerationAnchorRAF();
+					return false;
+				}
+			}
+			return true;
+		};
 		const preserveGenerationPosition = () => {
 			updateMessageScrollbar();
 			if (applyReasoningLayout()) return;
 			if (!anchoredGeneratingMessageId || visualMediaGenerationAnchorId === anchoredGeneratingMessageId || textGenerationAnchorScrollTop === null || !messagesContainerElement || cancelBottomNavigation) return;
-			const desiredTop = textGenerationAnchorUserMoved ? lastMessagesScrollTop : textGenerationAnchorScrollTop;
+			const currentTop = messagesContainerElement.scrollTop;
+			const maxTop = getMessagesMaxScrollTop();
+			// Wheel/drag updates can reach layout before their scroll event. Only restore
+			// the last observed position if the browser actually clamped it on shrink.
+			const clampedOnShrink = lastMessagesScrollTop > maxTop + 0.5 && Math.abs(currentTop - maxTop) <= 1;
+			const desiredTop = followingGenerationAnchor()
+				? textGenerationAnchorScrollTop
+				: (clampedOnShrink ? lastMessagesScrollTop : currentTop);
 			preserveGenerationLimitOnContentShrink(desiredTop, true);
-			if (Math.abs(messagesContainerElement.scrollTop - desiredTop) <= 0.5 && getMessagesMaxScrollTop() >= desiredTop) return;
+			if (Math.abs(currentTop - desiredTop) <= 0.5 && maxTop >= desiredTop) return;
 			// Status replacements and streamed markdown can shrink content and clamp scrolling before paint.
 			void fitGenerationSpacerToViewport(desiredTop, true);
 			flushSync();
@@ -3432,7 +3496,7 @@
 				clampIdleGenerationSpacerScroll();
 				if (
 					anchoredGeneratingMessageId &&
-					!textGenerationAnchorUserMoved &&
+					followingGenerationAnchor() &&
 					textGenerationAnchorScrollTop !== null &&
 					messagesContainerElement
 				) {
@@ -3585,22 +3649,7 @@
 
 		await tick();
 
-		if (current()) {
-			if (!$temporaryChatEnabled) {
-				const saved = await updateChatById(localStorage.token, _chatId, {
-					models: selectedModels,
-					messages: messages,
-					history: history,
-					params: params,
-					files: chatFiles
-				});
-				if (!current()) return;
-				chat = saved;
-
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			}
-		}
+		if (current()) await saveChatHandler(_chatId, history, messages);
 
 		if (!current()) return;
 		if (!hasPendingPeer(history)) {
@@ -3610,6 +3659,7 @@
 	};
 
 	const chatActionHandler = async (_chatId, actionId, modelId, responseMessageId, event = null) => {
+		const navigation = chatNavigation;
 		const messages = createMessagesList(history, responseMessageId);
 
 		const res = await chatAction(localStorage.token, actionId, {
@@ -3633,6 +3683,7 @@
 			return null;
 		});
 
+		if (navigation !== chatNavigation || $chatId !== _chatId) return;
 		if (res !== null && res.messages) {
 			// Update chat history with the new messages
 			for (const message of res.messages) {
@@ -3646,20 +3697,7 @@
 			}
 		}
 
-		if ($chatId == _chatId) {
-			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
-					models: selectedModels,
-					messages: messages,
-					history: history,
-					params: params,
-					files: chatFiles
-				});
-
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			}
-		}
+		await saveChatHandler(_chatId, history, messages);
 	};
 
 	const getChatEventEmitter = async (modelId: string, chatId: string = '') => {
@@ -3730,11 +3768,7 @@
 				scrollToBottom();
 			}
 
-			if (messages.length === 0) {
-				await initChatHandler(history);
-			} else {
-				await saveChatHandler($chatId, history);
-			}
+			await saveChatHandler($chatId, history);
 		}
 	};
 
@@ -3794,11 +3828,7 @@
 			scrollToBottom();
 		}
 
-		if (messages.length === 0) {
-			await initChatHandler(history);
-		} else {
-			await saveChatHandler($chatId, history);
-		}
+		await saveChatHandler($chatId, history);
 	};
 
 	const chatCompletionEventHandler = async (data, message, eventChatId) => {
@@ -4032,13 +4062,7 @@
 
 	const resolveLocalModelSelection = (modelId: string) => {
 		const selectedModel = $models.find((model) => model.id === modelId);
-		const baseModelId = selectedModel?.info?.base_model_id;
-		const localModelId =
-			(selectedModel as any)?.owned_by === 'llamacpp'
-				? modelId
-				: typeof baseModelId === 'string' && baseModelId.startsWith('local/')
-					? baseModelId
-					: null;
+		const localModelId = localChatModelId(selectedModel);
 
 		if (!localModelId) return null;
 		return {
@@ -4054,6 +4078,7 @@
 		const info = selection.model.llamacpp ?? {};
 		const prediction = normalizeLocalTokenPrediction(prefs.tokenPrediction);
 		return {
+			...(info.has_engram ? { engram_mode: getEngramMode() } : {}),
 			n_gpu_layers: info.n_gpu_layers ?? -1, n_ctx: prefs.context === 'auto' ? 0 : prefs.context,
 			mmproj_filename: prefs.vision === 'yes'
 				? findMatchingMmproj(info.filename ?? selection.modelId, await getMmProjFiles(localStorage.token)) ?? '' : '',
@@ -4071,7 +4096,8 @@
 			...(resolveLocalModelSelection(modelId) ? {
 				reasoning_mode: thinkingEnabled ? 'reasoning' : 'quick',
 				reasoning_extended: thinkingExtendedEnabled,
-				reasoning_unlimited: thinkingUnlimitedEnabled
+				reasoning_unlimited: thinkingUnlimitedEnabled,
+				reasoning_maximum: thinkingMaximumEnabled
 			} : {}),
 			...(!thinkingEnabled && currentModelsExplicitlyToggleReasoning() ? { no_think: true } : {})
 		} };
@@ -4103,9 +4129,19 @@
 			if (firstChatPreparation === controller) firstChatPreparation = null;
 		}
 	};
+	type SubmitOptions = {
+		artifactEdit?: ArtifactEditTarget;
+		previewId?: string;
+		_raw?: boolean;
+		features?: Record<string, any> | null;
+		selection?: IntegrationSelection;
+		imageModeDisplay?: ImageModeDisplay;
+		queuedFiles?: any[];
+		onAccepted?: () => boolean;
+	};
 	const submitPrompt = async (
 		userPrompt: string,
-		options: { _raw?: boolean; features?: Record<string, any> | null; imageModeDisplay?: ImageModeDisplay } = {}
+		options: SubmitOptions = {}
 	) => {
 		if (submittingPrompt) return;
 		submittingPrompt = true;
@@ -4116,36 +4152,138 @@
 		}
 	};
 
+	const checkProjectTargets = (ids: string[]) => {
+		if (ids.length === 1 && projectAgentTargetsAllowed(ids, $models)) return true;
+		toast.error($i18n.t(projectAgentLocalOnly));
+		return false;
+	};
+
+	let stagedEdit: { label: string; previewId: string; tip: string; owner: string; controller: AbortController; target?: ArtifactEditTarget } | null = null;
+	const stagedCardId = writable<string | null>(null);
+	setContext('staged-artifact-card-id', stagedCardId);
+	$: stagedCardId.set(stagedEdit?.previewId ?? null);
+	function cancelCardEdit() {
+		stagedEdit?.controller.abort();
+		stagedEdit = null;
+	}
+	$: if (stagedEdit && (stagedEdit.tip !== history.currentId || stagedEdit.owner !== $chatId ||
+		files.length || composerSelection.native || composerSelection.tools.length)) cancelCardEdit();
+
+	const editBusy = () => taskIds?.length || messageQueue.length || hasPendingPeer(history) || $activeChatIds.has($chatId);
+	const onStageArtifactCard = async (event: Event) => {
+		const ref = (event as CustomEvent<ArtifactCardRef>).detail;
+		const tip = history.currentId;
+		if (!ref || !tip || installingHistory || loading || leavingChatPage()) return;
+		const reply = createMessagesList(history, tip).find(m => m.id === ref.messageId);
+		if (reply?.role !== 'assistant' || !reply.done || reply.error) return;
+		if (submittingPrompt || editBusy()) {
+			toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
+			return;
+		}
+		if (files.length) {
+			toast.error($i18n.t('Remove other attachments before editing a file.'));
+			return;
+		}
+		if (!checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
+		const card = 'artifactId' in ref && messageArtifacts(history, reply).find(a => a.id === ref.artifactId);
+		const file = 'fileId' in ref && reply.files?.find(f => f.generated && f.source === 'artifact-edit' && f.id === ref.fileId);
+		if (!card && !file) return;
+		const inline = card ? previewEditTarget(card, reply.id) : undefined;
+		if (!explicitEditFilename(inline?.name ?? file.name)) return;
+		cancelCardEdit();
+		setNativeIntegration(null);
+		const controller = new AbortController();
+		stagedEdit = { tip, owner:$chatId, controller, previewId:card ? card.id : reply.id + ':file:' + file.id,
+			label:card ? artifactDisplayName(card) : revisionDisplayName(history, reply, file) || file.name };
+		try {
+			const target = inline ?? { message_id:reply.id, name:file.name, source:await fetchEditFile(file.id, file.name, controller.signal) };
+			if (controller.signal.aborted || stagedEdit?.controller !== controller) return;
+			if (!target.source || target.source.includes('\0') || new Blob([target.source]).size > maxEditFileBytes) throw new Error();
+			stagedEdit = {...stagedEdit, target};
+			await tick();
+			if (!controller.signal.aborted) document.getElementById('chat-input')?.focus();
+		} catch {
+			if (controller.signal.aborted) return;
+			cancelCardEdit();
+			toast.error($i18n.t('This file could not be read as bounded UTF-8 text.'));
+		}
+	};
+
+	const submitComposerPrompt = async (event: CustomEvent) => {
+		const submission = typeof event.detail === 'string' ? {prompt:event.detail} : event.detail;
+		const text = submission?.prompt;
+		if (typeof text !== 'string' || (!text && !files.length)) return;
+		const staged = stagedEdit;
+		if (staged) {
+			if (!staged.target || !text.trim()) return;
+			if (editBusy()) {
+				toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
+				return;
+			}
+			if (editInstructionTooLong(text)) {
+				toast.error($i18n.t('Describe the change in 16 KiB or less.'));
+				return;
+			}
+			return submitPrompt(text, {artifactEdit:{...staged.target, mode:'edit', instruction:text}, previewId:staged.previewId, selection:{native:null, tools:[]},
+				onAccepted:() => stagedEdit === staged && staged.owner === $chatId && staged.tip === history.currentId &&
+					!leavingChatPage() && !editBusy() && !files.length && !composerSelection.native && !composerSelection.tools.length});
+		}
+		const navigation = chatNavigation;
+		if (history.currentId) clearDraft();
+		await tick();
+		if (navigation !== chatNavigation) return;
+		return submitPrompt(text.replaceAll('\n\n', '\n'), {imageModeDisplay:submission.imageModeDisplay});
+	};
+
+	const onArtifactEdit = (event: Event) => {
+		const detail = (event as CustomEvent<ArtifactEditRequest>).detail;
+		const target = artifactEditTarget(detail?.target);
+		if (!target || target.mode || typeof detail.prompt !== 'string' || !detail.prompt.trim()) return;
+		const owner = $chatId, tip = history.currentId, navigation = chatNavigation;
+		if (!tip || installingHistory || loading || leavingChatPage() ||
+			!createMessagesList(history, tip).some(message => message.id === target.message_id)) return;
+		if (submittingPrompt || taskIds?.length || messageQueue.length || hasPendingPeer(history) || $activeChatIds.has(owner)) {
+			toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
+			return;
+		}
+		void submitPrompt(detail.prompt, { artifactEdit: target, previewId:detail.previewId, selection: {native:null, tools:[]},
+			onAccepted: () => owner === $chatId && tip === history.currentId && navigation === chatNavigation &&
+				!taskIds?.length && !hasPendingPeer(history) && !leavingChatPage() });
+	};
+
 	const submitPromptInternal = async (
 		userPrompt,
 		{
 			_raw = false,
 			features = null,
-			imageModeDisplay = undefined
-		}: { _raw?: boolean; features?: Record<string, any> | null; imageModeDisplay?: ImageModeDisplay } = {}
+			selection = composerSelection,
+			imageModeDisplay, queuedFiles, onAccepted, artifactEdit, previewId
+		}: SubmitOptions = {}
 	) => {
 		console.log('submitPrompt', userPrompt, $chatId);
 		normalizeExclusiveFeatureToggles();
 		// Keep the user's selected integration stable across asynchronous model
 		// checks and the route change performed when the first message is sent.
-		const requestFeatures = normalizeLearningRequestFeatures(snapshotVideoRequestFeatures(features ?? getFeatures(), $mobile));
+		const requestFeatures: Record<string, any> = artifactEdit ? { artifact_edit: true } : snapshotRequestFeatures(features ?? getFeatures(selection.native), $mobile, selection.native);
+		if (requestFeatures.artifact_edit && !checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
+		let requestFiles = artifactEdit ? [] : queuedFiles ?? files;
 		if (requestFeatures.stable_diffusion && requestFeatures.stable_diffusion_quality === 'qwen_image_2s') {
 			const mode = requestFeatures.stable_diffusion_mode_options?.mode ?? 'normal';
-			const error = imageModeSubmissionError(requestFeatures.stable_diffusion_mode_options ?? {mode:'normal'}, files);
+			const error = imageModeSubmissionError(requestFeatures.stable_diffusion_mode_options ?? {mode:'normal'}, requestFiles);
 			if (error) { toast.error($i18n.t(error)); return; }
-			if (imageModeIsSwap(mode)) { const slots = imageSwapSlots(files); files = [slots.base, ...slots.references]; }
+			if (imageModeIsSwap(mode)) { const slots = imageSwapSlots(requestFiles); requestFiles = [slots.base, ...slots.references]; }
 			userPrompt = imageModePrompt(mode, userPrompt);
 			if (imageModeDisplay?.mode !== mode || imageModeDisplay?.prompt !== userPrompt) imageModeDisplay = undefined;
 		} else {
 			imageModeDisplay = undefined;
 		}
 		if (requestFeatures.model3d_generation) {
-			if (!validModel3dViews(files)) {
+			if (!validModel3dViews(requestFiles)) {
 				toast.error($i18n.t(model3dViewError));
 				return;
 			}
 			if (!userPrompt.trim()) userPrompt = $i18n.t('Create 3D model');
-			files = labelModel3dViews(files);
+			requestFiles = labelModel3dViews(requestFiles);
 		}
 		const _selectedModels = selectedModels.map((modelId) =>
 			$models.map((m) => m.id).includes(modelId) ? modelId : ''
@@ -4155,9 +4293,9 @@
 			selectedModels = _selectedModels;
 		}
 
-		if (!userPrompt.trim() && !files.some((file) => file?.pastedText === true)) {
+		if (!userPrompt.trim() && !requestFiles.some((file) => file?.pastedText === true)) {
 			toast.error(
-				files.length > 0
+				requestFiles.length > 0
 					? 'Escreva uma mensagem para enviar o anexo.'
 					: $i18n.t('Please enter a prompt')
 			);
@@ -4174,8 +4312,8 @@
 
 
 		if (
-			files.length > 0 &&
-			files.filter((file) => file.type !== 'image' && file.status === 'uploading').length > 0
+			requestFiles.length > 0 &&
+			requestFiles.filter((file) => file.type !== 'image' && file.status === 'uploading').length > 0
 		) {
 			toast.error(
 				$i18n.t(`Oops! There are files still uploading. Please wait for the upload to complete.`)
@@ -4184,8 +4322,8 @@
 		}
 
 		if (
-			($config?.file?.max_count ?? null) !== null &&
-			files.length + chatFiles.length > $config?.file?.max_count
+			!artifactEdit && ($config?.file?.max_count ?? null) !== null &&
+			requestFiles.length + chatFiles.length > $config?.file?.max_count
 		) {
 			toast.error(
 				$i18n.t(`You can only chat with a maximum of {{maxCount}} file(s) at a time.`, {
@@ -4197,9 +4335,10 @@
 
 		// Check if there are pending tasks (more reliable than lastMessage.done)
 		if (taskIds !== null && taskIds.length > 0) {
+			if (artifactEdit || queuedFiles) return; // The queued item still belongs to the next idle turn.
 			if ($settings?.enableMessageQueue ?? true) {
 				// Queue the message
-				const _files = structuredClone(files);
+				const _files = structuredClone(requestFiles);
 				messageQueue = [
 					...messageQueue,
 					{
@@ -4207,10 +4346,12 @@
 						prompt: userPrompt,
 						files: _files,
 						features: requestFeatures,
+						selection: structuredClone(selection),
 						...(imageModeDisplay ? { imageModeDisplay } : {})
 					}
 				];
 				// Clear input
+				clearDraft($chatId);
 				messageInput?.setText('');
 				prompt = '';
 				files = [];
@@ -4225,24 +4366,30 @@
 		if (history?.currentId) {
 			const lastMessage = history.messages[history.currentId];
 
-			if (!lastMessage.content && (lastMessage.error || lastMessage.finish_reason === 'context_limit')) discardFailedContextTurn();
+			if (!artifactEdit && !lastMessage.content && (lastMessage.error || lastMessage.finish_reason === 'context_limit')) discardFailedContextTurn();
 		}
 
 		const requestChatId = $chatId;
 		const target = firstTarget();
 		if (!history.currentId && !standaloneMedia(requestFeatures) && resolveLocalModelSelection(target)) {
 			const draft = prompt, attachments = files;
-			const integration = JSON.stringify(integrationSelection(getFeatures(), selectedToolIds));
+			const integration = JSON.stringify(composerSelection);
 			if (!(await prepareFirstChat(target)) || requestChatId !== $chatId || history.currentId ||
 				firstTarget() !== target || draft !== prompt || attachments !== files ||
-				integration !== JSON.stringify(integrationSelection(getFeatures(), selectedToolIds))) return;
+				integration !== JSON.stringify(composerSelection)) return;
 		}
-		const _files = structuredClone(files);
+		const _files = structuredClone(requestFiles);
 		await prepareUserMessageImageLayout(_files);
 		if ($chatId !== requestChatId) return;
-		if (!history.currentId) clearDraft();
-		messageInput?.setText('');
-		prompt = '';
+		if (requestFeatures.artifact_edit && !checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
+		if (onAccepted && !onAccepted()) return;
+		if (artifactEdit?.mode === 'edit') cancelCardEdit();
+		if (!queuedFiles && (!artifactEdit || artifactEdit.mode === 'edit')) {
+			clearDraft(history.currentId ? $chatId : null);
+			messageInput?.setText('');
+			prompt = '';
+			files = [];
+		}
 
 		const messages = createMessagesList(history, history.currentId);
 
@@ -4253,24 +4400,19 @@
 					(item.type === 'file' && !(item?.content_type ?? '').startsWith('image/'))
 			)
 		);
-		chatFiles = chatFiles.filter(
-			// Remove duplicates
-			(item, index, array) =>
-				array.findIndex((i) => JSON.stringify(i) === JSON.stringify(item)) === index
-		);
-
-		files = [];
-		messageInput?.setText('');
+		chatFiles = uniqueChatAttachments(chatFiles);
 
 		// Create user message
 		let userMessageId = uuidv4();
 		let userMessage = {
 			id: userMessageId,
-			composerIntegration: integrationSelection(requestFeatures, selectedToolIds),
+			composerIntegration: structuredClone(selection),
 			parentId: messages.length !== 0 ? messages.at(-1).id : null,
 			childrenIds: [],
 			role: 'user',
 			content: userPrompt,
+			...(artifactEdit ? { artifact_edit: artifactEdit, artifact_edit_owner: userMessageId } : {}),
+			...(artifactEdit && previewId ? { artifact_edit_preview_id: previewId } : {}),
 			...(requestFeatures.guided_learning ? { guided_learning: true } : {}),
 			...(imageModeDisplay ? { image_mode_display: imageModeDisplay } : {}),
 			...(requestFeatures.model3d_generation || (standaloneMedia(requestFeatures) && !selectedModels.some(Boolean)) ? {standalone_media_features:structuredClone(requestFeatures)} : {}),
@@ -4293,9 +4435,7 @@
 		const chatInput = document.getElementById('chat-input');
 		chatInput?.focus();
 
-		saveSessionSelectedModels();
-
-		await sendMessage(history, userMessageId, { newChat: true, features: requestFeatures });
+		return sendMessage(history, userMessageId, { features: requestFeatures });
 	};
 
 	const sendMessage = async (
@@ -4305,13 +4445,11 @@
 			messages = null,
 			modelId = null,
 			modelIdx = null,
-			newChat = false,
 			features = null
 		}: {
 			messages?: any[] | null;
 			modelId?: string | null;
 			modelIdx?: number | null;
-			newChat?: boolean;
 			features?: Record<string, any> | null;
 		} = {}
 	) => {
@@ -4319,9 +4457,19 @@
 		// before the request is sent. Freeze the selected integration beforehand.
 		normalizeExclusiveFeatureToggles();
 		const savedLearning = _history.messages[parentId]?.guided_learning ? { guided_learning: true } : null;
-		const requestFeatures = normalizeLearningRequestFeatures(snapshotVideoRequestFeatures(features ?? savedLearning ?? _history.messages[parentId]?.standalone_media_features ?? _history.messages[parentId]?.video_generation_features ?? getFeatures(), $mobile));
-		let _chatId = JSON.parse(JSON.stringify($chatId));
-		_history = structuredClone(_history);
+		const parent = _history.messages[parentId];
+		if (parent?.composerIntegration?.native === 'project_agent') {
+			toast.error($i18n.t('Select a file to edit.'));
+			return;
+		}
+		const selection = replaySelection(parent, composerSelection);
+		const requestFeatures: Record<string, any> = parent?.artifact_edit && ownedArtifactEdit(parent) ? { artifact_edit: true } :
+			snapshotRequestFeatures(features ?? savedLearning ?? parent?.standalone_media_features ??
+			parent?.video_generation_features ?? getFeatures(selection.native), $mobile, selection.native);
+		let _chatId = $chatId;
+		const navigation = chatNavigation;
+		const view = history;
+		const current = () => navigation === chatNavigation && view === history && $chatId === _chatId && !leavingChatPage();
 
 		const responseMessageIds: Record<PropertyKey, string> = {};
 		queueCheck++; // A lookup from the preceding turn must not replace the new task IDs.
@@ -4332,6 +4480,7 @@
 			: atSelectedModel !== undefined
 				? [atSelectedModel.id]
 				: selectedModels;
+		if (requestFeatures.artifact_edit && !checkProjectTargets(selectedModelIds)) return;
 		const media = standaloneMedia(requestFeatures);
 		if (media) {
 			selectedModelIds = selectedModelIds.filter(Boolean);
@@ -4354,6 +4503,7 @@
 					role: 'assistant',
 					content: '',
 					...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures), pending_video_admission: true } : {}),
+					...(requestFeatures.artifact_edit ? { artifact_edit: true } : {}),
 					token_usage_eligible: !(requestFeatures.stable_diffusion || requestFeatures.video_generation || requestFeatures?.model3d_generation),
 					done: false,
 					model: model.id,
@@ -4384,6 +4534,7 @@
 		history = history;
 
 		if (initialResponseMessageId) {
+			if (!media) saveSessionSelectedModels(selectedModelIds);
 			recordIntegrationUse($user?.id, requestFeatures);
 			if (requestFeatures?.stable_diffusion || requestFeatures?.video_generation || requestFeatures?.model3d_generation) {
 				await anchorVisualMediaGeneration(parentId, initialResponseMessageId);
@@ -4398,23 +4549,34 @@
 			}
 		}
 
-		// Create new chat if newChat is true and first user message
-		if (newChat && _history.messages[_history.currentId].parentId === null) {
-			_chatId = await initChatHandler(_history);
-		}
-
+		if (!current()) return;
 		_history = structuredClone(history);
-		// Save chat after all messages have been created
-		await saveChatHandler(_chatId, _history);
+		// Inference and socket events need the committed chat and all response placeholders.
+		const savedId = await saveChatHandler(_chatId, _history);
+		if (!savedId) {
+			if (current()) {
+				for (const id of responseMessageOrder) {
+					if (!history.messages[id]) continue;
+					Object.assign(history.messages[id], { done: true, error: { content: $i18n.t('Failed to save conversation') } });
+					releaseGeneratingMessageAnchor(id);
+				}
+				history = history;
+			}
+			return;
+		}
+		_chatId = savedId;
+		// An edit queued during this save must not overwrite the first streamed tokens.
+		await pendingChatWrite(savedId);
+		if (!current()) return;
 
-		await Promise.all(
+		const submitted = await Promise.all(
 			selectedModelIds.map(async (modelId, _modelIdx) => {
 				console.log('modelId', modelId);
 				const model = resolveTarget(modelId);
 
 				if (model) {
 					// If there are image files, check if model is vision capable unless an image tool owns the request.
-					const hasImages = createMessagesList(_history, parentId).some((message) =>
+					const hasImages = !requestFeatures.artifact_edit && createMessagesList(_history, parentId).some((message) =>
 						message.files?.some(
 							(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
 						)
@@ -4437,37 +4599,30 @@
 						responseMessageIds[`${modelId}-${modelIdx ? modelIdx : _modelIdx}`];
 					const chatEventEmitter = await getChatEventEmitter(model.id, _chatId);
 
-					await sendMessageSocket(
-						model,
-						messages && messages.length > 0
-							? messages
-							: createMessagesList(_history, responseMessageId),
-						_history,
-						responseMessageId,
-						_chatId,
-						requestFeatures
-					);
-
-					if (chatEventEmitter) clearInterval(chatEventEmitter);
+					try {
+						if (!current() || !view.messages[responseMessageId]) return;
+						return await sendMessageSocket(
+							model,
+							requestFeatures.artifact_edit ? [parent] : messages && messages.length > 0
+								? messages
+								: createMessagesList(_history, responseMessageId),
+							_history,
+							responseMessageId,
+							_chatId,
+							requestFeatures
+						);
+					} finally {
+						if (chatEventEmitter) clearInterval(chatEventEmitter);
+					}
 				} else {
 					toast.error($i18n.t(`Model {{modelId}} not found`, { modelId }));
 				}
 			})
 		);
-
-		currentChatPage.set(1);
-		chats.set(await getChatList(localStorage.token, $currentChatPage));
+		return submitted.some(Boolean);
 	};
 
-	const getFeatures = () => {
-		const effectiveDeepSearchEnabled =
-			deepSearchEnabled &&
-			!webSearchEnabled &&
-			!learningEnabled &&
-			!stableDiffusionEnabled &&
-			!musicGenerationEnabled &&
-			!videoGenerationEnabled &&
-			selectedToolIds.length === 0;
+	const getFeatures = (native: ChatIntegrationId | null = composerSelection.native): Record<string, any> => {
 
 		let features: Record<string, any> = {};
 
@@ -4477,27 +4632,19 @@
 				web_search:
 					$config?.features?.enable_web_search &&
 					($user?.role === 'admin' || $user?.permissions?.features?.web_search)
-						? webSearchEnabled || effectiveDeepSearchEnabled
+						? native === 'web_search' || native === 'deep_search'
 						: false,
 				deep_search:
 					$config?.features?.enable_web_search &&
 					($user?.role === 'admin' || $user?.permissions?.features?.web_search)
-						? effectiveDeepSearchEnabled
+						? native === 'deep_search'
 						: false,
-				guided_learning: learningEnabled,
-				file_generation:
-					fileGenerationEnabled &&
-					!webSearchEnabled &&
-					!model3dEnabled &&
-					!learningEnabled &&
-					!deepSearchEnabled &&
-					!stableDiffusionEnabled &&
-					!musicGenerationEnabled &&
-					!videoGenerationEnabled,
+				guided_learning: native === 'guided_learning',
+				file_generation: native === 'file_generation',
 				stable_diffusion:
 					$config?.features?.enable_stable_diffusion &&
 					($user?.role === 'admin' || $user?.permissions?.features?.stable_diffusion)
-						? stableDiffusionEnabled
+						? native === 'stable_diffusion'
 						: false,
 				stable_diffusion_quality: stableDiffusionQuality,
 				stable_diffusion_style: stableDiffusionStyle,
@@ -4512,14 +4659,14 @@
 				music_generation:
 					$config?.features?.enable_music_generation &&
 					($user?.role === 'admin' || $user?.permissions?.features?.music_generation)
-						? musicGenerationEnabled
+						? native === 'music_generation'
 						: false,
-				model3d_generation: model3dEnabled && $user?.role === 'admin' && !!$config?.features?.enable_model3d_generation,
-				...(model3dEnabled ? {model3d_quality: model3dQuality} : {}),
+				model3d_generation: native === 'model3d_generation' && $user?.role === 'admin' && !!$config?.features?.enable_model3d_generation,
+				...(native === 'model3d_generation' ? {model3d_quality: model3dQuality} : {}),
 				video_generation:
 					$config?.features?.enable_video_generation &&
 					($user?.role === 'admin' || $user?.permissions?.features?.video_generation)
-						? videoGenerationEnabled
+						? native === 'video_generation'
 						: false,
 				video_generation_model: normalizeVideoGenerationModel(videoGenerationModel),
 				video_generation_resolution: $mobile ? '352p' : videoGenerationResolution,
@@ -4686,7 +4833,15 @@
 				history.messages[responseMessageId].context_window = requestContextWindow;
 			}
 		}
-		const effectiveRequestFeatures = normalizeLearningRequestFeatures(snapshotVideoRequestFeatures(requestFeatures ?? getFeatures(), $mobile));
+		const selection = replaySelection(userMessage, composerSelection, responseMessage);
+		const edit = userMessage?.artifact_edit ? ownedArtifactEdit(userMessage) : undefined;
+		const effectiveRequestFeatures: Record<string, any> = edit ? { artifact_edit: true } : snapshotRequestFeatures(requestFeatures ?? getFeatures(selection.native), $mobile, selection.native);
+		if (effectiveRequestFeatures.artifact_edit && !checkProjectTargets([model.id])) {
+			Object.assign(responseMessage, { done: true, error: { content: $i18n.t(projectAgentLocalOnly) } });
+			history.messages[responseMessageId] = responseMessage;
+			releaseGeneratingMessageAnchor(responseMessageId);
+			return;
+		}
 		const isVisualMediaRequest = Boolean(
 			effectiveRequestFeatures?.stable_diffusion || effectiveRequestFeatures?.video_generation || effectiveRequestFeatures?.model3d_generation
 		);
@@ -4719,29 +4874,19 @@
 			await chatId.set(_chatId);
 		}
 
-		const chatMessageFiles = _messages
-			.filter((message) => message.files)
-			.flatMap((message) => message.files);
-
-		// Filter chatFiles to only include files that are in the chatMessageFiles
-		chatFiles = chatFiles.filter((item) => {
-			const fileExists = chatMessageFiles.some((messageFile) => messageFile.id === item.id);
-			return fileExists;
-		});
-
-		let files = structuredClone(chatFiles);
-		files.push(
+		const branchFileIds = new Set();
+		for (const message of _messages) {
+			for (const file of message.files ?? []) branchFileIds.add(file.id);
+		}
+		if (!edit) chatFiles = chatFiles.filter(item => branchFileIds.has(item.id));
+		const files = edit ? [] : structuredClone(uniqueChatAttachments([
+			...chatFiles,
 			...(userMessage?.files ?? []).filter(
 				(item) =>
 					['doc', 'text', 'note', 'chat', 'collection'].includes(item.type) ||
 					(item.type === 'file' && !(item?.content_type ?? '').startsWith('image/'))
 			)
-		);
-		// Remove duplicates
-		files = files.filter(
-			(item, index, array) =>
-				array.findIndex((i) => JSON.stringify(i) === JSON.stringify(item)) === index
-		);
+		]));
 
 		if (effectiveRequestFeatures?.music_generation) {
 			await anchorMusicGeneration(userMessage.id, responseMessageId);
@@ -4763,7 +4908,7 @@
 		await tick();
 
 		let userLocation;
-		if (!effectiveRequestFeatures.guided_learning && $settings?.userLocation) {
+		if (!edit && !effectiveRequestFeatures.guided_learning && $settings?.userLocation) {
 			userLocation = await getAndUpdateUserLocation(localStorage.token).catch((err) => {
 				console.error(err);
 				return undefined;
@@ -4772,7 +4917,7 @@
 
 		const stream = $settings?.streamResponse ?? true;
 
-		let messages = [
+		let messages = edit ? [{ role: 'user', content: userMessage.content }] : [
 			params?.system || $settings.system
 				? {
 						role: 'system',
@@ -4792,9 +4937,15 @@
 				const imageFiles = (message?.files ?? []).filter(
 					(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
 				);
+				// Temporary chats have no stored branch from which to recover earlier pastes.
+				const pasteRefs = message.role === 'user' && !effectiveRequestFeatures?.file_generation
+					? (message.files ?? []).filter((file) => file.pastedText && file.id)
+						.map(({ id, context, _contextManuallySet }) => ({ id, type: 'file', pastedText: true, context, _contextManuallySet }))
+					: [];
 
 				return {
 					role: message.role,
+					...(pasteRefs.length ? { files: pasteRefs } : {}),
 					...(continuing && idx === arr.length - 1 && message.output ? { output: message.output } : {}),
 					...(message.role === 'user' && imageFiles.length > 0
 						? {
@@ -4821,7 +4972,7 @@
 		const toolIds = [];
 		const toolServerIds = [];
 
-		for (const toolId of selectedToolIds) {
+		for (const toolId of selection.tools) {
 			if (toolId.startsWith('direct_server:')) {
 				let serverId = toolId.replace('direct_server:', '');
 				// Check if serverId is a number
@@ -4849,7 +5000,7 @@
 		}
 
 		// Strip skill mentions from message content
-		if (skillIds.length > 0) {
+		if (!edit && skillIds.length > 0) {
 			messages = messages.map((message) => {
 				if (typeof message.content === 'string') {
 					return {
@@ -4880,7 +5031,8 @@
 				stream: stream,
 				model: model.id,
 				messages: messages,
-				params: {
+				...(edit ? { artifact_edit: {...edit, ...editPreviewContext(_history, userMessage, edit)} } : {}),
+				params: edit ? {} : {
 					...$settings?.params,
 					...params,
 					...(currentModelsUseLlamaCpp()
@@ -4888,7 +5040,8 @@
 								reasoning_mode: thinkingEnabled ? 'reasoning' : 'quick',
 								context_compaction: getContextCompactionPreference(),
 								reasoning_extended: thinkingExtendedEnabled,
-								reasoning_unlimited: thinkingUnlimitedEnabled
+								reasoning_unlimited: thinkingUnlimitedEnabled,
+								reasoning_maximum: thinkingMaximumEnabled
 							}
 						: currentModelsExplicitlyToggleReasoning()
 							? { reasoning_extended: thinkingExtendedEnabled }
@@ -4903,10 +5056,10 @@
 
 				files: (files?.length ?? 0) > 0 ? files : undefined,
 
-				tool_ids: toolIds.length > 0 ? toolIds : undefined,
-				skill_ids: skillIds.length > 0 ? skillIds : undefined,
-				terminal_id: effectiveRequestFeatures.guided_learning ? undefined : activeTerminalId ?? undefined,
-				tool_servers: effectiveRequestFeatures.guided_learning ? [] : [
+				tool_ids: !effectiveRequestFeatures.artifact_edit && toolIds.length > 0 ? toolIds : undefined,
+				skill_ids: !effectiveRequestFeatures.artifact_edit && skillIds.length > 0 ? skillIds : undefined,
+				terminal_id: effectiveRequestFeatures.artifact_edit || effectiveRequestFeatures.guided_learning ? undefined : activeTerminalId ?? undefined,
+				tool_servers: effectiveRequestFeatures.artifact_edit || effectiveRequestFeatures.guided_learning ? [] : [
 					...($toolServers ?? []).filter(
 						(server, idx) => toolServerIds.includes(idx) || toolServerIds.includes(server?.id)
 					),
@@ -4914,22 +5067,22 @@
 					...($terminalServers ?? []).filter((t) => !t.id)
 				],
 				features: effectiveRequestFeatures,
-				variables: {
+				variables: edit ? { '{{USER_LANGUAGE}}': $i18n.language } : {
 					...getPromptVariables(
 						$user?.name,
 						$settings?.userLocation ? userLocation : undefined,
 						$user?.email
 					)
 				},
-				model_item: $models.find((m) => m.id === model.id),
+				model_item: edit ? undefined : $models.find((m) => m.id === model.id),
 
 				session_id: socketId,
 				chat_id: _chatId,
 
 				id: responseMessageId,
 				parent_id: userMessage?.id ?? null,
-				parent_message: userMessage,
-				...(continuing ? { continue_response: true, continuation_content: responseMessage.content } : {}),
+				parent_message: userMessage?.artifact_edit ? { id: userMessage.id, role: 'user', content: userMessage.content } : userMessage,
+				...(continuing && !edit ? { continue_response: true, continuation_content: responseMessage.content } : {}),
 
 				background_tasks: {
 					...(!$temporaryChatEnabled &&
@@ -4953,12 +5106,16 @@
 						}
 					: {})
 			};
-		const res = await Promise.resolve(profile).then(local_load_profile => pending.stopped ? null : generateOpenAIChatCompletion(
-			localStorage.token,
-			{ ...body, local_load_profile },
-			`${NEVEAI_BASE_URL}/api`,
-			() => !pending.stopped && (_chatId !== $chatId || history.messages[responseMessageId]?.done === false)
-		)).catch(async (error) => {
+		const res = await Promise.resolve(profile).then(local_load_profile => {
+			if (pending.stopped) return null;
+			if (effectiveRequestFeatures.artifact_edit && !projectAgentTargetsAllowed([model.id], $models)) throw new Error($i18n.t(projectAgentLocalOnly));
+			return generateOpenAIChatCompletion(
+				localStorage.token,
+				{ ...body, local_load_profile },
+				`${NEVEAI_BASE_URL}/api`,
+				() => !pending.stopped && (_chatId !== $chatId || history.messages[responseMessageId]?.done === false)
+			);
+		}).catch(async (error) => {
 			if (_chatId !== $chatId || pending.stopped) return null;
 			console.log(error);
 
@@ -5018,6 +5175,7 @@
 		} else {
 			scheduleScrollStateUpdate({ updateAutoScroll: !anchoredGeneratingMessageId });
 		}
+		return !!res && !res.error;
 	};
 
 	const handleOpenAIError = async (error, responseMessage) => {
@@ -5117,11 +5275,14 @@
 	};
 
 	const submitMessage = async (parentId, prompt) => {
+		const selection = structuredClone(composerSelection);
+
 		let userPrompt = prompt;
 		let userMessageId = uuidv4();
 
 		let userMessage = {
 			id: userMessageId,
+			composerIntegration: selection,
 			parentId: parentId,
 			childrenIds: [],
 			role: 'user',
@@ -5147,6 +5308,8 @@
 
 	const regenerateResponse = async (message, suggestionPrompt = null) => {
 		console.log('regenerateResponse');
+		const view = history;
+		const owner = $chatId;
 
 		if (history.currentId) {
 			let userMessage = history.messages[message.parentId];
@@ -5165,6 +5328,9 @@
 					toast.error($i18n.t(`Model {{modelId}} not found`, { modelId }));
 					return;
 				}
+				const selection = replaySelection(userMessage, composerSelection, message);
+				if (isProjectAgentTurn(userMessage, message)) return;
+				if (userMessage.artifact_edit && ownedArtifactEdit(userMessage) && !checkProjectTargets([model.id])) return;
 
 				const videoRequestFeatures = getVideoGenerationFeatures(message) ?? getVideoGenerationFeatures(userMessage);
 				const generatedAction = userMessage.standalone_media_features?.model3d_generation || message?.statusHistory?.some((status: any) => status.action === 'model3d_generation')
@@ -5181,135 +5347,89 @@
 					toast.error($i18n.t(model3dViewError));
 					return;
 				}
-				const previousMediaState = {
-					stableDiffusionEnabled,
-					musicGenerationEnabled,
-					videoGenerationEnabled,
-					model3dEnabled,
-					stableDiffusionQuality,
-					videoGenerationModel,
-					stableDiffusionStyle,
-					stableDiffusionResolution,
-					stableDiffusionModeOptions,
-					videoGenerationResolution,
-					videoGenerationDuration,
-					videoGenerationAspectRatio
+				const original = message.statusHistory?.find(s => s.action === generatedAction);
+				const savedMedia = media?.id === modelId || userMessage.standalone_media_features?.model3d_generation
+					? userMessage.standalone_media_features : null;
+				const requestFeatures: Record<string, any> = userMessage.artifact_edit && ownedArtifactEdit(userMessage) ? { artifact_edit: true } : snapshotRequestFeatures(
+					userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } :
+					savedMedia ?? videoRequestFeatures ?? getFeatures(generatedAction ?? selection.native), $mobile, selection.native);
+				if (generatedAction === 'model3d_generation') {
+					requestFeatures.model3d_quality = normalizeModel3dQuality(original?.quality ?? requestFeatures.model3d_quality);
+				} else if (!savedMedia && generatedAction === 'stable_diffusion') {
+					if (['qwen_image_2s', 'qwen_image_2_1_official'].includes(original?.quality)) requestFeatures.stable_diffusion_quality = original.quality;
+					requestFeatures.stable_diffusion_style = original?.style ?? stableDiffusionStyle;
+					requestFeatures.stable_diffusion_resolution = original?.resolution ?? requestFeatures.stable_diffusion_resolution;
+					if (requestFeatures.stable_diffusion_quality === 'qwen_image_2s') requestFeatures.stable_diffusion_mode_options = original?.mode_options ?? { mode: 'normal' };
+					else delete requestFeatures.stable_diffusion_mode_options;
+				}
+
+				stopContentFlush(message.id);
+
+				const responseMessage = {
+					...history.messages[message.id],
+					...(modelId === legacyLearningId ? { model: model.id, modelName: model.name, selectedModelId: model.id } : {}),
+					...(generatedAction === 'video_generation' ? { video_generation_features: structuredClone(requestFeatures) } : {}),
+					content: '',
+					done: false,
+					generationInterrupted: false,
+					error: undefined,
+					files: undefined,
+					sources: undefined,
+					citations: undefined,
+					usage: undefined,
+					output: undefined,
+					originalContent: undefined,
+					lastSentence: undefined,
+					statusHistory: undefined,
+					...(requestFeatures.artifact_edit ? { artifact_edit: true } : {}),
+					timestamp: Math.floor(Date.now() / 1000)
 				};
 
-				if (generatedAction) {
-					stableDiffusionEnabled = generatedAction === 'stable_diffusion';
-					musicGenerationEnabled = generatedAction === 'music_generation';
-					videoGenerationEnabled = generatedAction === 'video_generation';
-					model3dEnabled = generatedAction === 'model3d_generation';
-					if (generatedAction === 'stable_diffusion') {
-						const generatedQuality = message?.statusHistory?.find(
-							(status: any) => status.action === 'stable_diffusion'
-						)?.quality;
-						if (['qwen_image_2s', 'qwen_image_2_1_official'].includes(generatedQuality)) {
-							stableDiffusionQuality = generatedQuality;
-						}
-						stableDiffusionStyle =
-							message?.statusHistory?.find((status: any) => status.action === 'stable_diffusion')
-								?.style ?? stableDiffusionStyle;
-						stableDiffusionResolution =
-							message?.statusHistory?.find((status: any) => status.action === 'stable_diffusion')
-								?.resolution ?? stableDiffusionResolution;
-						stableDiffusionModeOptions = message?.statusHistory?.find((status: any) => status.action === 'stable_diffusion')?.mode_options ?? { mode: 'normal' };
-					}
-					if (generatedAction === 'video_generation') {
-						videoGenerationModel = normalizeVideoGenerationModel(videoRequestFeatures?.video_generation_model);
-						const videoStatus = message?.statusHistory?.find(
-							(status: any) => status.action === 'video_generation'
-						);
-						videoGenerationResolution = videoRequestFeatures?.video_generation_resolution ?? videoStatus?.resolution ?? videoGenerationResolution;
-						videoGenerationDuration = videoRequestFeatures?.video_generation_duration ?? videoStatus?.duration ?? videoGenerationDuration;
-						videoGenerationAspectRatio = videoRequestFeatures?.video_generation_aspect_ratio ?? videoStatus?.aspect_ratio ?? videoGenerationAspectRatio;
-					}
+				history.messages[message.id] = responseMessage;
+				history.currentId = message.id;
+				history = history;
+
+				await tick();
+				if (generatedAction === 'stable_diffusion' || generatedAction === 'video_generation' || generatedAction === 'model3d_generation') {
+					await anchorVisualMediaGeneration(userMessage.id, message.id);
+				} else if (generatedAction === 'music_generation') {
+					await anchorMusicGeneration(userMessage.id, message.id);
+				} else {
+					await anchorGeneratingMessageTop(userMessage.id, message.id, {
+						topOffset: USER_MESSAGE_ANCHOR_TOP_OFFSET_PX,
+						stabilizeAcrossFrames: false
+					});
 				}
-
-				const mediaRequestFeatures = userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } : (media?.id===modelId || userMessage.standalone_media_features?.model3d_generation) ? structuredClone(userMessage.standalone_media_features) :
-					generatedAction === 'model3d_generation' || generatedAction === 'video_generation' || (generatedAction === 'stable_diffusion' && stableDiffusionQuality === 'qwen_image_2s')
-						? structuredClone(getFeatures()) : null;
-				if (mediaRequestFeatures && generatedAction === 'model3d_generation') {
-					const original = message.statusHistory?.find((s) => s.action === generatedAction);
-					mediaRequestFeatures.model3d_quality = normalizeModel3dQuality(original?.quality ?? userMessage.standalone_media_features?.model3d_quality);
-				}
-				try {
-
-					stopContentFlush(message.id);
-
-					const responseMessage = {
-						...history.messages[message.id],
-						...(modelId === legacyLearningId ? { model: model.id, modelName: model.name, selectedModelId: model.id } : {}),
-						...(generatedAction === 'video_generation' ? { video_generation_features: structuredClone(mediaRequestFeatures) } : {}),
-						content: '',
-						done: false,
-						generationInterrupted: false,
-						error: undefined,
-						files: undefined,
-						sources: undefined,
-						citations: undefined,
-						usage: undefined,
-						output: undefined,
-						originalContent: undefined,
-						lastSentence: undefined,
-						statusHistory: undefined,
-						timestamp: Math.floor(Date.now() / 1000)
-					};
-
-					history.messages[message.id] = responseMessage;
-					history.currentId = message.id;
-					history = history;
-
-					await tick();
-					if (generatedAction === 'stable_diffusion' || generatedAction === 'video_generation' || generatedAction === 'model3d_generation') {
-						await anchorVisualMediaGeneration(userMessage.id, message.id);
-					} else if (generatedAction === 'music_generation') {
-						await anchorMusicGeneration(userMessage.id, message.id);
-					} else {
-						await anchorGeneratingMessageTop(userMessage.id, message.id, {
-							topOffset: USER_MESSAGE_ANCHOR_TOP_OFFSET_PX,
-							stabilizeAcrossFrames: false
-						});
+				if (view !== history || owner !== $chatId || leavingChatPage()) return;
+				const savedId = await saveChatHandler(owner, history);
+				if (!savedId) {
+					if (view === history && owner === $chatId && !leavingChatPage()) {
+						history.messages[message.id] = message;
+						releaseGeneratingMessageAnchor(message.id);
 					}
-					await saveChatHandler($chatId, history);
-
-					const chatEventEmitter = await getChatEventEmitter(model.id, $chatId);
-					const _history = structuredClone(history);
-
-					await sendMessageSocket(
-						model,
-						createMessagesList(_history, message.id),
-						_history,
-						message.id,
-						$chatId,
-						mediaRequestFeatures
-					);
-
-					if (chatEventEmitter) clearInterval(chatEventEmitter);
-
-					currentChatPage.set(1);
-					chats.set(await getChatList(localStorage.token, $currentChatPage));
 					return;
-				} finally {
-					if (generatedAction) {
-						stableDiffusionEnabled = previousMediaState.stableDiffusionEnabled;
-						musicGenerationEnabled = previousMediaState.musicGenerationEnabled;
-						videoGenerationEnabled = previousMediaState.videoGenerationEnabled;
-						model3dEnabled = previousMediaState.model3dEnabled;
-						videoGenerationModel = previousMediaState.videoGenerationModel;
-						stableDiffusionQuality = previousMediaState.stableDiffusionQuality;
-						stableDiffusionStyle = previousMediaState.stableDiffusionStyle;
-						stableDiffusionResolution = previousMediaState.stableDiffusionResolution;
-						stableDiffusionModeOptions = previousMediaState.stableDiffusionModeOptions;
-						videoGenerationResolution = previousMediaState.videoGenerationResolution;
-						videoGenerationDuration = previousMediaState.videoGenerationDuration;
-						videoGenerationAspectRatio = previousMediaState.videoGenerationAspectRatio;
-					}
 				}
+				await pendingChatWrite(savedId);
+				if (view !== history || savedId !== $chatId || leavingChatPage()) return;
+				const _history = structuredClone(history);
+				const chatEventEmitter = await getChatEventEmitter(model.id, savedId);
+				try {
+					if (view !== history || savedId !== $chatId || leavingChatPage()) return;
+					await sendMessageSocket(
+						model, createMessagesList(_history, message.id), _history,
+						message.id, savedId, requestFeatures
+					);
+				} finally {
+					if (chatEventEmitter) clearInterval(chatEventEmitter);
+				}
+				return;
 			}
 
 
+			if (isProjectAgentTurn(userMessage, message) || ownedArtifactEdit(userMessage)) {
+				await submitMessage(message.id, suggestionPrompt);
+				return;
+			}
 			await sendMessage(history, userMessage.id, {
 				...(message.model === legacyLearningId ? { features: { guided_learning: true } } : {}),
 				...(suggestionPrompt
@@ -5344,7 +5464,11 @@
 			const model = $models.find((m) => m.id === (legacyLesson ? selectedModels[0] : responseMessage.selectedModelId ?? responseMessage.model));
 
 			if (model) {
-
+				const parent = history.messages[responseMessage.parentId];
+				const selection = replaySelection(parent, composerSelection, responseMessage);
+				if (isProjectAgentTurn(parent, responseMessage)) return;
+				if (parent?.artifact_edit && ownedArtifactEdit(parent) && !checkProjectTargets([model.id])) return;
+				const requestFeatures = legacyLesson || parent?.guided_learning ? { guided_learning: true } : getFeatures(selection.native);
 				anchorContinuingMessage(responseMessage.id);
 				if (legacyLesson) Object.assign(responseMessage, { model: model.id, modelName: model.name, selectedModelId: model.id });
 				responseMessage.generationInterrupted = false;
@@ -5358,7 +5482,7 @@
 					history,
 					responseMessage.id,
 					_chatId,
-					legacyLesson || history.messages[responseMessage.parentId]?.guided_learning ? { guided_learning: true } : null,
+					requestFeatures,
 					true
 				);
 			} else {
@@ -5374,6 +5498,7 @@
 	const mergeResponses = async (messageId, responses, _chatId) => {
 		console.log('mergeResponses', messageId, responses);
 		const message = history.messages[messageId];
+		if (isProjectAgentTurn(history.messages[message.parentId], message)) return;
 		const mergedResponse = {
 			status: true,
 			content: ''
@@ -5460,68 +5585,90 @@
 		return title.length > 100 ? `${title.slice(0, 100)}...` : title;
 	};
 
-	const initChatHandler = async (history) => {
-		let _chatId = $chatId;
+	const leavingChatPage = () => !!$navigating && $navigating.to?.url.pathname !== window.location.pathname;
 
-		if (!$temporaryChatEnabled) {
-			const initialTitle = getInitialChatTitle(history) || $i18n.t('New Chat');
-
-			chat = await createNewChat(
-				localStorage.token,
-				{
-					id: _chatId,
-					title: initialTitle,
-					models: selectedModels,
-					system: $settings.system ?? undefined,
-					params: params,
-					history: history,
-					messages: createMessagesList(history, history.currentId),
-					tags: [],
-					timestamp: Date.now()
-				},
-				$selectedFolder?.id
-			);
-
-			_chatId = chat.id;
-			displayedChatId = _chatId;
-			integrationOwner = _chatId;
-			await chatId.set(_chatId);
-
-			window.history.replaceState(history.state, '', `/c/${_chatId}`);
-
-			await tick();
-
-			await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			currentChatPage.set(1);
-
-			selectedFolder.set(null);
-		} else {
-			_chatId = `local:${$socket?.id}`; // Use socket id for temporary chat
-			await chatId.set(_chatId);
+	const persistSnapshot = async (id: string | null, snapshot, folderId?: string | null, messages?: any[]) => {
+		const token = localStorage.token;
+		const before = $chats?.find(row => row.id === id);
+		const saved = await saveChatSnapshot(token, id, snapshot, folderId, messages);
+		if (token === localStorage.token) {
+			try {
+				const next = applyChatReceipt($chats, saved, $currentChatPage, before);
+				if (next !== $chats) chats.set(next);
+			} catch (error) {
+				console.warn('Could not update the sidebar after saving chat', error);
+			}
 		}
-		await tick();
-
-		return _chatId;
+		return saved;
 	};
 
-	const saveChatHandler = async (_chatId, history) => {
-		if ($chatId == _chatId) {
-			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
-					models: selectedModels,
-					history: history,
-					messages: createMessagesList(history, history.currentId),
-					params: params,
-					files: chatFiles
-				});
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
+	const initChatHandler = async (snapshot) => {
+		const view = history, owner = $chatId, navigation = chatNavigation;
+		const folder = $selectedFolder?.id;
+		const temporary = !!$temporaryChatEnabled;
+		const token = localStorage.token;
+		const current = (id) => history === view && chatNavigation === navigation && $chatId === id &&
+			temporary === !!$temporaryChatEnabled && token === localStorage.token && !leavingChatPage();
+		let id: string;
+		if (temporary) {
+			id = `local:${$socket?.id}`;
+		} else {
+			const saved = await persistSnapshot(null, {
+				id: owner, title: getInitialChatTitle(snapshot) || $i18n.t('New Chat'),
+				models: selectedModels, system: $settings.system ?? undefined,
+				params, history: snapshot, files: chatFiles, tags: [], timestamp: Date.now()
+			}, folder);
+			if (!current(owner)) return null;
+			id = saved.id;
+			displayedChatId = integrationOwner = id;
+			window.history.replaceState(window.history.state, '', `/c/${id}`);
+			if ($selectedFolder?.id === folder) selectedFolder.set(null);
+		}
+		chatId.set(id);
+		await tick();
+		return current(id) ? id : null;
+	};
+
+	const creatingChats = new WeakMap<object, Promise<string | null>>();
+	const saveChatHandler = async (id, snapshot, messages?: any[]) => {
+		if ($chatId !== id || leavingChatPage()) return null;
+		const view = history, navigation = chatNavigation, token = localStorage.token;
+		const temporary = !!$temporaryChatEnabled;
+		const current = () => view === history && navigation === chatNavigation && token === localStorage.token &&
+			temporary === !!$temporaryChatEnabled && !leavingChatPage();
+		try {
+			let data = { models: selectedModels, history: snapshot, params, files: chatFiles };
+			if (!id) {
+				const pending = creatingChats.get(view);
+				if (!pending) {
+					const created = initChatHandler(snapshot);
+					creatingChats.set(view, created);
+					try { return await created; }
+					finally { creatingChats.delete(view); }
+				}
+				// A branch edit made during creation belongs to that new row, in call order.
+				({ data, messages } = structuredClone({ data, messages }));
+				id = await pending;
+				if (!id || !current() || id !== $chatId) return null;
 			}
+			if (!$temporaryChatEnabled) await persistSnapshot(id, data, undefined, messages);
+			return current() && $chatId === id ? id : null;
+		} catch (error) {
+			if (current() && $chatId === id) toast.error($i18n.t('Failed to save conversation'));
+			console.error('Failed to save chat', error);
+			return null;
 		}
 	};
 
 	const MAX_DRAFT_LENGTH = 5000;
 	let saveDraftTimeout: ReturnType<typeof setTimeout> | null = null;
+	let pendingDraft: (() => void) | null = null;
+	const flushDraft = () => {
+		if (saveDraftTimeout) clearTimeout(saveDraftTimeout);
+		saveDraftTimeout = null;
+		pendingDraft?.();
+		pendingDraft = null;
+	};
 
 	const saveDraft = async (draft, chatId = null) => {
 		if (saveDraftTimeout) {
@@ -5529,18 +5676,21 @@
 		}
 
 		if (draft.prompt !== null && draft.prompt.length < MAX_DRAFT_LENGTH) {
-			saveDraftTimeout = setTimeout(async () => {
-				await sessionStorage.setItem(
+			pendingDraft = () => {
+				sessionStorage.setItem(
 					`chat-input${chatId ? `-${chatId}` : ''}`,
 					JSON.stringify(draft)
 				);
-			}, 500);
+			};
+			saveDraftTimeout = setTimeout(flushDraft, 500);
 		} else {
+			pendingDraft = null;
 			sessionStorage.removeItem(`chat-input${chatId ? `-${chatId}` : ''}`);
 		}
 	};
 
 	const clearDraft = async (chatId = null) => {
+		pendingDraft = null;
 		if (saveDraftTimeout) {
 			clearTimeout(saveDraftTimeout);
 		}
@@ -5595,12 +5745,7 @@
 	class="relative h-screen max-h-[100dvh] w-full max-w-full flex flex-col dark:bg-black"
 	id="chat-container"
 >
-	{#if !loading}
-		<div
-			in:fade={{ duration: 50 }}
-			class="w-full h-full flex flex-col"
-			class:invisible={!loadedChatViewportReady}
-		>
+		<div class="w-full h-full flex flex-col">
 			{#if $selectedFolder && $selectedFolder?.meta?.background_image_url}
 				<div
 					class="absolute top-0 left-0 w-full h-full bg-cover bg-center bg-no-repeat"
@@ -5620,6 +5765,7 @@
 				>
 					<FilesOverlay show={dragged} />
 					<Navbar
+						pending={loading || !loadedChatViewportReady}
 						bind:this={navbarElement}
 						chat={{
 							id: $chatId,
@@ -5647,24 +5793,23 @@
 								const title =
 									messages.find((m) => m.role === 'user')?.content ?? $i18n.t('New Chat');
 
-								const savedChat = await createNewChat(
-									localStorage.token,
+								const view = history, navigation = chatNavigation, owner = $chatId;
+								const savedChat = await persistSnapshot(
+									null,
 									{
 										id: uuidv4(),
 										title: title.length > 50 ? `${title.slice(0, 50)}...` : title,
 										models: selectedModels,
 										params: params,
 										history: history,
-										messages: messages,
 										timestamp: Date.now()
 									},
 									null
 								);
 
-								if (savedChat) {
+								if (view === history && navigation === chatNavigation && owner === $chatId && $temporaryChatEnabled && !leavingChatPage()) {
 									temporaryChatEnabled.set(false);
 									chatId.set(savedChat.id);
-									chats.set(await getChatList(localStorage.token, $currentChatPage));
 
 									await goto(`/c/${savedChat.id}`);
 									toast.success($i18n.t('Conversation saved successfully'));
@@ -5676,8 +5821,10 @@
 						}}
 					/>
 
+					{#if !loading}
 					<div
 						id="chat-pane"
+						class:invisible={!loadedChatViewportReady}
 						class="relative flex flex-col flex-auto min-h-0 z-10 w-full @container {history?.currentId ? 'overflow-hidden' : 'overflow-auto'}"
 						style="overflow-anchor: none;"
 					>
@@ -5731,16 +5878,18 @@
 											{chatActionHandler}
 											{addMessages}
 											topPadding={true}
-											bottomPadding={files.length > 0 && !model3dEnabled && !imageModeOwnsAttachmentSpacing(stableDiffusionEnabled, stableDiffusionQuality, stableDiffusionModeOptions.mode)}
+											bottomPadding={(!!stagedEdit || files.length > 0) && !model3dEnabled && !imageModeOwnsAttachmentSpacing(stableDiffusionEnabled, stableDiffusionQuality, stableDiffusionModeOptions.mode)}
 											bottomSpacerHeight={generationBottomSpacerHeight}
 											{onSelect}
 										/>
 								</div>
 							</div>
 
-							<div inert={restoringComposer} class="chat-composer-overlay absolute inset-x-0 bottom-0 pb-2 z-10 w-full flex flex-col items-center">
+							<div inert={restoringComposer} class:artifact-split={$showArtifacts && $showControls} class="chat-composer-overlay absolute inset-x-0 bottom-0 pb-2 z-10 w-full flex flex-col items-center">
 								<MessageInput
 									bind:this={messageInput}
+									editTargetLabel={stagedEdit?.label}
+									onRemoveEditTarget={cancelCardEdit}
 									{history}
 									{taskIds}
 									{selectedModels}
@@ -5770,40 +5919,33 @@
 									onNativeIntegrationChange={setNativeIntegration}
 									bind:thinkingEnabled
 									bind:thinkingUnlimitedEnabled
+									bind:thinkingMaximumEnabled
 									bind:thinkingExtendedEnabled
 									bind:atSelectedModel
 									bind:showCommands
 									bind:dragged
 									{generating}
-									sendDisabled={!!firstChatPreparation}
+									sendDisabled={!!firstChatPreparation || (!!stagedEdit && !stagedEdit.target)}
 									{stopResponse}
 									{createMessagePair}
 									{onUpload}
 									{messageQueue}
 									onQueueSendNow={async (id) => {
 										const item = messageQueue.find((m) => m.id === id);
-										if (item) {
-											// Remove from queue
-											messageQueue = messageQueue.filter((m) => m.id !== id);
-											// Stop current generation first
-											await stopResponse();
-											await tick();
-											// Set files and submit
-											files = item.files;
-											await tick();
-											await submitPrompt(item.prompt, { features: item.features ?? null, imageModeDisplay: item.imageModeDisplay });
+										if (item && !sendingQueuedNow) {
+											queueCheck++;
+											sendingQueuedNow = true;
+											const owner = $chatId;
+											try {
+												await stopResponse();
+												await tick();
+												if (owner === $chatId && messageQueue.includes(item)) await sendQueuedPrompts([item]);
+											} finally {
+												sendingQueuedNow = false;
+											}
 										}
 									}}
-									onQueueEdit={(id) => {
-										const item = messageQueue.find((m) => m.id === id);
-										if (item) {
-											// Remove from queue
-											messageQueue = messageQueue.filter((m) => m.id !== id);
-											// Set files and restore prompt to input
-											files = item.files;
-											messageInput?.setText(item.prompt);
-										}
-									}}
+									onQueueEdit={editQueuedPrompt}
 									onQueueDelete={(id) => {
 										messageQueue = messageQueue.filter((m) => m.id !== id);
 									}}
@@ -5812,15 +5954,7 @@
 											saveDraft(data, $chatId);
 										}
 									}}
-									on:submit={async (e) => {
-										if (history.currentId) clearDraft();
-										const submission = typeof e.detail === 'string' ? { prompt: e.detail } : e.detail;
-										if (submission.prompt || files.length > 0) {
-											await tick();
-
-											submitPrompt(submission.prompt.replaceAll('\n\n', '\n'), { imageModeDisplay: submission.imageModeDisplay });
-										}
-									}}
+									on:submit={submitComposerPrompt}
 								/>
 
 								<div
@@ -5859,6 +5993,7 @@
 									onNativeIntegrationChange={setNativeIntegration}
 									bind:thinkingEnabled
 									bind:thinkingUnlimitedEnabled
+									bind:thinkingMaximumEnabled
 									bind:thinkingExtendedEnabled
 									bind:atSelectedModel
 									bind:showCommands
@@ -5873,20 +6008,15 @@
 											saveDraft(data);
 										}
 									}}
-									on:submit={async (e) => {
-										if (history.currentId) clearDraft();
-										const submission = typeof e.detail === 'string' ? { prompt: e.detail } : e.detail;
-										if (submission.prompt || files.length > 0) {
-											await tick();
-											submitPrompt(submission.prompt.replaceAll('\n\n', '\n'), { imageModeDisplay: submission.imageModeDisplay });
-										}
-									}}
+									on:submit={submitComposerPrompt}
 								/>
 							</div>
 						{/if}
 					</div>
+					{/if}
 				</Pane>
 
+				{#if !loading}
 				<ModelSettingsSheet
 					bind:params
 					selectedModelName={$models.find((m) => m.id === selectedModelIds?.at(0))?.name ??
@@ -5896,6 +6026,9 @@
 
 				<ChatControls
 					bind:this={controlPaneComponent}
+					artifactRepairReady={!!$chatId && (($temporaryChatEnabled && $chatId.startsWith('local:')) ||
+						((!chatIdProp || chatIdProp === $chatId) && displayedChatId === $chatId)) && !installingHistory && !loading &&
+						!submittingPrompt && !taskIds?.length && !messageQueue.length && !$activeChatIds.has($chatId)}
 					bind:history
 					bind:chatFiles
 					bind:params
@@ -5915,9 +6048,9 @@
 					{showMessage}
 					{eventTarget}
 				/>
+				{/if}
 			</PaneGroup>
 		</div>
-	{/if}
 	{#if loading || !loadedChatViewportReady}
 		<div class="absolute inset-0 z-20 flex items-center justify-center">
 			<OrbitingSpheres className="size-5" />
@@ -5954,6 +6087,9 @@
 	}
 	:global(.dark) .chat-composer-overlay {
 		--composer-mask: 0, 0, 0;
+	}
+	@media (min-width: 768px) {
+		.chat-composer-overlay.artifact-split { padding-inline: .625rem; }
 	}
 	.chat-composer-overlay::before {
 		content: '';

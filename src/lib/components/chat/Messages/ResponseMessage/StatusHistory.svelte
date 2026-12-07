@@ -1,13 +1,16 @@
 <script>
 	import { slide } from 'svelte/transition';
-	import { quintOut } from 'svelte/easing';
+	import { quintOut, sineInOut } from 'svelte/easing';
 	import { notifyChatLayout } from '$lib/utils/notifyChatLayout';
+	import { isFileEditStep, visibleProjectSteps } from '$lib/utils/projectAgentSteps';
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
 	import StatusItem from './StatusHistory/StatusItem.svelte';
 	export let statusHistory = [];
 	export let expand = false;
+	export let messageDone = false;
+	$: projectSteps = visibleProjectSteps(statusHistory ?? [], label => $i18n.t(label, { nsSeparator: false }));
 
 	let showHistory = true;
 
@@ -35,7 +38,7 @@
 	};
 
 	$: visibleHistory = (history ?? [])
-		.filter((item) => item?.hidden !== true && !isQueryingStatus(item))
+		.filter((item) => !isFileEditStep(item?.action) && item?.hidden !== true && !isQueryingStatus(item))
 		.reduce((items, item) => {
 			const previous = items.at(-1);
 			if (
@@ -69,6 +72,21 @@
 	}
 </script>
 
+{#if projectSteps.length}
+	<div data-project-agent-steps role="group" aria-label={$i18n.t('Steps')} aria-live="polite" class="list-none space-y-1 py-1 text-sm text-gray-600 dark:text-gray-300">
+		{#each projectSteps as item (item.description)}
+			<div class="break-words" class:live-edit-step={!messageDone}><span class:shimmer={!messageDone && item.active}>{item.description}</span></div>
+		{/each}
+	</div>
+{/if}
+
+<style>
+	@media (prefers-reduced-motion: no-preference) {
+		.live-edit-step { animation: edit-step-in 130ms ease-out 60ms backwards; }
+		@keyframes edit-step-in { from { opacity: 0; } to { opacity: 1; } }
+	}
+</style>
+
 {#if visibleHistory.length > 0 && status}
 	{#if status?.hidden !== true}
 		<div class="flex flex-col w-full">
@@ -95,7 +113,7 @@
 			{/if}
 
 			{#if showHistory && hasExpandableHistory}
-				<div class="flex flex-row select-text" transition:slide={{ duration: 200, easing: quintOut }}>
+				<div class="flex flex-row select-text" transition:slide={{ duration: 200, easing: status?.action === 'sources_retrieved' ? sineInOut : quintOut }}>
 					{#if visibleHistory.length}
 						<div class="ml-[7px] min-w-0 w-full border-l border-[#dedede] dark:border-[#292929] px-4">
 							{#each visibleHistory as status}

@@ -9,6 +9,17 @@ const selected = (native: string) => ({ composerIntegration: { native } });
 const reload = (value: any) => JSON.parse(JSON.stringify(value));
 
 describe('interrupted activities', () => {
+	it('reports a stopped correction before the first step and between completed steps', () => {
+		const parent = { id: 'user-a', artifact_edit_owner: 'user-a', artifact_edit: { name: 'scene.html' } };
+		const result = { action: 'artifact_edit', done: true, description: 'File edit interrupted.' };
+		expect(interruptedIntegrationStatus(reload(stopped), reload(parent))).toEqual(result);
+		const turn = { ...stopped, artifact_edit: true, statusHistory: [{ action: 'artifact_edit', done: true }] };
+		expect(interruptedIntegrationStatus(reload(turn))).toEqual(result);
+		expect(pt[result.description]).toBe('Edição interrompida.');
+		expect(interruptedIntegrationStatus({ ...turn, files: [{ id: 'revision' }] })).toBeNull();
+		expect(interruptedIntegrationStatus({ ...turn, generationInterrupted: false })).toBeNull();
+		expect(interruptedIntegrationStatus(stopped, { ...parent, artifact_edit_owner: 'other' })).toBeNull();
+	});
 	it.each(media)('recognizes queued and active %s, but never a completed creation', action => {
 		const turn = selected(action);
 		expect(interruptedIntegrationStatus(reload(stopped), reload(turn))?.description).toBe('Criação interrompida.');

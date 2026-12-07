@@ -13,7 +13,7 @@ from neveai.models.folders import Folders
 from neveai.models.chat_messages import ChatMessage, ChatMessages
 from neveai.utils.misc import sanitize_data_for_db, sanitize_text_for_db
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -130,6 +130,43 @@ class ChatForm(BaseModel):
     folder_id: Optional[str] = None
 
 
+class ChatSnapshotForm(ChatForm):
+    # Only the opt-in snapshot endpoint materializes a linear transcript.
+    message_ids: Optional[list[str]] = None
+
+    @model_validator(mode="after")
+    def materialize_messages(self):
+        history = self.chat.get("history")
+        nodes = history.get("messages") if isinstance(history, dict) else None
+        if not isinstance(nodes, dict):
+            raise ValueError("A chat snapshot requires history.messages")
+        if "messages" in self.chat:
+            if self.message_ids is not None:
+                raise ValueError("Supply either messages or message_ids")
+            return self
+
+        if self.message_ids is not None:
+            if any(key not in nodes for key in self.message_ids):
+                raise ValueError("Unknown message in snapshot projection")
+            messages = [nodes[key] for key in self.message_ids]
+        else:
+            # Match createMessagesList: root first, stop at a missing parent.
+            messages = []
+            seen = set()
+            key = history.get("currentId")
+            while key is not None and str(key) in nodes:
+                key = str(key)
+                if key in seen or not isinstance(nodes[key], dict):
+                    raise ValueError("Invalid ancestry in chat snapshot")
+                seen.add(key)
+                message = nodes[key]
+                messages.append(message)
+                key = message.get("parentId")
+            messages.reverse()
+        self.chat = {**self.chat, "messages": messages}
+        return self
+
+
 class ChatImportForm(ChatForm):
     meta: Optional[dict] = {}
     pinned: Optional[bool] = False
@@ -160,6 +197,14 @@ class ChatTitleIdResponse(BaseModel):
     title: str
     updated_at: int
     created_at: int
+
+
+class ChatSaveReceipt(ChatTitleIdResponse):
+    model_config = ConfigDict(from_attributes=True)
+
+    archived: bool
+    pinned: Optional[bool]
+    folder_id: Optional[str]
 
 
 class ChatListResponse(BaseModel):
@@ -291,7 +336,7 @@ class ChatTable:
 
     def update_chat_by_id(
         self, id: str, chat: dict, db: Optional[Session] = None,
-        *, user_id: Optional[str] = None, merge: bool = False,
+        *, user_id: Optional[str] = None, merge: bool = False, raise_on_error: bool = False,
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
@@ -318,6 +363,8 @@ class ChatTable:
                 db.commit()
                 return result
         except Exception:
+            if raise_on_error:
+                raise
             return None
 
     def update_chat_title_by_id(self, id: str, title: str) -> Optional[ChatModel]:

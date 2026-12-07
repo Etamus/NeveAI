@@ -25,6 +25,7 @@ class ContinuationContextTests(unittest.TestCase):
         scope = dict(metadata=metadata, chat_id='local:fixture' if temporary else 'saved-chat',
                      parent_message_id='question', form_data={'messages': [user, assistant]},
                      load_messages_from_db=load, _get_file_generation_message_scope=lambda messages: ([], []),
+                     _clarified_workbook_attachment=lambda messages: None,
                      get_system_message=lambda messages: None)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[assignment, branch], type_ignores=[])),
                      'continuation-context', 'exec'), scope)

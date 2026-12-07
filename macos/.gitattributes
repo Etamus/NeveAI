@@ -1,3 +1,5 @@
 *.command text eol=lf
 *.sh text eol=lf
 **/NeveLaunch text eol=lf
+**/Contents/Info.plist text eol=lf
+**/_CodeSignature/CodeResources text eol=lf

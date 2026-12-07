@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from neveai.utils.auth import get_admin_user, get_verified_user
-from neveai.utils.hf_model_catalog import hf_catalog, group_files, download_filename
+from neveai.utils import engram, hub_storage
+from neveai.utils.hf_model_catalog import hf_catalog, group_files, download_filename, local_filename, owns_model
 
 router = APIRouter()
 
@@ -61,7 +62,8 @@ async def inventory(repo):
     rt = runtime()
     entry = curated_entry(rt, repo)
     models, encoders = await asyncio.to_thread(group_files, data['files'], repo, rt.MODELS_DIR, rt.MMPROJ_DIR,
-                                              rt._catalog_repo_short(entry) if entry else None)
+                                              rt._catalog_repo_short(entry) if entry else None, rt.DSPARK_DIR,
+                                              await asyncio.to_thread(rt._catalog_owned_files, entry) if entry else ())
     return models, encoders, data['truncated']
 
 
@@ -182,15 +184,22 @@ async def run_download(task_id, repo, selected, app, identity=None, catalog_mode
                 if not transfer_task.done():
                     transfer_task.cancel()
                 await asyncio.gather(transfer_task, return_exceptions=True)
+        stages = await asyncio.to_thread(engram.publication_plan, rt.MODELS_DIR, stages)
         for item, destination, stage in reversed(stages):
             rt._raise_if_download_cancelled(task_id)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            root = rt.MMPROJ_DIR if destination.parent == rt.MMPROJ_DIR else rt.MODELS_DIR
+            root = next((path for path in (rt.MMPROJ_DIR, getattr(rt, 'DSPARK_DIR', None), engram.component_dir(rt.MODELS_DIR)) if destination.parent == path), rt.MODELS_DIR)
             check_inside(root, destination)
             # Hard-link publication is atomic and refuses to overwrite any existing model.
             def publish():
+                if destination.parent in (rt.MODELS_DIR, engram.component_dir(rt.MODELS_DIR)):
+                    logical = local_filename(repo, item['path'])
+                    if (catalog_model and '/' not in item['path'] and destination.name == item['path']
+                            and rt._catalog_repo_short(catalog_model[0]) in item['path'].lower()):
+                        logical = destination.name
+                    hub_storage.remember(destination, repo, item['path'], logical, source=stage)
                 os.link(stage, destination)
-                published.append((destination, destination.stat().st_ino))
+                published.append((destination, stage.stat().st_ino))
                 stage.unlink()
             publication = asyncio.create_task(asyncio.to_thread(publish))
             try:
@@ -203,7 +212,11 @@ async def run_download(task_id, repo, selected, app, identity=None, catalog_mode
             entry, filename = catalog_model
             if rt._apply_catalog_model_defaults(entry, filename) == 'failed':
                 raise ValueError('Nao foi possivel aplicar as predefinicoes do modelo Neve.')
-        app.state.BASE_MODELS = None
+        for _, destination, _ in stages:
+            if destination.parent == rt.MODELS_DIR:
+                await asyncio.to_thread(engram.migrate, destination)
+        if app is not None:
+            app.state.BASE_MODELS = None
         rt._set_task(task_id, status='completed', progress=1.0, message='Download concluido', current_tmp_path=None, current_dest_path=None)
     except (rt._DownloadCancelled, asyncio.CancelledError) as exc:
         state = rt._get_task(task_id) if hasattr(rt, '_get_task') else rt.tasks.get(task_id, {}) if hasattr(rt, 'tasks') else {}
@@ -250,8 +263,39 @@ async def run_download(task_id, repo, selected, app, identity=None, catalog_mode
             if path.exists() and path.stat().st_ino == inode:
                 path.unlink()
         rt.log.exception('Hugging Face download failed: %s', repo)
-        app.state.BASE_MODELS = None
+        if app is not None:
+            app.state.BASE_MODELS = None
         rt._set_task(task_id, status='error', error=str(exc), resume_available=True)
+
+
+def missing_targets(rt, repo, model, encoder, entry):
+    selected = []
+    catalog_short = rt._catalog_repo_short(entry) if entry else None
+    catalog_owned = rt._catalog_owned_files(entry) if entry else ()
+    model_root = rt.DSPARK_DIR if model.get('component') == 'dspark' else rt.MODELS_DIR
+    groups = [(model, model_root)]
+    if encoder:
+        groups.append((encoder, rt.MMPROJ_DIR))
+    for group, root in groups:
+        for item in group['files']:
+            name = download_filename(repo, item['path'], root, catalog_short, model=root == rt.MODELS_DIR)
+            destination = engram.installed_path(root, name) if root == rt.MODELS_DIR else root / name
+            check_inside(destination.parent, destination)
+            size = rt._hf_file_size(item)
+            if size <= 0:
+                raise ValueError('O Hugging Face nao informou o tamanho deste arquivo.')
+            if root == rt.MODELS_DIR:
+                component = engram.component_dir(root) / name
+                if component != destination and (component.exists() or component.is_symlink()):
+                    raise FileExistsError('Ja existe uma tabela Engram sem origem confirmada com esse nome.')
+            if destination.exists() or destination.is_symlink():
+                if destination.is_symlink() or not destination.is_file() or destination.stat().st_size != size:
+                    raise ValueError('Ja existe um arquivo diferente com esse nome. Nenhum arquivo foi substituido.')
+                if root == rt.MODELS_DIR and not owns_model(destination, root, repo, item['path'], catalog_owned):
+                    raise FileExistsError('O nome ja pertence a outro arquivo. Nenhum arquivo foi substituido.')
+                continue
+            selected.append((item, destination))
+    return selected
 
 
 @router.post('/download')
@@ -263,26 +307,18 @@ async def start_download(body: HFDownloadRequest, request: Request, user=Depends
         encoder = next((row for row in encoders if row['path'] == body.encoder), None) if body.encoder else None
         if model is None or body.encoder and encoder is None:
             raise ValueError('Selecione uma quantizacao e encoder presentes no repositorio.')
-        selected = []
         entry = curated_entry(rt, body.repo)
-        catalog_short = rt._catalog_repo_short(entry) if entry else None
-        for group, root in [(model, rt.MODELS_DIR), *(([(encoder, rt.MMPROJ_DIR)]) if encoder else [])]:
-            for item in group['files']:
-                destination = root / download_filename(body.repo, item['path'], root, catalog_short)
-                check_inside(root, destination)
-                size = rt._hf_file_size(item)
-                if size <= 0:
-                    raise ValueError('O Hugging Face nao informou o tamanho deste arquivo.')
-                if destination.exists() or destination.is_symlink():
-                    if destination.is_symlink() or not destination.is_file() or destination.stat().st_size != size:
-                        raise ValueError('Ja existe um arquivo diferente com esse nome. Nenhum arquivo foi substituido.')
-                    continue
-                selected.append((item, destination))
     except (ValueError, httpx.HTTPError) as exc:
         raise failure(exc)
     async with rt._MODEL_FILES_LOCK:
         if rt._find_active_download():
             raise HTTPException(409, 'Aguarde o download atual terminar.')
+        try:
+            selected = await asyncio.to_thread(missing_targets, rt, body.repo, model, encoder, entry)
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise failure(exc)
         if selected and sum(rt._hf_file_size(item) for item, _ in selected) + 64 * 1024 * 1024 > shutil.disk_usage(rt.MODELS_DIR).free:
             raise HTTPException(507, 'Espaco em disco insuficiente para este download.')
         task_id = uuid.uuid4().hex
@@ -294,6 +330,6 @@ async def start_download(body: HFDownloadRequest, request: Request, user=Depends
                      progress=0.0 if selected else 1.0)
         if selected:
             launch = getattr(rt, '_launch_download', lambda task_id, coroutine: asyncio.create_task(coroutine))
-            catalog_model = (entry, model['local_filename']) if entry and any(dest.name == model['local_filename'] for _, dest in selected) else None
+            catalog_model = (entry, model['local_filename']) if entry and any(dest.parent == rt.MODELS_DIR for _, dest in selected) else None
             launch(task_id, run_download(task_id, body.repo, selected, request.app, body.filename + '|' + (body.encoder or ''), catalog_model))
         return {'task_id': task_id, 'model_id': model_id, 'name': body.repo, 'status': 'queued' if selected else 'completed'}

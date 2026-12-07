@@ -1,0 +1,34 @@
+{
+  "name": "neve-project-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "webPartFormats": {
+    "js": "js",
+    "javascript": "js",
+    "jsx": "jsx",
+    "mjs": "module",
+    "cjs": "commonjs",
+    "ts": "ts",
+    "tsx": "tsx",
+    "svg": "svg",
+    "json": "json",
+    "css": "css",
+    "html": "html",
+    "htm": "html"
+  },
+  "dependencies": {
+    "@babel/parser": "7.28.5",
+    "css-tree": "3.1.0",
+    "eslint": "8.57.1",
+    "parse5": "7.3.0",
+    "playwright-core": "1.58.2",
+    "saxes": "6.0.0"
+  }
+}

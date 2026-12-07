@@ -13,6 +13,15 @@ const aliases: Record<string, string> = {
 	htm: 'html'
 };
 const supported = new Set(['html', 'css', 'js', 'jsx', 'ts', 'tsx', 'json']);
+function startsDocument(text: string) {
+	let head = text.trimStart();
+	while (head.startsWith('<!--')) {
+		const end = head.indexOf('-->', 4);
+		if (end === -1) return false;
+		head = head.slice(end + 3).trimStart();
+	}
+	return /^(?:<!doctype\s+html\b|<html(?:\s|>))/i.test(head);
+}
 
 export function visibleArtifactSource(content: string): string {
 	const visible = removeDetails(content, ['reasoning', 'code_interpreter', 'tool_calls']);
@@ -60,7 +69,11 @@ export function artifactFiles(content: string, unfinished = false): ArtifactFile
 			continue;
 		}
 		const existing = files.find((file) => file.path === path);
-		if (existing) existing.content += '\n' + token.text;
+		// Two standalone documents at the same path are revisions, not fragments.
+		// Keep the previous preview while a replacement fence is still streaming.
+		if (existing && language === 'html' && startsDocument(existing.content) && startsDocument(token.text)) {
+			if (closing.test(token.raw)) existing.content = token.text;
+		} else if (existing) existing.content += '\n' + token.text;
 		else files.push({ path, language, content: token.text });
 		preceding = '';
 	}

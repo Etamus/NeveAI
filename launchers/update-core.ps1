@@ -967,8 +967,9 @@ function Update-NeveAI {
             $preserveRollback = $false
             $versionExisted = Test-Path -LiteralPath $VERSION_FILE
             $previousVersion = if ($versionExisted) { Get-Content -LiteralPath $VERSION_FILE -Raw -EA SilentlyContinue } else { $null }
-            $excludeDirs = @('backend\neveai\venv','backend\neveai\frontend','backend\neveai\data','backend\data','backend\__pycache__','models','mmproj','llamacpp-server','node_modules','build','logs','tools\nodejs','.desktop','.git','.vscode','.svelte-kit')
+            $excludeDirs = @('backend\neveai\venv','backend\neveai\frontend','backend\neveai\data','backend\data','backend\__pycache__','models','mmproj','components','llamacpp-server','node_modules','build','logs','tools\nodejs','.desktop','.git','.vscode','.svelte-kit')
             $excludeFiles = @('.env', 'version.txt', 'instalar.bat', 'instalar.ps1', 'instalar.vbs', 'iniciar.ps1', 'iniciar.vbs')
+            $excludeDirs += @('backend\project_agent\node_modules', 'tools\project-agent-stage')
 
             try {
                 PN 5 "Baixando NeveAI $latestTag"
@@ -1139,6 +1140,17 @@ function Update-NeveAI {
                 $mutationStarted = $false
                 if ($frontendTransaction -and $frontendTransaction.Backup) {
                     Remove-Item -LiteralPath $frontendTransaction.Backup -Recurse -Force -EA SilentlyContinue
+                }
+                if ($canBuildAndDeploy) {
+                    try {
+                        $setup = Join-Path $ROOT 'scripts\project_agent_runtime.py'
+                        $python = Join-Path $ROOT 'backend\neveai\venv\Scripts\python.exe'
+                        $rc = Run $python @('-I', '-u', $setup, '--root', $ROOT, 'install') 'Preparar editor de arquivos opcional' 1500
+                        if ($rc -ne 0) { throw "codigo $rc" }
+                    } catch {
+                        Remove-Item -LiteralPath (Join-Path $ROOT 'backend\project_agent\node_modules\.neve-runtime\ready.json') -Force -EA SilentlyContinue
+                        L "[!] Editor de arquivos indisponivel: $($_.Exception.Message). Atualizacao do app preservada." 'warn'
+                    }
                 }
                 try { L "[OK] NeveAI atualizado para $latestTag" } catch {}
                 if ($canBuildAndDeploy) { return "NeveAI: $currentVersion -> $latestTag" }

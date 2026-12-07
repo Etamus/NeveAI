@@ -37,7 +37,7 @@ try{
   await page.waitForFunction(()=>window.__menuTokens);await page.evaluate(()=>window.__menuTokens.seed());
   await page.evaluate(theme=>{document.documentElement.classList.toggle('dark',theme==='dark');document.documentElement.classList.toggle('light',theme==='light');},theme);
   const usageTrigger=page.locator('[data-token-usage-trigger]');
-  if(name==='mobile')await usageTrigger.click();else await usageTrigger.hover();
+  await usageTrigger.click();
   const popup=page.locator('[data-token-usage-popup]');await popup.waitFor();
   assert((await popup.innerText()).includes('187 / 8.2K'));
   assert.equal(await popup.getByText(/Contexto|^Context$/).count(),0);

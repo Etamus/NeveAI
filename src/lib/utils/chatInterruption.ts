@@ -1,4 +1,6 @@
 const labels = {
+	artifact_edit: 'File edit interrupted.',
+	project_agent: 'Project interrupted.',
 	stable_diffusion: 'Criação interrompida.',
 	video_generation: 'Criação interrompida.',
 	music_generation: 'Criação interrompida.',
@@ -45,6 +47,10 @@ export function interruptedBlockLabel(
 
 export function interruptedIntegrationStatus(message: any, parent?: any) {
 	if (!message?.generationInterrupted || !message.done || message.error) return null;
+	// A correction is one task with many individually completed steps.
+	if (message.artifact_edit === true || (parent?.artifact_edit && parent.id && parent.artifact_edit_owner === parent.id)) {
+		return message.files?.length ? null : { action: 'artifact_edit', done: true, description: labels.artifact_edit };
+	}
 	const active = activeIntegrationStatus(message.statusHistory);
 	if (active) return active;
 	// A submitted media turn owns its queue slot even before the first progress event.

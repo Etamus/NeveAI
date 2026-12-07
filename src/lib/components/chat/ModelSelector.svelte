@@ -15,7 +15,9 @@
 	const favoriteModelHandler = (modelId: string) => toggleModelFavorite(modelId)
 		.catch(() => toast.error($i18n.t('Failed to save favorites')));
 
-	$: if (selectedModels.length > 0 && $models.length > 0) {
+	let catalogInitialized = false;
+	$: if ($models.length > 0) catalogInitialized = true;
+	$: if (selectedModels.length > 0 && catalogInitialized) {
 		const _selectedModels = selectedModels.map((model) =>
 			$models.map((m) => m.id).includes(model) ? model : ''
 		);

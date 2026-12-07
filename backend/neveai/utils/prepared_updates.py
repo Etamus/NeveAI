@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 import zipfile
@@ -33,7 +34,7 @@ RELEASE_FILES = (
 )
 
 
-def validate_archive(path):
+def validate_archive(path, stop=None):
     with zipfile.ZipFile(path) as archive:
         if not archive.infolist():
             raise ValueError('O pacote de atualização está vazio.')
@@ -44,12 +45,18 @@ def validate_archive(path):
             parts = PurePosixPath(name)
             if parts.is_absolute() or '..' in parts.parts or ':' in name or (item.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError('O pacote contém um caminho inseguro.')
-        if archive.testzip() is not None:
-            raise ValueError('O pacote de atualização está corrompido.')
+        # Reading to EOF verifies each CRC; allow cancellation even inside a large DLL.
+        for item in archive.infolist():
+            with archive.open(item) as entry:
+                while True:
+                    if stop is not None and stop.is_set():
+                        raise InterruptedError()
+                    if not entry.read(1024 * 1024):
+                        break
 
 
-def validate_package(path, kind):
-    validate_archive(path)
+def validate_package(path, kind, stop=None):
+    validate_archive(path, stop)
     with zipfile.ZipFile(path) as archive:
         names = {item.filename.replace('\\', '/').rstrip('/') for item in archive.infolist() if not item.is_dir()}
         if kind == 'neve.zip':
@@ -66,11 +73,25 @@ def validate_package(path, kind):
             raise ValueError('O pacote CUDA nao contem as bibliotecas esperadas.')
 
 
+async def _file_work(fn, *args, stop=None):
+    # Join any in-flight file operation before closing or unlinking its ZIP on Windows.
+    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if stop is not None:
+            stop.set()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 class PreparedUpdates:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.directory = self.root / 'backend/data/updates'
         self.task = None
+        self.active_job = None
+        self.workers = {}
         self.lock = asyncio.Lock()
 
     def _write(self, job):
@@ -100,7 +121,7 @@ class PreparedUpdates:
                 if job.get('status') == 'downloading' and (self.task is None or self.task.done()):
                     job.update(status='failed', error='O download foi interrompido. Tente novamente.')
                     self._write(job)
-                return {k: job.get(k) for k in ('id', 'status', 'progress', 'phase', 'error', 'targets', 'versions')}
+                return {k: job.get(k) for k in ('id', 'status', 'progress', 'phase', 'error', 'targets', 'versions', 'components')}
             except (OSError, ValueError):
                 continue
         return {'status': 'idle'}
@@ -121,8 +142,33 @@ class PreparedUpdates:
             job = {'id': uuid.uuid4().hex, 'owner': str(user_id), 'root': str(self.root),
                    'targets': list(dict.fromkeys(targets)), 'status': 'downloading', 'progress': 0,
                    'phase': 'Preparando download', 'versions': {}, 'packages': [], 'created': time.time()}
+            job['components'] = {t: {'progress': 0, 'phase': 'Preparando download'} for t in job['targets']}
             self._write(job)
+            self.active_job = job
             self.task = asyncio.create_task(self._prepare(job))
+            return self.state(user_id)
+
+    async def cancel(self, job_id, target, user_id):
+        async with self.lock:
+            job = self.active_job
+            if (not job or job['id'] != job_id or job['owner'] != str(user_id)
+                    or job['status'] != 'downloading' or target not in job['targets']):
+                raise ValueError('Este download não está em andamento.')
+            job['targets'].remove(target)
+            worker = self.workers.get(target)
+            if worker:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            if not job['targets']:
+                await self.task
+            files = {'neve.zip'} if target == 'neve' else {'llama.zip', 'runtime.zip'}
+            for name in files:
+                (self.directory / job_id / name).unlink(missing_ok=True)
+            job['packages'] = [p for p in job['packages'] if p['file'] not in files]
+            job['components'].pop(target, None)
+            job['versions'].pop(target, None)
+            job.pop(target, None)
+            self._write(job)
             return self.state(user_id)
 
     async def _get(self, client, url, **kwargs):
@@ -166,7 +212,7 @@ class PreparedUpdates:
                         received += len(chunk)
                         if received > 8 * 1024**3:
                             raise ValueError('O pacote excede o tamanho permitido.')
-                        await asyncio.to_thread(output.write, chunk)
+                        await _file_work(output.write, chunk)
                         digest.update(chunk)
                         if time.monotonic() - last > .15:
                             progress(received / expected if expected else 0)
@@ -208,74 +254,106 @@ class PreparedUpdates:
                 releases.append(release)
         return releases
 
+    async def _prepare_component(self, job, target, client, neve_started):
+        folder = self.directory / job['id']
+        packages = []
+        if target == 'neve':
+            release = await self._neve_release(client)
+            tag = release.get('tag_name', '')
+            if not re.fullmatch(r'v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?', tag):
+                raise ValueError('Versão do NeveAI inválida.')
+            from packaging.version import Version
+            current_file = self.root / 'version.txt'
+            if current_file.exists() and Version(tag.lstrip('v')) <= Version(current_file.read_text(encoding='utf-8-sig').strip().lstrip('v')):
+                raise ValueError('O NeveAI ja esta nesta versao ou em uma versao mais recente.')
+            job['versions']['neve'] = tag
+            job['neve'] = {'tag': tag, 'url': release['zipball_url']}
+            packages.append({'file': 'neve.zip', 'url': release['zipball_url']})
+        if target == 'llama':
+            version_file = self.root / 'llamacpp-server/version.txt'
+            lines = version_file.read_text(encoding='utf-8-sig').splitlines() if version_file.exists() else []
+            backend = installed_backend({'backend': lines[1] if len(lines) > 1 else '', 'asset': lines[2] if len(lines) > 2 else ''}) or 'cpu'
+            releases = await self._llama_releases(client)
+            selected = None
+            for release in releases:
+                tag = release.get('tag_name', '')
+                if release.get('draft') or not re.fullmatch(r'b\d+', tag):
+                    continue
+                for asset in release.get('assets', []):
+                    match = re.fullmatch(rf'llama-{re.escape(tag)}-bin-win-(.+)-x64\.zip', asset.get('name', ''))
+                    if match and compatible_backend(backend, match[1]):
+                        selected = release, asset, match[1]
+                        break
+                if selected:
+                    break
+            if not selected:
+                raise ValueError('Não foi encontrado um pacote llama.cpp compatível com a instalação.')
+            release, asset, backend = selected
+            if lines and re.fullmatch(r'b\d+', lines[0].strip()) and int(release['tag_name'][1:]) <= int(lines[0].strip()[1:]):
+                raise ValueError('O llama.cpp ja esta nesta versao ou em uma versao mais recente.')
+            job['versions']['llama'] = release['tag_name']
+            job['llama'] = {'release': release, 'backend': backend}
+            packages.append({'file': 'llama.zip', 'url': asset['browser_download_url'], 'digest': asset.get('digest')})
+            if backend.startswith('cuda'):
+                runtime = next((a for a in release['assets'] if a['name'] == f'cudart-llama-bin-win-{backend}-x64.zip'), None)
+                if runtime:
+                    packages.append({'file': 'runtime.zip', 'url': runtime['browser_download_url'], 'digest': runtime.get('digest')})
+        if shutil.disk_usage(folder).free < 2 * 1024**3:
+            raise ValueError('Libere pelo menos 2 GB de espaço para preparar a atualização.')
+        state = job['components'][target]
+        if neve_started is not None and target == 'llama':
+            await neve_started.wait()
+        for index, package in enumerate(packages):
+            state['phase'] = f"Baixando {package['file']}"
+            def progress(fraction, *, transfer=True):
+                if transfer and target == 'neve' and neve_started is not None:
+                    neve_started.set()
+                state['progress'] = max(state['progress'], min(99, round((index + fraction) / len(packages) * 100)))
+                job['phase'] = state['phase']
+                job['progress'] = sum(s['progress'] for s in job['components'].values()) // len(job['components'])
+                self._write(job)
+            progress(0, transfer=False)
+            destination = folder / package['file']
+            sha, size = await self._download(client, package['url'], destination, progress)
+            if (package.get('digest') or '').startswith('sha256:') and sha != package['digest'][7:]:
+                raise ValueError('A assinatura do pacote baixado não corresponde à release.')
+            state['phase'] = 'Verificando pacote'
+            self._write(job)
+            stop = threading.Event()
+            await _file_work(validate_package, destination, package['file'], stop, stop=stop)
+            job['packages'].append({**package, 'sha256': sha, 'size': size})
+        state['progress'] = 100
+        state['phase'] = 'Pronto para reiniciar'
+        self._write(job)
+
     async def _prepare(self, job):
         folder = self.directory / job['id']
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=120), headers={'User-Agent': 'NeveAI-Updater', 'Accept': 'application/vnd.github+json'}) as client:
-                packages = []
-                if 'neve' in job['targets']:
-                    release = await self._neve_release(client)
-                    tag = release.get('tag_name', '')
-                    if not re.fullmatch(r'v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?', tag):
-                        raise ValueError('Versão do NeveAI inválida.')
-                    from packaging.version import Version
-                    current_file = self.root / 'version.txt'
-                    if current_file.exists() and Version(tag.lstrip('v')) <= Version(current_file.read_text(encoding='utf-8-sig').strip().lstrip('v')):
-                        raise ValueError('O NeveAI ja esta nesta versao ou em uma versao mais recente.')
-                    job['versions']['neve'] = tag
-                    job['neve'] = {'tag': tag, 'url': release['zipball_url']}
-                    packages.append({'file': 'neve.zip', 'url': release['zipball_url']})
-                if 'llama' in job['targets']:
-                    version_file = self.root / 'llamacpp-server/version.txt'
-                    lines = version_file.read_text(encoding='utf-8-sig').splitlines() if version_file.exists() else []
-                    backend = installed_backend({'backend': lines[1] if len(lines) > 1 else '', 'asset': lines[2] if len(lines) > 2 else ''}) or 'cpu'
-                    releases = await self._llama_releases(client)
-                    selected = None
-                    for release in releases:
-                        tag = release.get('tag_name', '')
-                        if release.get('draft') or not re.fullmatch(r'b\d+', tag):
-                            continue
-                        for asset in release.get('assets', []):
-                            match = re.fullmatch(rf'llama-{re.escape(tag)}-bin-win-(.+)-x64\.zip', asset.get('name', ''))
-                            if match and compatible_backend(backend, match[1]):
-                                selected = release, asset, match[1]
-                                break
-                        if selected:
-                            break
-                    if not selected:
-                        raise ValueError('Não foi encontrado um pacote llama.cpp compatível com a instalação.')
-                    release, asset, backend = selected
-                    if lines and re.fullmatch(r'b\d+', lines[0].strip()) and int(release['tag_name'][1:]) <= int(lines[0].strip()[1:]):
-                        raise ValueError('O llama.cpp ja esta nesta versao ou em uma versao mais recente.')
-                    job['versions']['llama'] = release['tag_name']
-                    job['llama'] = {'release': release, 'backend': backend}
-                    packages.append({'file': 'llama.zip', 'url': asset['browser_download_url'], 'digest': asset.get('digest')})
-                    if backend.startswith('cuda'):
-                        runtime = next((a for a in release['assets'] if a['name'] == f'cudart-llama-bin-win-{backend}-x64.zip'), None)
-                        if runtime:
-                            packages.append({'file': 'runtime.zip', 'url': runtime['browser_download_url'], 'digest': runtime.get('digest')})
-                if shutil.disk_usage(folder).free < 2 * 1024**3:
-                    raise ValueError('Libere pelo menos 2 GB de espaço para preparar a atualização.')
-                for index, package in enumerate(packages):
-                    job['phase'] = f"Baixando {package['file']}"
-                    def progress(fraction):
-                        job['progress'] = max(job.get('progress', 0), min(99, round((index + fraction) / len(packages) * 100)))
-                        self._write(job)
-                    destination = folder / package['file']
-                    sha, size = await self._download(client, package['url'], destination, progress)
-                    if (package.get('digest') or '').startswith('sha256:') and sha != package['digest'][7:]:
-                        raise ValueError('A assinatura do pacote baixado não corresponde à release.')
-                    job['phase'] = 'Verificando pacote'
-                    self._write(job)
-                    await asyncio.to_thread(validate_package, destination, package['file'])
-                    job['packages'].append({**package, 'sha256': sha, 'size': size})
-                job.update(status='ready', progress=100, phase='Pronto para reiniciar')
+                self.workers = {}
+                neve_started = asyncio.Event() if len(job['targets']) == 2 else None
+                for target in job['targets']:
+                    worker = asyncio.create_task(self._prepare_component(job, target, client, neve_started))
+                    if target == 'neve' and neve_started is not None:
+                        # Cancellation or failure before the first byte must not strand llama.cpp.
+                        worker.add_done_callback(lambda _: neve_started.set())
+                    self.workers[target] = worker
+                results = await asyncio.gather(*self.workers.values(), return_exceptions=True)
+                for target, result in zip(self.workers, results):
+                    if target in job['targets'] and isinstance(result, BaseException):
+                        raise result
+                if job['targets']:
+                    job.update(status='ready', progress=100, phase='Pronto para reiniciar')
+                else:
+                    job.update(status='idle', progress=0, phase='')
         except asyncio.CancelledError:
             job.update(status='failed', error='Download interrompido.')
             raise
         except Exception as error:
             job.update(status='failed', error=str(error), phase='Não foi possível concluir o download')
         finally:
+            self.workers = {}
+            self.active_job = None
             self._write(job)
             if job['status'] == 'failed':
                 for path in folder.glob('*.zip'):

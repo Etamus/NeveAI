@@ -1,7 +1,56 @@
 import { describe, it, expect } from 'vitest';
-import { extractArtifactResults, getConversationArtifacts } from './artifactResults';
+import { editPreviewContext, extractArtifactResults, getConversationArtifacts, revisionDisplayName, generatedPreviewPlan } from './artifactResults';
+import { previewEditTarget } from './artifactEditRequest';
 
 describe('completed artifact results', () => {
+	it('rebuilds only the literal target project, not other turns or synthesized previews', () => {
+		const source = '<link href="theme.css"><script src="ui.js"></script>';
+		const reply = {id:'chosen', role:'assistant', content:['```html index.html',source,'```',
+			'```css theme.css','.box{}','```','```js ui.js','run();','```'].join('\n')};
+		const unrelated = {...reply, id:'other', content:'```js secret.js\nsecret();\n```'};
+		const history = {messages:{chosen:reply, other:unrelated}};
+		const [card] = extractArtifactResults(reply.content, reply.id);
+		const target = previewEditTarget(card, reply.id);
+		const turn = {parentId:reply.id, artifact_edit_preview_id:card.id};
+		const context = {preview_entry:'index.html',preview_target:'index.html',preview_files:[
+			{path:'index.html',content:source},{path:'theme.css',content:'.box{}'},{path:'ui.js',content:'run();'}]};
+		expect(editPreviewContext(history, turn, target)).toEqual(context);
+		expect(editPreviewContext(history, turn, {...target, mode:'edit', instruction:'Rename'})).toEqual(context);
+		expect(editPreviewContext(history, turn, {...target, source:card.content})).toBeUndefined();
+		expect(editPreviewContext(history, {...turn,parentId:'other'}, target)).toBeUndefined();
+		expect(editPreviewContext(history, {...turn,artifact_edit_preview_id:'other:html'}, target)).toBeUndefined();
+		expect(turn).not.toHaveProperty('preview_files');
+	});
+	it('uses the original title only for placeholder revision names; metadata never renames the file', () => {
+		const target = {name:'artifact.html', source:'<title>Saved board</title>'};
+		const history = {messages:{u:{role:'user',artifact_edit:target}}};
+		const reply = {parentId:'u'};
+		const file = {generated:true,source:'artifact-edit',name:'artifact.html'};
+		expect(revisionDisplayName(history, reply, file)).toBe('Saved board');
+		expect(revisionDisplayName(history, reply, {...file,name:'dashboard.html'})).toBe('dashboard.html');
+		expect(revisionDisplayName(history, reply, {...file,display_name:'New board'})).toBe('New board');
+		expect(revisionDisplayName(history, reply, {...file,source:'file-generation'})).toBeUndefined();
+		expect(file.name).toBe('artifact.html');
+		expect(target.name).toBe('artifact.html');
+	});
+	it('follows a renamed revision back to the original entry on a second edit', () => {
+		const source = '<link href="theme.css">';
+		const first = {generated:true,source:'artifact-edit',id:'file1',name:'Board.html',edit_source_name:'artifact.html'};
+		const next = {...first,id:'file2',edit_source_name:'Board.html'};
+		const messages = {
+			a:{id:'a',role:'assistant',content:['```html index.html',source,'```','```css theme.css','.box{}','```'].join('\n')},
+			u:{id:'u',role:'user',artifact_edit_owner:'u',artifact_edit:{message_id:'a',name:'artifact.html',source}},
+			b:{id:'b',role:'assistant',parentId:'u',files:[first],content:'Revised.'},
+			v:{id:'v',role:'user',artifact_edit_owner:'v',artifact_edit:{message_id:'b',name:'Board.html',source:'First revision'}},
+			c:{id:'c',role:'assistant',parentId:'v',files:[next],content:'Revised again.'}
+		};
+		const preview = generatedPreviewPlan({messages}, messages.c, next)?.('Second revision');
+		expect(preview?.filename).toBe('Board.html');
+		expect(preview?.files?.map(f => [f.path,f.content])).toEqual([['index.html','Second revision'],['theme.css','.box{}']]);
+		expect(editPreviewContext({messages}, {parentId:'c',artifact_edit_preview_id:preview!.id},
+			previewEditTarget(preview!, 'c'))).toEqual({preview_entry:'index.html', preview_target:'index.html',
+				preview_files:[{path:'index.html',content:'Second revision'},{path:'theme.css',content:'.box{}'}]});
+	});
 	it('detects raw documents without duplicating their scripts or styles', () => {
 		const html =
 			'<!DOCTYPE html><html lang="pt-BR"><head><style>body{color:red}</style></head><body><script>window.demo=1</script></body></html>';

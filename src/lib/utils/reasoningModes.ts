@@ -1,5 +1,5 @@
-export const REASONING_LEVELS = ['Instantâneo', 'Médio', 'Alto', 'Extra alto'] as const;
-export type ReasoningLevel = 0 | 1 | 2 | 3;
+export const REASONING_LEVELS = ['Instantâneo', 'Médio', 'Alto', 'Extra alto', 'Máximo'] as const;
+export type ReasoningLevel = 0 | 1 | 2 | 3 | 4;
 export function usesReasoningEffort(model: any): boolean {
 	if (!model) return false;
 	const meta = model.info?.meta ?? {};
@@ -12,7 +12,7 @@ const LEVEL_KEY = 'neveai.reasoningLevel';
 export function getReasoningLevel(): ReasoningLevel {
 	if (typeof localStorage === 'undefined') return 2;
 	const saved = localStorage.getItem(LEVEL_KEY);
-	if (saved !== null && ['0', '1', '2', '3'].includes(saved))
+	if (saved !== null && ['0', '1', '2', '3', '4'].includes(saved))
 		return Number(saved) as ReasoningLevel;
 	if (localStorage.getItem('neveai.globalThinkingEnabled') === 'false') return 0;
 	return localStorage.getItem('neveai.thinkingExtendedEnabled') === 'false' ? 1 : 2;
@@ -26,5 +26,5 @@ export function setReasoningLevel(level: ReasoningLevel) {
 }
 
 export function getReasoningState(level: ReasoningLevel) {
-	return { enabled: level !== 0, extended: level >= 2, unlimited: level === 3 };
+	return { enabled: level !== 0, extended: level >= 2, unlimited: level === 3, maximum: level === 4 };
 }

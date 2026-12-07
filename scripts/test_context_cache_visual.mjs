@@ -22,7 +22,7 @@ try{
   const raw={cache_n:8811,prompt_n:4565,predicted_n:3008,predicted_per_second:98,context_window:16384};
   for(const usage of [raw,{...raw,prompt_tokens:13376,completion_tokens:3008,total_tokens:16384}]){
    await page.evaluate(value=>window.__cacheStudy.seed(value),usage);
-   const trigger=page.locator('[data-token-usage-trigger]');if(width===390)await trigger.click();else await trigger.hover();
+   const trigger=page.locator('[data-token-usage-trigger]');await trigger.click();
    const popup=page.locator('[data-token-usage-popup]');await popup.waitFor();
    assert((await popup.innerText()).includes('100.0%'));
    assert.equal((await page.evaluate(()=>window.__cacheStudy.state())).total,16384);

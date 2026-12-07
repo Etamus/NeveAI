@@ -281,6 +281,7 @@
 			</div>
 
 			<div class="mt-2">
+				<h3 class="mb-1 flex min-h-7 items-center text-sm font-medium">{$i18n.t('Interface')}</h3>
 				<div class=" py-0.5 flex w-full justify-between">
 					<div id="widescreen-mode-label" class=" self-center text-sm">
 						{$i18n.t('Widescreen Mode')}
@@ -316,6 +317,26 @@
 				</div>
 			</div>
 
+			{#if $user.role === 'admin' || $user?.permissions?.chat?.temporary}
+				<div>
+					<div class=" py-0.5 flex w-full justify-between">
+						<div id="temp-chat-default-label" class=" self-center text-sm">
+							{$i18n.t('Temporary Chat by Default')}
+						</div>
+
+						<div class="flex items-center gap-2 p-1">
+							<Switch
+								ariaLabelledbyId="temp-chat-default-label"
+								bind:state={temporaryChatByDefault}
+								on:change={() => {
+									saveSettings({ temporaryChatByDefault });
+								}}
+							/>
+						</div>
+					</div>
+				</div>
+			{/if}
+
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
 					<div id="enable-message-queue-label" class=" self-center text-sm">
@@ -340,26 +361,6 @@
 					<Switch ariaLabelledbyId="enable-suggestions-label" bind:state={enableSuggestions} on:change={() => saveSettings({ enableSuggestions })} />
 				</div>
 			</div>
-
-			{#if $user.role === 'admin' || $user?.permissions?.chat?.temporary}
-				<div>
-					<div class=" py-0.5 flex w-full justify-between">
-						<div id="temp-chat-default-label" class=" self-center text-sm">
-							{$i18n.t('Temporary Chat by Default')}
-						</div>
-
-						<div class="flex items-center gap-2 p-1">
-							<Switch
-								ariaLabelledbyId="temp-chat-default-label"
-								bind:state={temporaryChatByDefault}
-								on:change={() => {
-									saveSettings({ temporaryChatByDefault });
-								}}
-							/>
-						</div>
-					</div>
-				</div>
-			{/if}
 
 
 

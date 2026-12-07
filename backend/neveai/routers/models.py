@@ -12,11 +12,13 @@ from neveai.utils.db_work import session_route
 from neveai.models.models import (ModelForm, ModelModel, ModelResponse, ModelAccessListResponse, ModelAccessResponse, Models)
 from neveai.models.access_grants import AccessGrants
 from neveai.routers import llamacpp
+from neveai.utils.hf_model_catalog import local_model_display_name
 from neveai.utils.model_defaults import (
     get_effective_model_metadata,
     get_effective_model_params,
     mark_model_form_user_customized,
     model_has_user_edits,
+    with_local_display_name,
 )
 
 from pydantic import BaseModel
@@ -56,16 +58,6 @@ def get_local_base_model_by_id(model_id: str) -> Optional[dict]:
             return model
 
     return None
-
-
-def local_model_display_name(model: dict) -> str:
-    return (
-        model.get("filename", "")
-        .replace(".gguf", "")
-        .replace("-", " ")
-        .replace("_", " ")
-        .title()
-    )
 
 
 def get_static_profile_image_response(profile_image_url: str, etag: Optional[str] = None):
@@ -234,7 +226,7 @@ def get_models(
 def get_base_models(
     user=Depends(get_admin_user), db: Session = Depends(get_session)
 ):
-    return Models.get_base_models(db=db)
+    return [with_local_display_name(model) for model in Models.get_base_models(db=db)]
 
 
 ###########################
@@ -478,7 +470,7 @@ def get_model_by_id(
             if raw:
                 return ModelAccessResponse(**model.model_dump(), write_access=write_access)
 
-            return build_model_response_with_defaults(request, model, write_access)
+            return build_model_response_with_defaults(request, with_local_display_name(model), write_access)
         else:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -495,7 +487,7 @@ def get_model_by_id(
             id=id,
             user_id=user.id,
             base_model_id=None,
-            name=local_model_display_name(local_model),
+            name=local_model_display_name(local_model["filename"]),
             params={} if raw else get_effective_model_params(None, default_params),
             meta={} if raw else get_effective_model_metadata({}, default_metadata, user_customized=False),
             access_grants=[],
