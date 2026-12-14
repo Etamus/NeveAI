@@ -40,13 +40,13 @@ it('coalesces streamed revisions, ignores stale replies, and releases its idle w
 		first();
 		const second = detectCodeLanguage('older', receive);
 		vi.advanceTimersByTime(160);
-		expect(post.mock.calls).toEqual([['older']]);
+		expect(post.mock.calls).toEqual([[{ code: 'older', language: undefined }]]);
 		second();
 		detectCodeLanguage('current', receive);
 		vi.advanceTimersByTime(160);
 		worker!.onmessage({ data: 'discard' });
 		expect(receive).not.toHaveBeenCalled();
-		expect(post.mock.calls.at(-1)).toEqual(['current']);
+		expect(post.mock.calls.at(-1)).toEqual([{ code: 'current', language: undefined }]);
 		worker!.onmessage({ data: 'highlighted' });
 		expect(receive.mock.calls).toEqual([['highlighted']]);
 		vi.advanceTimersByTime(30000);

@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { editInstructionTooLong } from '../../utils/artifactEditRequest';
 
 function handlers(component: string, names: string[]) {
 	const src=readFileSync('src/lib/components/chat/'+component+'.svelte','utf8').match(/<script lang="ts">([\s\S]*?)<\/script>/)![1];
@@ -16,7 +15,7 @@ const lifecycle=handlers('Chat',['submitPromptInternal','saveDraft','flushDraft'
 
 const text='An ordinary request.\n\nWith another paragraph.';
 function fixture() {
-	const c:any={$chatId:'chat',chatNavigation:1,prompt:text,history:{currentId:'board'},stagedEdit:null,
+	const c:any={$chatId:'chat',chatNavigation:1,prompt:text,history:{currentId:'board'},
 		taskIds:null,messageQueue:[],hasPendingPeer:()=>false,files:[],selectedToolIds:[],$selectedTerminalId:null,
 		composerSelection:{native:null},messageInput:{setText:vi.fn()},tick:async()=>{},document:{getElementById:()=>null},$i18n:{t:(s:string)=>s}};
 	return {h:runInNewContext(chat,c),c};
@@ -59,23 +58,10 @@ it.each([false,true])('does not restore the previous ordinary prompt after navig
 	expect(c.messageInput.setText).not.toHaveBeenCalled();
 });
 
-it('consumes the card only on admission, without normalizing the instruction or queuing an edit',async()=>{
+it('submits a follow-up as an ordinary chat turn, without staging or embedding an edit target',async()=>{
 	const {h,c}=fixture();withAdmission(c);
-	const target={message_id:'board',name:'App.tsx',source:'export default () => null',language:'tsx'};
-	const staged=c.stagedEdit={tip:'board',owner:'chat',target};
-	Object.assign(c,{composerSelection:{native:null,tools:[]},editBusy:()=>!!c.taskIds?.length,editInstructionTooLong,toast:{error:vi.fn()},
-		leavingChatPage:()=>false,cancelCardEdit:()=>{c.stagedEdit=null;}});
-	c.taskIds=['busy'];
-	await h.submitComposerPrompt({detail:text});
-	expect(c.messageQueue).toEqual([]);expect(c.stagedEdit).toBe(staged);
-	c.taskIds=null;
-	await h.submitComposerPrompt({detail:'  '});
-	await h.submitComposerPrompt({detail:'á'.repeat(8193)});
-	expect(c.stagedEdit).toBe(staged);expect(c.sendMessage).not.toHaveBeenCalled();
 	await h.submitComposerPrompt({detail:text});
 	const turn=c.history.messages['user-turn'];
-	expect(turn.content).toBe(text);
-	expect(turn.artifact_edit).toEqual({...target,mode:'edit',instruction:text});
-	expect(turn.artifact_edit_owner).toBe(turn.id);
-	expect(c.stagedEdit).toBeNull();expect(c.prompt).toBe('');
+	expect(turn.artifact_edit).toBeUndefined();
+	expect(c.prompt).toBe('');
 });

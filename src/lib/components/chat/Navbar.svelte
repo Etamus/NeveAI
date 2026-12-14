@@ -45,6 +45,7 @@
 	export let moveChatHandler: (id: string, folderId: string) => void;
 
 	let closedBannerIds = [];
+	let chatMenuOpen = false;
 
 </script>
 
@@ -125,11 +126,12 @@
 
 					{#if menuEnabled && chat && (chat.id || $temporaryChatEnabled)}
 						<Menu
+							bind:show={chatMenuOpen}
 							{chat}
 							{moveChatHandler}
 						>
 							<button
-								class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition"
+								class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition {chatMenuOpen ? 'bg-gray-50 dark:bg-gray-850' : ''}"
 								id="chat-context-menu-button"
 								aria-label={$i18n.t('More')} title={$i18n.t('More')}
 							>

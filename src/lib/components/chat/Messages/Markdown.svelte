@@ -81,6 +81,7 @@
 		{tokens}
 		{id}
 		{done}
+		streaming={repairActive}
 		{save}
 		{preview}
 		{paragraphTag}

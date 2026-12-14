@@ -4,6 +4,7 @@
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
+	import { codeWorkbench, setCodeWorkbench } from '$lib/utils/codeWorkbenchPreference';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { slowTooltipDelay } from '$lib/utils/tooltipTiming';
 	import { ENGRAM_MODES, getEngramMode, setEngramMode } from '$lib/utils/llamacppLoadPreferences';
@@ -23,7 +24,6 @@
 		setLocalModelContextPreference,
 		setLocalModelVisionPreference,
 		setLocalModelCachePreference,
-		setLocalModelGpuPriorityPreference,
 		RESPONSE_SPEED_CHANGED
 	} from '$lib/utils/llamacppLoadPreferences';
 
@@ -35,7 +35,6 @@
 	const stepClass =
 		'h-[1.6875rem] w-6 flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 transition disabled:opacity-30';
 	let preferences = getLocalModelLoadPreferences();
-	export let showGpuPriority: boolean;
 	export let engramModelId = '';
 	let engramMode = getEngramMode();
 	let compactionEnabled = getContextCompactionPreference();
@@ -61,16 +60,14 @@
 		}
 	] as const;
 	$: visionEnabled = preferences.vision === 'yes';
-	$: gpuPriorityEnabled = preferences.prioritizeGpu;
 
 	function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
 		if (key === 'context') setLocalModelContextPreference(value as Preferences['context']);
 		else if (key === 'vision') setLocalModelVisionPreference(value as Preferences['vision']);
 		else if (key === 'cache') setLocalModelCachePreference(value as Preferences['cache']);
-		else if (key === 'prioritizeGpu') { setLocalModelGpuPriorityPreference(Boolean(value)); return; }
 		window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 	}
-	function cycle(key: Exclude<keyof Preferences, 'prioritizeGpu'>, options: readonly (string | number)[]) {
+	function cycle(key: keyof Preferences, options: readonly (string | number)[]) {
 		const index = options.indexOf(preferences[key]);
 		update(key, options[(index + 1) % options.length] as Preferences[typeof key]);
 	}
@@ -209,11 +206,11 @@
 			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
 		</div>
-			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0" class:opacity-50={!showGpuPriority}>
-				<Tooltip content={$i18n.t('Prioritizes GPU memory when loading the model.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
-					<span id="load-setting-gpu-priority-label" class={labelClass}>{$i18n.t('Priorizar execução na GPU')}</span>
-				</Tooltip>
-				<div class="shrink-0"><Switch id="load-setting-gpu-priority" ariaLabelledbyId="load-setting-gpu-priority-label" disabled={!showGpuPriority} state={showGpuPriority && gpuPriorityEnabled} on:change={(e) => update('prioritizeGpu', e.detail)} /></div>
-			</div>
+		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
+			<Tooltip content={$i18n.t('Coordinates code review and editing for programming tasks.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+				<span id="load-setting-workbench-label" class={labelClass}>{$i18n.t('Code orchestration')}</span>
+			</Tooltip>
+			<div class="shrink-0"><Switch id="load-setting-workbench" ariaLabelledbyId="load-setting-workbench-label" state={$codeWorkbench} on:change={(e) => setCodeWorkbench(e.detail)} /></div>
+		</div>
 	</div>
 </div>

@@ -183,7 +183,6 @@
 	let filteredSettings = [];
 
 	let search = '';
-	let searchDebounceTimeout;
 
 	const getAvailableSettings = () => {
 		return allSettings.filter((tab) => {
@@ -217,15 +216,6 @@
 		}
 	};
 
-	const searchDebounceHandler = () => {
-		if (searchDebounceTimeout) {
-			clearTimeout(searchDebounceTimeout);
-		}
-
-		searchDebounceTimeout = setTimeout(() => {
-			setFilteredSettings();
-		}, 100);
-	};
 
 	const saveSettings = async (updated) => {
 		console.log(updated);

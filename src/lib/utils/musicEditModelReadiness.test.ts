@@ -43,12 +43,12 @@ describe('local profile sent to the backend', () => {
 	it.each([['auto',0],[8192,8192]])('keeps context %s and the selected load preferences', async (context, expected) => {
 		const profile = compile(sourceFunction(chatPath, 'localChatProfile'), {
 			...normalizers,
-			getLocalModelLoadPreferences: () => ({context, cache:'q8_0', prioritizeGpu:true, vision:'yes', speculative:'high', tokenPrediction:'on'}),
+			getLocalModelLoadPreferences: () => ({context, cache:'q8_0', vision:'yes', speculative:'high', tokenPrediction:'on'}),
 			localStorage:{token:'test'}, getMmProjFiles:async()=>['vision.gguf'], findMatchingMmproj:()=> 'vision.gguf',
 			resolveLocalModelSelection: (id:string) => id==='local/qwen' ? {modelId:id,model:{llamacpp:{n_gpu_layers:32}}} : null
 		});
 		expect(await profile('local/qwen')).toEqual({n_ctx:expected, n_gpu_layers:32, cache_type:'q8_0',
-			prioritize_gpu:true, mmproj_filename:'vision.gguf', speculative_decoding:'off', token_prediction:'on'});
+			mmproj_filename:'vision.gguf', speculative_decoding:'off', token_prediction:'on'});
 		expect(await profile('remote')).toBeUndefined();
 	});
 });

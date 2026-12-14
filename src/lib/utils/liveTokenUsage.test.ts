@@ -35,3 +35,17 @@ it('counts only the latest reading per active reply of the same local model', ()
 	store.clear();
 	expect(get(store)).toEqual([]);
 });
+
+it('uses the runtime model reported by a coding review even when the chat has a preset ID', () => {
+	const store = createLiveTokenUsage();
+	const capture = (chat: string, model: string, tokens: number, coding_inference_call?: number) => store.capture({
+		chat_id: chat, message_id: 'reply', data: { type: 'chat:completion', data: { model, usage: {
+			total_tokens: tokens, context_window: 8192, coding_inference_call
+		} } }
+	});
+	capture('editing', 'local/qwen', 200, 1);
+	capture('chatting', 'local/qwen', 400);
+	capture('separate', 'local/other', 800);
+	expect(sharedTokenUsage(get(store), 'my-coding-preset', 'editing', 'reply', 8192))
+		.toEqual({ own: 200, others: 400, capacity: 8192 });
+});

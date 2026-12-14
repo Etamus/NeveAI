@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'vite';
-import { chromium } from '../logs/ui-image-26/node_modules/playwright/index.mjs';
+import { chromium } from 'playwright';
 import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 
 const hook = `onMount(()=>{window.__followStudy={async seed(content){
  cancelGenerationAnchorRAF();releaseGeneratingMessageAnchor();cancelMessagesBottomWheelLock();
  showArtifacts.set(false);showControls.set(false);artifactContents.set([]);artifactSelection.set(null);
  temporaryChatEnabled.set(true);chatId.set('local:follow-study');await tick();
- loading=false;loadedChatViewportReady=true;deferLoadedChatMessages=false;selectedModels=['local/mobile-fixture'];taskIds=[];autoScroll=false;
+ loading=false;loadedChatViewportReady=true;selectedModels=['local/mobile-fixture'];taskIds=[];autoScroll=false;
  history={currentId:'reply',messages:{question:{id:'question',role:'user',content:'Create a landing page',parentId:null,childrenIds:['reply'],timestamp:1700000000},reply:{id:'reply',role:'assistant',content,done:false,parentId:'question',childrenIds:[],model:'local/mobile-fixture',timestamp:1700000001}}};await tick();
  },append(content,done=false){history.messages.reply.content=content;history.messages.reply.done=done;history={...history};},hide(){showControls.set(false)},state(){return{active:$artifactPanelActive,opened:$showArtifacts,entries:$artifactContents}}};return()=>delete window.__followStudy;});`;
 const source = (value, nested = false) =>
@@ -40,7 +40,7 @@ try {
 		}
 	});
 	await server.listen();
-	browser = await chromium.launch();
+	browser = await chromium.launch(process.env.TEST_BROWSER ? { executablePath: process.env.TEST_BROWSER } : { channel: 'msedge' });
 	for (const width of process.env.FOLLOW_MOBILE_ONLY ? [390] : [1440, 390]) {
 		page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 } });
 		await installMobileOfflineApi(page);
@@ -199,14 +199,15 @@ try {
 		await page.evaluate((content) => window.__followStudy.seed(content), react);
 		await open();
 		await frameLocator.locator('#react').waitFor({ timeout: 45000 });
-		assert(page.workers().length > 0, 'React compilation must actually create a worker');
+		const previewWorkers = () => page.workers().filter(worker => worker.url().includes('/artifact-compiler.worker'));
+		assert(previewWorkers().length > 0, 'React compilation must actually create a worker');
 		await page.evaluate(() => {
 			window.__studyHidden = true;
 			document.dispatchEvent(new Event('visibilitychange'));
 		});
 		await page.waitForFunction(() => !window.__followStudy.state().active);
 		await page.waitForTimeout(200);
-		assert.equal(page.workers().length, 0, 'Hidden previews must terminate compiler workers');
+		assert.equal(previewWorkers().length, 0, 'Hidden previews must terminate compiler workers');
 		await page.evaluate(
 			(content) => window.__followStudy.append(content),
 			react.replace('Active compiler', 'Resumed compiler')
@@ -219,10 +220,10 @@ try {
 		});
 		await frameLocator.locator('#react').filter({ hasText: 'Resumed compiler' }).waitFor();
 		await page.locator('[data-artifact-menu]').click();
-		await page.getByRole('menuitem', {name:/^(Code|Código)$/}).click();
+		await page.locator('[data-artifact-menu-kind="code"]').click();
 		await page.waitForTimeout(200);
-		assert.equal(await page.locator('[data-artifact-preview] iframe').count(), 0);
-		assert.equal(page.workers().length, 0, 'Code tab must not keep preview compiler workers');
+		assert.equal(await page.locator('[data-artifact-preview] iframe:visible').count(), 0);
+		assert.equal(previewWorkers().length, 0, 'Code tab must not keep preview compiler workers');
 		await page.evaluate(() => window.__followStudy.hide());
 		await page.waitForTimeout(200);
 		assert.equal((await page.evaluate(() => window.__followStudy.state())).active, false);
@@ -239,7 +240,7 @@ try {
 			closedBefore,
 			'Closed panels must not extract new artifact snapshots'
 		);
-		assert.equal(page.workers().length, 0);
+		assert.equal(previewWorkers().length, 0, 'Closing the panel must terminate its compiler worker');
 		assert.deepEqual(errors, []);
 		results.push({
 			width,

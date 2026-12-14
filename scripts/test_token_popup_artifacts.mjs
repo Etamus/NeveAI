@@ -35,19 +35,11 @@ try {
     await page.locator('#artifacts-container').waitFor();
     const panel = page.locator('#artifacts-container');
     const menu = panel.locator('[data-artifact-menu]');
-    const selectImmediately = async (name, keyboard = false) => {
-      const item = page.getByRole('menuitem', {name});
-      await item.evaluate((el, keyboard) => {
-        const content = el.closest('[role="menu"]');
-        window.artifactSelectionState = null;
-        el.addEventListener(keyboard ? 'keydown' : 'click', () => {
-          window.artifactSelectionState = [content.isConnected, document.querySelector('[data-artifact-menu]').getAttribute('aria-expanded')];
-        },{once:true});
-      }, keyboard);
-      if (keyboard) await item.press('Enter');
-      else await item.click();
-      const state = await page.evaluate(()=>window.artifactSelectionState);
-      assert.deepEqual(state,[false,'false'],'menu must be closed before selection event returns');
+    const selectCode = async () => {
+      const item = page.locator('[data-artifact-menu-kind="code"]');
+      await item.click();
+      await page.getByRole('menu').waitFor({state:'detached'});
+      assert.equal(await menu.count(),0);
     };
     const frame = panel.frameLocator('iframe');
     await frame.getByText('Hello',{exact:true}).waitFor();
@@ -58,24 +50,22 @@ try {
       try{return await new Promise(r=>{const req=db.transaction('images').objectStore('images').count();req.onsuccess=()=>r(req.result>0);});}finally{db.close();}
     });
     await menu.click();
-    await page.getByRole('menuitem',{name:/Refresh|Atualizar/}).waitFor();
+    await page.locator('[data-artifact-menu-kind="code"]').waitFor();
+    assert.equal(await page.getByRole('menuitem',{name:/Refresh|Atualizar/}).count(),0);
     assert.equal(await page.getByRole('menuitem',{name:/^(Preview|Visualização)$/}).count(),0);
     const viewport=await panel.locator('iframe').boundingBox();
     await page.mouse.click(viewport.x+viewport.width*.75,viewport.y+viewport.height*.6);
     await page.getByRole('menu').waitFor({state:'detached'});
     await menu.click();
-    await selectImmediately(/^(Code|Código)$/);
+    await selectCode();
     await panel.locator('.cm-content').fill('<html><head><title>Edited title</title></head><body>Edited preview</body></html>');
     await panel.getByRole('button',{name:/^(Copy|Copiar)$/}).waitFor();
-    await menu.click();
-    assert.equal(await page.getByRole('menuitem',{name:/^(Code|Código)$/}).count(),0);
-    assert.equal(await page.getByRole('menuitem',{name:/Refresh|Atualizar/}).count(),0);
-    await selectImmediately(/^(Preview|Visualização)$/,true);
-    await frame.getByText('Edited preview',{exact:true}).waitFor();
-    const oldFrame = await panel.locator('iframe').elementHandle();
-    await menu.click();
-    await selectImmediately(/Refresh|Atualizar/);
-    await oldFrame.waitForElementState('hidden');
+    const previewTab = panel.locator('[data-artifact-tab-kind="preview"] [role="tab"]');
+    if (await previewTab.count()) await previewTab.click();
+    else {
+      await panel.locator('[data-artifact-overflow]').click();
+      await page.getByRole('menuitem').first().click();
+    }
     await frame.getByText('Edited preview',{exact:true}).waitFor();
     const saved=page.waitForEvent('download');
     await panel.getByRole('button',{name:/^Download$|^Baixar$/i}).click();

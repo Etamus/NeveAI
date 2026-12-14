@@ -1,6 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { getMeterMessageId } from './chatUsage';
+import { carryUsageSpeed, getMeterMessageId, getRuntimeMeterWindow, getUsageTokensPerSecond } from './chatUsage';
 import { getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageContextWindow, getUsagePromptTokens, getUsageTotalTokens, formatUsageTokensPerSecond } from './chatUsage';
+
+it('uses the requested window only for the model beginning to load', () => {
+	const event = {operationId: 'load', action: 'load' as const, phase: 'start' as const,
+		filename: 'Qwen.gguf', timestamp: 1, contextWindow: 32768};
+	expect(getRuntimeMeterWindow(event, 'local/Qwen')).toBe(32768);
+	expect(getRuntimeMeterWindow(event, 'local/Other')).toBeNull();
+	expect(getRuntimeMeterWindow({...event, contextWindow: 0}, 'local/Qwen')).toBeNull();
+	expect(getRuntimeMeterWindow({...event, phase: 'error'}, 'local/Qwen')).toBeNull();
+	expect(getRuntimeMeterWindow({...event, phase: 'success', result: {id:'local/Qwen', n_ctx: 16384}}, 'local/Qwen')).toBe(16384);
+});
+
+it('keeps the last measured speed across agent and regular phases of the same reply', () => {
+	const draft = { total_tokens: 200, tokens_per_second: 59 };
+	const first = carryUsageSpeed(draft, { coding_inference_call: 1, total_tokens: 120, tokens_per_second: 0 });
+	expect(first).toEqual({ coding_inference_call: 1, total_tokens: 120, tokens_per_second: 59 });
+	const second = carryUsageSpeed(first, { coding_inference_call: 2, total_tokens: 400, tokens_per_second: 44 });
+	expect(second.tokens_per_second).toBe(44);
+	expect(carryUsageSpeed(second, { total_tokens: 160 })).toEqual({ total_tokens: 160, tokens_per_second: 44 });
+	expect(carryUsageSpeed(draft, { total_tokens: 160 })).toEqual({ total_tokens: 160, tokens_per_second: 59 });
+	expect(carryUsageSpeed(draft, { tokens_per_second: 0, predicted_per_second: 32 })).toEqual({ tokens_per_second: 0, predicted_per_second: 32 });
+	expect(carryUsageSpeed(undefined, { total_tokens: 160 })).toEqual({ total_tokens: 160 });
+});
 
 describe('prompt token counts', () => {
 	it.each([
@@ -85,25 +107,55 @@ describe('context at request start', () => {
 describe('integer tokens per second display', () => {
 	it.each([
 		[109.153, '109'], [109.096, '109'], [12.75, '13'],
-		[0.1, '<1'], [0, null], [-1, null], [null, null], [Infinity, null]
+		[0.1, '<1'], [0, null], [-1, null], [null, null], [Infinity, null], [1_000_000, null]
 	])('formats %s as %s', (value, expected) => {
 		expect(formatUsageTokensPerSecond(value)).toBe(expected);
 	});
 });
 
+describe('valid generation speed', () => {
+	it.each([
+		{ predicted_n: 1, predicted_ms: 0.001, predicted_per_second: 0, tokens_per_second: 0 },
+		{ output_tokens: 1, eval_duration: 10_000 },
+		{ tokens_per_second: 1_000_000 },
+		{ predicted_n: 10_000, predicted_ms: 10, predicted_per_second: 1_000_000 },
+	])('ignores invalid samples without erasing prior speed: %j', usage => {
+		expect(getUsageTokensPerSecond(usage)).toBeNull();
+		expect(carryUsageSpeed({ tokens_per_second: 102 }, usage).tokens_per_second).toBe(102);
+	});
+	it.each([
+		[{ output_tokens: 20, predicted_n: 4, predicted_ms: 40 }, 100],
+		[{ eval_count: 2, eval_duration: 50_000_000 }, 40],
+		[{ tokens_per_second: 1_000_000, predicted_per_second: 110 }, 110],
+		[{ output_tokens: 1, predicted_ms: 50_000 }, 0.02]
+	])('accepts valid measurements: %j', (usage, rate) => {
+		expect(getUsageTokensPerSecond(usage)).toBe(rate);
+	});
+});
+
 describe('independent detail rows during generation', () => {
 	it.each([
-		[undefined, { input: 0, speed: null }],
-		[{ prompt_tokens: 0, tokens_per_second: 0 }, { input: 0, speed: null }],
-		[{ cache_n: 16 }, { input: 16, speed: null }],
+		[undefined, { input: 42, speed: '99' }],
+		[{ prompt_tokens: 0, tokens_per_second: 0 }, { input: 42, speed: '99' }],
+		[{ cache_n: 16 }, { input: 16, speed: '99' }],
 		[{ predicted_per_second: 0.2 }, { input: 0, speed: '<1' }],
 		[{ input_tokens: 8, predicted_n: 4, predicted_ms: 500 }, { input: 8, speed: '8' }]
-	])('uses only the current measurements: %j', (usage, expected) => {
+	])('preserves the speed until a new valid measurement arrives: %j', (usage, expected) => {
 		const history = { currentId: 'b', messages: {
 			a: { role: 'assistant', done: true, usage: { prompt_tokens: 42, tokens_per_second: 99 } },
 			b: { role: 'assistant', parentId: 'a', done: false, usage }
 		} };
-		expect(getChatUsageDetails(history, getLastChatUsage(history))).toEqual(expected);
+		expect(getChatUsageDetails(history, getMeterMessageId(history) === 'b' ? usage : history.messages.a.usage)).toEqual(expected);
+	});
+	it('does not borrow a speed from media or an alternate response branch', () => {
+		const usage = { input_tokens: 13, tokens_per_second: 0 };
+		const history = { currentId: 'reply', messages: {
+			media: { role: 'assistant', token_usage_eligible: false, usage: { tokens_per_second: 7 } },
+			request: { role: 'user', parentId: 'media' },
+			alternate: { role: 'assistant', parentId: 'request', usage: { tokens_per_second: 50 } },
+			reply: { role: 'assistant', parentId: 'request', usage }
+		} };
+		expect(getChatUsageDetails(history, usage)).toEqual({ input: 13, speed: null });
 	});
 });
 

@@ -21,7 +21,7 @@
 	import { toast } from 'svelte-sonner';
 	import { getModels } from '$lib/apis';
 	import { getCatalogRevision } from '$lib/apis/llamacpp';
-	import { getLlamaCppStatus, unloadLocalModel, normalizeLlamaCppErrorMessage, LOCAL_MODEL_RUNTIME_EVENT, getLatestLocalModelRuntimeEvent, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
+	import { unloadLocalModel, normalizeLlamaCppErrorMessage, LOCAL_MODEL_RUNTIME_EVENT, getLatestLocalModelRuntimeEvent, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
 	import { modelAvailability, refreshModelAvailability } from '$lib/stores/modelAvailability';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 
@@ -203,20 +203,8 @@
 		}
 	};
 	let showLoadSettings = false;
-	let showGpuPriority = false;
-	let gpuCapability: Promise<boolean> | undefined;
-	function readGpuCapability() {
-		return gpuCapability ??= getLlamaCppStatus(localStorage.token, AbortSignal.timeout(2500))
-			.then(status => status.cpu_only_runtime !== true)
-			.catch(() => { gpuCapability = undefined; return false; });
-	}
-	async function toggleLoadSettings() {
-		if (showLoadSettings) { showLoadSettings = false; return; }
-		const sequence = openingSequence;
-		const supported = await readGpuCapability();
-		if (destroyed || !show || sequence !== openingSequence) return;
-		showGpuPriority = supported;
-		showLoadSettings = true;
+	function toggleLoadSettings() {
+		showLoadSettings = !showLoadSettings;
 	}
 	let openingScroll = false;
 	let openingAvailabilityPending = false;
@@ -540,7 +528,6 @@
 		const sequence = ++openingSequence;
 		if (!open) return;
 		selectedDismiss = false;
-		void readGpuCapability();
 		openingAvailabilityPending = true;
 		void refreshModelAvailability().finally(() => { if (openingSequence === sequence) openingAvailabilityPending = false; });
 		searchValue = '';
@@ -661,7 +648,7 @@
 
 			{#if showLoadSettings}
 				<div data-model-load-settings use:fitLoadSettings class="max-h-[calc(100dvh-7rem)] overflow-y-auto py-1">
-					<LocalModelLoadSettings {showGpuPriority} {engramModelId} />
+					<LocalModelLoadSettings {engramModelId} />
 				</div>
 			{:else}
 			<div class="flex min-h-0 flex-1 flex-col px-1.5 group relative py-1">

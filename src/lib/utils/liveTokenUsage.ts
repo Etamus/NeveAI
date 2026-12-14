@@ -41,10 +41,12 @@ export const liveTokenUsage = createLiveTokenUsage();
 
 export function sharedTokenUsage(readings: Reading[], model: string, chat: string, message: string, window?: number | null) {
 	let own = 0, others = 0;
-	const capacity = window || readings.find(r => r.model === model && r.chat === chat && r.message === message)?.capacity
-		|| readings.find(r => r.model === model)?.capacity;
+	// A saved turn can use a preset ID while llama.cpp reports its runtime model ID.
+	const current = readings.find(r => r.chat === chat && r.message === message);
+	const runtimeModel = current?.model ?? model;
+	const capacity = current?.capacity ?? (window || readings.find(r => r.model === runtimeModel)?.capacity);
 	for (const reading of readings) {
-		if (reading.model !== model || reading.capacity !== capacity) continue;
+		if (reading.model !== runtimeModel || reading.capacity !== capacity) continue;
 		if (reading.chat !== chat) others += reading.tokens;
 		else if (reading.message === message) {
 			own = reading.tokens;

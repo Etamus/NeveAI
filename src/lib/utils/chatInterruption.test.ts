@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { interruptedBlockLabel, interruptedIntegrationStatus } from './chatInterruption';
+import { interruptedBlockLabel, interruptedIntegrationStatus, interruptedPlaceholderLabel } from './chatInterruption';
 import en from '../i18n/locales/en-US/translation.json';
 import pt from '../i18n/locales/pt-BR/translation.json';
 
@@ -9,6 +9,25 @@ const selected = (native: string) => ({ composerIntegration: { native } });
 const reload = (value: any) => JSON.parse(JSON.stringify(value));
 
 describe('interrupted activities', () => {
+	it('distinguishes an interrupted compaction from cancelling after it completed', () => {
+		const started = { action: 'context_compaction', done: false };
+		const ended = { ...started, done: true, hidden: true };
+		const placeholder = (message: any) => interruptedPlaceholderLabel(message, interruptedIntegrationStatus(message));
+		expect(placeholder({ ...stopped, statusHistory: [started] })).toBe('Compaction interrupted.');
+		expect(placeholder(reload({ ...stopped, statusHistory: [started, { ...ended, interrupted: true }] }))).toBe('Compaction interrupted.');
+		expect(placeholder({ ...stopped, statusHistory: [started, ended] })).toBe('Response interrupted.');
+		expect(placeholder({ ...stopped, generationInterrupted: false, statusHistory: [started] })).toBeNull();
+	});
+	it('only uses the general interruption label for a stopped response with nothing to show', () => {
+		const placeholder = (message: any) => interruptedPlaceholderLabel(message, interruptedIntegrationStatus(message));
+		expect(placeholder({ ...stopped, content: '  \n' })).toBe('Response interrupted.');
+		expect(placeholder({ ...stopped, content: 'Partial answer' })).toBeNull();
+		expect(placeholder({ ...stopped, files: [{ id: 'result' }] })).toBeNull();
+		expect(placeholder({ ...stopped, error: { content: 'failure' } })).toBeNull();
+		expect(placeholder({ ...stopped, statusHistory: [{ action: 'web_search', done: false }] })).toBeNull();
+		expect(pt['Compaction interrupted.']).toBe('Compactação interrompida.');
+		expect(pt['Response interrupted.']).toBe('Resposta interrompida.');
+	});
 	it('reports a stopped correction before the first step and between completed steps', () => {
 		const parent = { id: 'user-a', artifact_edit_owner: 'user-a', artifact_edit: { name: 'scene.html' } };
 		const result = { action: 'artifact_edit', done: true, description: 'File edit interrupted.' };

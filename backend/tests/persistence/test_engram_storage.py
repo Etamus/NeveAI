@@ -10,7 +10,7 @@ import pytest
 from neveai.utils import engram, hub_storage
 from neveai.utils.hf_model_catalog import HuggingFaceCatalog, group_files, local_filename
 from neveai.utils.hf_model_catalog import migrate_download_history
-from test_gpu_priority import manager_fixture
+from test_local_model_context import manager_fixture
 from test_hf_catalog import api, fake_runtime, file
 from test_local_model_management import routes
 from test_model_import import import_route, chunks

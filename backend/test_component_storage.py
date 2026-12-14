@@ -54,7 +54,7 @@ def test_auto_cache_uses_experts_and_available_capacity_not_model_name(tmp_path,
     monkeypatch.setattr(cache, '_estimated_buffers', lambda *args: None)
     monkeypatch.setattr(cache.psutil, 'virtual_memory', lambda: SimpleNamespace(total=32*gib, available=24*gib))
     def auto():
-        return cache.choose_auto_cached_expert_args(None, main, tmp_path, -1, False, 32768, None, 'q8_0', False)
+        return cache.choose_auto_cached_expert_args(None, main, tmp_path, -1, 32768, None, 'q8_0', False)
     assert auto() == ['--cpu-moe', '--moe-cache-mib', '5120']
     # Same filename, hardware and file size; only the runtime layout changes.
     def layout(model_weights):

@@ -9,10 +9,11 @@ const labels = {
 	guided_learning: 'Explicação interrompida.',
 	web_search: 'Busca interrompida.',
 	deep_search: 'Pesquisa interrompida.',
+	context_compaction: 'Compaction interrupted.',
 	reasoning: 'Raciocínio interrompido.'
 } as const;
 
-type Status = { action?: string; done?: boolean; error?: boolean; deep_search?: boolean };
+type Status = { action?: string; done?: boolean; error?: boolean; deep_search?: boolean; placement?: string; interrupted?: boolean };
 const media = ['stable_diffusion', 'video_generation', 'music_generation', 'model3d_generation'];
 
 // Only backend activity counts. Composer chips and optimistic progress placeholders do not.
@@ -22,9 +23,10 @@ export function activeIntegrationStatus(statuses: Status[] = []) {
 		const action = status?.action === 'web_search_queries_generated' ? 'web_search' : status?.action;
 		// Learning, like ordinary reasoning, ends with its rendered reasoning block.
 		if (!action || !Object.hasOwn(labels, action) || action === 'reasoning' || action === 'guided_learning') continue;
-		if (status.done !== false || status.error) return null;
+		if (status.error || (status.done !== false && !(action === 'context_compaction' && status.interrupted))) return null;
 		const key = action === 'web_search' && status.deep_search ? 'deep_search' : action;
-		return { action, done: true, description: labels[key as keyof typeof labels] };
+		return { action, done: true, description: labels[key as keyof typeof labels],
+			...(action === 'artifact_edit' && status.placement ? { placement: status.placement } : {}) };
 	}
 	return null;
 }
@@ -59,4 +61,11 @@ export function interruptedIntegrationStatus(message: any, parent?: any) {
 		parent?.standalone_media_features?.[key] === true || message.video_generation_features?.[key] === true ||
 		parent?.video_generation_features?.[key] === true || message.model === 'neve-media/' + key);
 	return action ? { action, done: true, description: labels.stable_diffusion } : null;
+}
+
+export function interruptedPlaceholderLabel(message: any, status: {action?: string} | null) {
+	if (status?.action === 'context_compaction') return labels.context_compaction;
+	if (status || !message?.generationInterrupted || !message.done || message.error || String(message.content ?? '').trim() ||
+		message.files?.length || message.code_executions?.length) return null;
+	return 'Response interrupted.';
 }

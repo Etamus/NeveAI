@@ -1,6 +1,5 @@
 import { normalizeLearningRequestFeatures } from './guidedLearning';
 import { explicitEditFilename, type ArtifactEditTarget } from './artifactEditRequest';
-import { boundedStackSymbols } from './artifacts/stackSymbols';
 import { snapshotVideoRequestFeatures } from './videoGeneration';
 
 const integrations = [
@@ -37,15 +36,20 @@ export function artifactEditTarget(value: any): ArtifactEditTarget | undefined {
 	if (typeof value?.name !== 'string' || !value.name.trim() || typeof value.source !== 'string' ||
 		typeof value.message_id !== 'string' || !value.message_id.trim() ||
 		(value.language !== undefined && typeof value.language !== 'string')) return;
-	const symbols = boundedStackSymbols(value.stack_symbols);
+	const workbench = value.workbench === true ? {workbench:true as const} : {};
+	if (value.mode === 'create') {
+		if (!workbench.workbench || value.source !== '' || value.name !== 'index.html' ||
+			typeof value.instruction !== 'string' || !value.instruction.trim()) return;
+		return { name:'index.html', source:'', message_id:value.message_id, mode:'create', instruction:value.instruction,
+			workbench:true, language:'html' };
+	}
 	if (value.mode !== undefined || value.instruction !== undefined) {
 		if (value.mode !== 'edit' || !explicitEditFilename(value.name) ||
 			typeof value.instruction !== 'string' || !value.instruction.trim()) return;
 		return { name:value.name, source:value.source, message_id:value.message_id, mode:'edit',
-			instruction:value.instruction, ...(value.language !== undefined ? {language:value.language} : {}) };
+			instruction:value.instruction, ...workbench, ...(value.language !== undefined ? {language:value.language} : {}) };
 	}
-	return { name: value.name, source: value.source, message_id: value.message_id,
-		...(symbols.length ? { stack_symbols: symbols } : {}),
+	return { name: value.name, source: value.source, message_id: value.message_id, ...workbench,
 		...(value.language !== undefined ? { language: value.language } : {}) };
 }
 
@@ -69,7 +73,6 @@ export function localChatModelId(model?: ChatModel): string | null {
 }
 
 type ProjectModel = ChatModel & { direct?: boolean; external?: boolean; connection_type?: string };
-export const projectAgentLocalOnly = 'Editing a file requires a local llama.cpp model.';
 
 export function projectAgentTargetsAllowed(ids: string[], catalog: ProjectModel[]): boolean {
 	return ids.length > 0 && ids.every(id => {

@@ -10,6 +10,7 @@ from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from starlette.responses import StreamingResponse
 
 
 BACKEND = Path(__file__).resolve().parent
@@ -28,9 +29,12 @@ def router():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     functions = [f for f in tree.body if isinstance(f, ast.FunctionDef) and
                  f.name in {"_detect_reasoning_control", "_resolve_reasoning_settings", "_strip_image_content"}]
+    functions.extend(f for f in tree.body if isinstance(f, ast.AsyncFunctionDef) and
+                     f.name in {"generate_chat_completion", "_local_chat_completion"})
     manager = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LocalModelManager")
     functions.append(next(m for m in manager.body if isinstance(m, ast.AsyncFunctionDef) and m.name == "chat_completion"))
-    scope = dict(Optional=Optional, re=re, json=json, log=logging.getLogger(__name__), prioritise_gpu_work=lambda fn: fn)
+    scope = dict(Optional=Optional, Request=object, StreamingResponse=StreamingResponse,
+                 re=re, json=json, log=logging.getLogger(__name__), prioritise_gpu_work=lambda fn: fn)
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
     return scope
 
@@ -74,6 +78,47 @@ def test_native_request(router, mode, extended, extra, maximum, budget, options,
     assert "reasoning_effort" not in payload
 
 
+@pytest.mark.parametrize("endpoint", ["generate_chat_completion", "_local_chat_completion"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("settings", [
+    {},
+    {"min_p": None, "top_k": None, "repeat_penalty": None},
+    {"min_p": 0, "top_k": 0, "repeat_penalty": 1, "frequency_penalty": 0, "presence_penalty": 0},
+    {"min_p": 0.12, "top_k": 20, "repeat_penalty": 1.15, "frequency_penalty": 0.2, "presence_penalty": 0.4},
+])
+def test_sampling_settings_distinguish_explicit_values_from_runtime_defaults(router, endpoint, stream, settings):
+    model = "local/test"
+    client = Mock(get=AsyncMock(return_value=Mock(status_code=200)),
+                  post=AsyncMock(return_value=Mock(status_code=200, json=lambda: {})))
+
+    async def stream_proxy(client, payload, model_id):
+        yield b"data: [DONE]\n\n"
+
+    class Manager(SimpleNamespace):
+        chat_completion = router["chat_completion"]
+
+    manager = Manager(is_model_loaded=lambda _: True, _ports={model: 1},
+                      _loaded={model: SimpleNamespace(mmproj_filename=None)},
+                      scan_models=lambda: [{"id": model, "filename": "test.gguf"}],
+                      _stream_proxy=Mock(side_effect=stream_proxy))
+    router.update(model_manager=manager, _get_http_client=lambda _: client,
+                  Models=SimpleNamespace(get_model_by_id=lambda _: None),
+                  get_effective_model_params=lambda _, defaults: defaults,
+                  _messages_have_images=lambda _: False)
+    body = {"model": model, "messages": MESSAGES, "stream": stream, **settings}
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace())))
+    args = (request, body) if endpoint == "generate_chat_completion" else (body,)
+    asyncio.run(router[endpoint](*args))
+    payload = manager._stream_proxy.call_args.args[1] if stream else client.post.call_args.kwargs["json"]
+    for key in ("min_p", "top_k", "repeat_penalty"):
+        if settings.get(key) is None:
+            assert key not in payload
+        else:
+            assert payload[key] == settings[key]
+    for key in ("frequency_penalty", "presence_penalty"):
+        assert payload[key] == settings.get(key, 0)
+
+
 def test_unrelated_templates_keep_their_controls(router):
     detect = router["_detect_reasoning_control"]
     assert detect("Qwen4.gguf", {"chat_template": "enable_thinking"}) == "toggle"
@@ -99,6 +144,23 @@ def test_five_efforts_and_budgets(router, control, efforts, instant):
               ("reasoning", True, False, True)]
     for level, limit, effort in zip(levels, (instant, 2048, 8192, 32768, 131072), efforts):
         assert router["_resolve_reasoning_settings"](control, *level)[1:] == (limit, effort)
+
+
+@pytest.mark.parametrize("context,limits", [
+    (8192, (4096, 4096, 4096)), (16384, (8192, 8192, 8192)),
+    (32768, (8192, 16384, 16384)), (65536, (8192, 32768, 32768)),
+    (131072, (8192, 32768, 65536)), (262144, (8192, 32768, 131072)),
+    (524288, (8192, 32768, 131072)),
+])
+def test_reserved_context_limits_budget_not_effort(router, context, limits):
+    resolve = router["_resolve_reasoning_settings"]
+    levels = [(True, False, False), (True, True, False), (True, False, True)]
+    for model in ("qwen4_effort", "bonsai_effort", "inkling_effort", "glm_effort", "mistral_effort", "effort", "budget", "toggle"):
+        for level, budget in zip(levels, limits):
+            baseline = resolve(model, "reasoning", *level)
+            assert resolve(model, "reasoning", *level, reserved_context=context) == (baseline[0], budget, baseline[2])
+        for mode in ("quick", "reasoning"):
+            assert resolve(model, mode, False, reserved_context=context) == resolve(model, mode, False)
 
 
 @pytest.mark.parametrize("pattern,qwen", [("Qwen4*00001-of-*.gguf", True), ("Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf", False)])

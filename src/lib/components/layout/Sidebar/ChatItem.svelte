@@ -7,7 +7,7 @@
 
 	const dispatch = createEventDispatcher();
 
-	import { cloneChatById, deleteChatById, getAllTags, getChatById, getChatList, getPinnedChatList, updateChatById, updateChatFolderIdById } from '$lib/apis/chats';
+	import { cloneChatById, deleteChatById, getAllTags, getChatList, getPinnedChatList, updateChatById, updateChatFolderIdById } from '$lib/apis/chats';
 	import {
 		chatId,
 		chatTitle as _chatTitle,
@@ -54,38 +54,10 @@
 
 	export let onDragEnd: (event: DragEvent) => void = () => {};
 
-	function formatTimeAgo(timestamp: number): string {
-		const now = Date.now();
-		const diff = now - timestamp * 1000; // timestamp is in seconds
-
-		const seconds = Math.floor(diff / 1000);
-		const minutes = Math.floor(seconds / 60);
-		const hours = Math.floor(minutes / 60);
-		const days = Math.floor(hours / 24);
-		const weeks = Math.floor(days / 7);
-		const years = Math.floor(days / 365);
-
-		if (years > 0) return $i18n.t('{{COUNT}}y', { COUNT: years, context: 'time_ago' });
-		if (weeks > 0) return $i18n.t('{{COUNT}}w', { COUNT: weeks, context: 'time_ago' });
-		if (days > 0) return $i18n.t('{{COUNT}}d', { COUNT: days, context: 'time_ago' });
-		if (hours > 0) return $i18n.t('{{COUNT}}h', { COUNT: hours, context: 'time_ago' });
-		if (minutes > 0) return $i18n.t('{{COUNT}}m', { COUNT: minutes, context: 'time_ago' });
-		return $i18n.t('1m', { context: 'time_ago' });
-	}
-
-	let chat = null;
-	let draggable = true;
 
 	let mouseOver = false;
 	let chatMenuOpen = false;
 
-	const loadChat = async () => {
-		if (!chat) {
-			draggable = false;
-			chat = await getChatById(localStorage.token, id);
-			draggable = true;
-		}
-	};
 
 	let confirmEdit = false;
 
@@ -462,7 +434,7 @@
 				>
 					<button
 						aria-label="Chat Menu"
-						class="relative left-[2px] grid size-5 place-items-center self-center dark:hover:text-white transition m-0 p-0"
+						class="relative left-[2px] grid size-5 place-items-center self-center dark:hover:text-white transition m-0 p-0 {chatMenuOpen ? 'dark:text-white' : ''}"
 						on:click={() => {
 							dispatch('select');
 						}}

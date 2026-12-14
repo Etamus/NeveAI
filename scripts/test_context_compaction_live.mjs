@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium} from '../logs/ui-image-26/node_modules/playwright/index.mjs';
 
 const base='http://127.0.0.1:8080', model='local/Qwen3.5-9B-UD-Q4_K_XL';
-const config={filename:'Qwen3.5-9B-UD-Q4_K_XL.gguf',n_ctx:16384,mmproj_filename:'',cache_type:'q8_0',n_gpu_layers:-1,prioritize_gpu:true,speculative_decoding:'off',token_prediction:'off'};
+const config={filename:'Qwen3.5-9B-UD-Q4_K_XL.gguf',n_ctx:16384,mmproj_filename:'',cache_type:'q8_0',n_gpu_layers:-1,speculative_decoding:'off',token_prediction:'off'};
 async function request(path,body){const r=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const text=await r.text();assert(r.ok,text);return JSON.parse(text);}
 const original=await request('/llamacpp/models/loaded');
 assert(original.models.length===1&&original.models[0].id===model,'Run after loading only the authorized test model');

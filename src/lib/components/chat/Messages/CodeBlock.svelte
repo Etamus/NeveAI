@@ -1,17 +1,23 @@
 <script lang="ts">
 	import { downloadChatFile } from '$lib/utils/chatFileSave';
-	import { createCodeBlockHighlighter, detectCodeLanguage } from '$lib/utils/codeBlockHighlight';
+	import { createCodeBlockHighlighter, detectCodeLanguage, paintCodeBlock } from '$lib/utils/codeBlockHighlight';
 	const highlightCode = createCodeBlockHighlighter();
 	let highlighted: string | null = null;
 	let cancelDetection = () => {};
-	function updateHighlight(text: string, language: string) {
+	function updateHighlight(text: string, language: string, live: boolean) {
 		cancelDetection();
+		// The live painter updates colors off the streaming render path.
+		if (live) {
+			highlighted = null;
+			return;
+		}
 		highlighted = highlightCode(text, language);
 		if (highlighted === null) cancelDetection = detectCodeLanguage(text, html => { highlighted = html; });
 	}
-	$: updateHighlight(code, lang);
+	$: updateHighlight(code, lang, liveFence);
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, tick, onDestroy } from 'svelte';
+	import CopyButton from '$lib/components/common/CopyButton.svelte';
 	import { config } from '$lib/stores';
 	import OrbitingSpheres from '$lib/components/common/OrbitingSpheres.svelte';
 	import ErrorDisplay from './Error.svelte';
@@ -51,6 +57,7 @@
 	export let preview = false;
 	export let collapsed = false;
 	export let hideToolbar = false;
+	export let liveFence = false;
 
 	export let token: any = null;
 	export let lang = '';
@@ -103,7 +110,6 @@
 	let result = null;
 	let files = null;
 
-	let copied = false;
 	let saved = false;
 
 
@@ -115,15 +121,6 @@
 
 		setTimeout(() => {
 			saved = false;
-		}, 1000);
-	};
-
-	const copyCode = async () => {
-		copied = true;
-		await copyToClipboard(_code);
-
-		setTimeout(() => {
-			copied = false;
 		}, 1000);
 	};
 
@@ -518,19 +515,8 @@
 						{/if}
 					{/if}
 
-					<Tooltip content={copied ? $i18n.t('Copied') : $i18n.t('Copy')} placement="top">
-						<button
-							class="copy-code-button flex items-center justify-center bg-none border-none transition rounded-md p-1 hover:bg-gray-200 dark:hover:bg-gray-700"
-							aria-label={copied ? $i18n.t('Copied') : $i18n.t('Copy')}
-							on:click={copyCode}
-						>
-							{#if copied}
-								<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="size-4"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
-							{:else}
-								<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="size-4"><path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0 0 13.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 0 1-.75.75H9.75a.75.75 0 0 1-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 0 1 1.927-.184" /></svg>
-							{/if}
-						</button>
-					</Tooltip>
+					<CopyButton className="copy-code-button flex items-center justify-center bg-none border-none transition rounded-md p-1 hover:bg-gray-200 dark:hover:bg-gray-700"
+						write={() => copyToClipboard(_code)} />
 
 					<Tooltip content={$i18n.t('Download')} placement="top">
 						<button
@@ -595,7 +581,7 @@
 						result) &&
 						'border-bottom-left-radius: 0px; border-bottom-right-radius: 0px;'}"><code
 						class="language-{lang} rounded-t-none whitespace-pre text-sm"
-								>{#if highlighted !== null}{@html highlighted}{:else}{code}{/if}</code
+						use:paintCodeBlock={{ code, lang, live: liveFence, html: highlighted }}></code
 							></pre>
 					{/if}
 				{:else}

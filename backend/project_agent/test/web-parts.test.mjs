@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import manifest from '../package.json' with { type: 'json' };
-import {correctDocument} from '../correct-document.mjs';
+import {runWorkbench} from '../pi-workbench.mjs';
 import {formatOf,validateDocument} from '../static-check.mjs';
 
 test('frontend extension table routes every advertised part, independent of editor hints',()=>{
@@ -15,7 +15,7 @@ test('frontend extension table routes every advertised part, independent of edit
 test('attachments without a web extension never reach inference, even with a web hint',async()=>{
   for (const filename of ['report.txt','notes.md','paper.pdf','table.csv','slide.pptx','icon.svg.xml','tsx']) {
     let calls=0;
-    const result=await correctDocument({filename,language:'tsx',source:'report',diagnostic:'preview failed',model:'fixture'},
+    const result=await runWorkbench({filename,language:'tsx',source:'report',mode:'edit',instruction:'change text',model:'fixture'},
       {request:async()=>{calls++;throw Error('Unexpected inference');}});
     assert.equal(calls,0,filename);
     assert.equal(result.ok,false,filename);

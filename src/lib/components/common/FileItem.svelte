@@ -15,7 +15,6 @@
 	import OrbitingSpheres from './OrbitingSpheres.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import AttachmentFile from '$lib/components/icons/AttachmentFile.svelte';
-	import Pencil from '$lib/components/icons/Pencil.svelte';
 	import CodeBracket from '$lib/components/icons/CodeBracket.svelte';
 	import AttachmentRemoveButton from './AttachmentRemoveButton.svelte';
 
@@ -37,9 +36,9 @@
 	export let inputChip = false;
 	export let chatAttachment = false;
 	export let resultName: string | undefined = undefined;
-	export let editTarget: (() => void) | undefined = undefined;
-	export let editId: string | undefined = undefined;
+	export let artifactId: string | undefined = undefined;
 	export let openGeneratedPreview: ((source: string) => void) | undefined = undefined;
+	export let generatedDownload: {name:string; prepare:(source:string)=>Promise<Blob>} | undefined = undefined;
 	let previewRead: AbortController | undefined;
 	onDestroy(() => previewRead?.abort());
 	export let composerTile = false;
@@ -83,11 +82,15 @@
 			? 'presentation'
 			: null;
 
-	const downloadGeneratedFile = () => downloadChatFile(item?.name ?? item?.meta?.name ?? name ?? 'arquivo',
-		() => fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(item.id)}/content`, {
+	const downloadGeneratedFile = () => {
+		const project = generatedDownload;
+		return downloadChatFile(project?.name ?? item?.name ?? item?.meta?.name ?? name ?? 'arquivo',
+			async () => project ? project.prepare(await fetchEditFile(item.id,name,AbortSignal.timeout(15000))) :
+			fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(item.id)}/content`, {
 			credentials: 'include', redirect: 'error',
 			headers: localStorage.token ? { authorization: `Bearer ${localStorage.token}` } : {}
-		}));
+			}));
+	};
 	const openAttachment = async () => {
 		if (openGeneratedPreview) {
 			previewRead?.abort();
@@ -121,8 +124,7 @@
 			<span class="flex min-h-0 flex-1 items-center justify-center">
 				{#if !loading}
 
-				{#if type==='artifact-edit'}<Pencil className="size-5" />
-				{:else if type==='collection'}<Database className="size-5" />
+				{#if type==='collection'}<Database className="size-5" />
 				{:else if type==='note'}<PageEdit className="size-5" />
 				{:else if type==='chat'}<ChatBubble className="size-5" />
 				{:else if type==='folder'}<Folder className="size-5" />
@@ -137,7 +139,7 @@
 		{#if dismissible}<AttachmentRemoveButton label={$i18n.t('Remove file')} on:click={()=>dispatch('dismiss')} />{/if}
 	</div>
 {:else if item?.generated}
-	<GeneratedResultCard {className} {editTarget} {editId} artifact={!!openGeneratedPreview} name={resultName ?? decodeString(name)} format={normalizedFileName.includes('.') ? fileExtension.toUpperCase() : contentType?.split('/').pop()?.toUpperCase() || $i18n.t('File')} open={openAttachment} download={downloadGeneratedFile}>
+	<GeneratedResultCard {className} {artifactId} name={resultName ?? decodeString(name)} format={normalizedFileName.includes('.') ? fileExtension.toUpperCase() : contentType?.split('/').pop()?.toUpperCase() || $i18n.t('File')} open={openAttachment} download={downloadGeneratedFile}>
 		{#if openGeneratedPreview}<CodeBracket className="size-4.5" />{:else}<AttachmentFile {name} {contentType} kindOverride={attachmentKind} className="size-4.5" />{/if}
 	</GeneratedResultCard>
 {:else}

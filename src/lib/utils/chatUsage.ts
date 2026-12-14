@@ -36,6 +36,14 @@ export const getUsageContextWindow = (usage: any): number | null => {
 	return Number.isFinite(value) && value > 0 ? value : null;
 };
 
+export function getRuntimeMeterWindow(event: import('$lib/apis/llamacpp').LocalModelRuntimeEventDetail | null, modelId: string | null, filename?: string) {
+	if (!event || !modelId || event.action !== 'load' || event.phase === 'error') return null;
+	const loadedId = event.modelId ?? event.result?.id;
+	const knownFile = filename ?? `${modelId.replace(/^local\//, '')}.gguf`;
+	if (loadedId != null ? loadedId !== modelId : event.filename?.toLowerCase() !== knownFile.toLowerCase()) return null;
+	return getUsageContextWindow({context_window: event.phase === 'start' ? event.contextWindow : event.result?.n_ctx});
+}
+
 export const getChatContextWindow = (history: any): number | null => {
 	let id = history?.currentId;
 	const visited = new Set<string>();
@@ -82,6 +90,17 @@ const speedNumber = (value: unknown): number | null => {
 	return Number.isFinite(number) && number >= 0 ? number : null;
 };
 
+// Reject impossible readings, including ones already normalized by an older backend.
+const validSpeed = (value: number | null): value is number =>
+	value !== null && value > 0 && value <= 100_000;
+
+const speedFromTiming = (tokens: number | null, milliseconds: number | null): number | null => {
+	// llama.cpp can emit 0.001 ms before it has measured generation time.
+	if (tokens === null || milliseconds === null || milliseconds < 1) return null;
+	const rate = tokens / (milliseconds / 1000);
+	return validSpeed(rate) ? rate : null;
+};
+
 export const getUsageTokensPerSecond = (usage: any): number | null => {
 	if (!usage) return null;
 	for (const key of [
@@ -90,28 +109,34 @@ export const getUsageTokensPerSecond = (usage: any): number | null => {
 		'predicted_per_second', 'eval_per_second'
 	]) {
 		const value = speedNumber(usage[key]);
-		if (value !== null) return value;
+		if (validSpeed(value)) return value;
 	}
 	const output = speedNumber(
 		usage.output_tokens ?? usage.completion_tokens ?? usage.eval_count ?? usage.predicted_n
 	);
-	if (output === null) return null;
 	const nanoseconds = speedNumber(usage.eval_duration);
-	if (nanoseconds && nanoseconds > 0) return output / (nanoseconds / 1_000_000_000);
-	const milliseconds = speedNumber(usage.predicted_ms);
-	return milliseconds && milliseconds > 0 ? output / (milliseconds / 1000) : null;
+	return speedFromTiming(speedNumber(usage.eval_count) ?? output, nanoseconds === null ? null : nanoseconds / 1_000_000) ??
+		speedFromTiming(speedNumber(usage.predicted_n) ?? output, speedNumber(usage.predicted_ms));
 };
 
 export const formatUsageTokensPerSecond = (value: number | null): string | null =>
-	value !== null && Number.isFinite(value) && value > 0
+	validSpeed(value)
 		? (value < 0.5 ? '<1' : value.toFixed(0)) : null;
 
+export function carryUsageSpeed(previous: any, current: any) {
+	if (!current || (getUsageTokensPerSecond(current) ?? 0) > 0) return current;
+	const speed = getUsageTokensPerSecond(previous);
+	return speed !== null && speed > 0
+		? { ...current, tokens_per_second: speed } : current;
+}
+
 export const getChatUsageDetails = (history: any, lastUsage: any) => {
-	const reply = history?.messages?.[history.currentId];
-	const usage = reply?.role === 'assistant' && !reply.done && !isVisualMediaResponse(reply, history)
-		? reply.usage : lastUsage;
+	const speed = formatUsageTokensPerSecond(getUsageTokensPerSecond(lastUsage));
+	// A new reply can report its input before it has measured output speed.
+	const previousSpeedId = speed === null ? findUsageMessageId(history, ({ usage }) =>
+		(getUsageTokensPerSecond(usage) ?? 0) > 0) : null;
 	return {
-		input: getUsagePromptTokens(usage),
-		speed: formatUsageTokensPerSecond(getUsageTokensPerSecond(usage))
+		input: getUsagePromptTokens(lastUsage),
+		speed: speed ?? formatUsageTokensPerSecond(getUsageTokensPerSecond(history?.messages?.[previousSpeedId]?.usage))
 	};
 };

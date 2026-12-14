@@ -12,7 +12,6 @@ import sys
 import time
 import json
 import base64
-import hashlib
 import signal
 import logging
 import asyncio
@@ -39,7 +38,7 @@ from neveai.utils.voice_priority import primary_gpu_work, prioritise_gpu_work
 from neveai.utils.llamacpp_updates import installed_backend, read_installed_runtime
 from neveai.utils.local_model_context import (
     AUTO_CONTEXT_CAP, bounded_context, context_memory_margin, is_memory_failure,
-    plan_auto_context, runtime_context, require_gpu_device,
+    plan_auto_context, runtime_context,
 )
 
 log = logging.getLogger(__name__)
@@ -150,6 +149,7 @@ def _resolve_reasoning_settings(
     extended: Optional[bool],
     unlimited: bool = False,
     maximum: bool = False,
+    reserved_context: Optional[int] = None,
 ) -> tuple[bool, Optional[int], Optional[str]]:
     """Return no_think, token budget and effort for a semantic UI state."""
     quick = mode == "quick"
@@ -161,6 +161,8 @@ def _resolve_reasoning_settings(
             budget = 32768
         elif extended is not None:
             budget = 8192 if extended else 2048
+        if budget is not None and budget > 2048 and reserved_context and reserved_context > 0:
+            budget = min(budget, reserved_context // 2)
     if control == "inkling_effort":
         return quick, budget, ("none" if quick else "max" if unlimited or maximum else "high" if extended else "medium")
 
@@ -454,12 +456,11 @@ class _LoadedModelInfo:
         "speculative_method",
         "reasoning_control",
         "unload_requested",
-        "prioritize_gpu",
         "chat_profile",
         "chat_slots",
     )
 
-    def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off", prioritize_gpu: bool = False):
+    def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off"):
         self.model_id = model_id
         self.filename = filename
         self.loaded_at = int(time.time())
@@ -476,7 +477,6 @@ class _LoadedModelInfo:
         self.chat_profile = None
         self.chat_slots = 1
         self.unload_requested = False
-        self.prioritize_gpu = prioritize_gpu
         self.token_prediction = _normalize_token_prediction(token_prediction)
         if self.token_prediction != "off":
             speculative_decoding = "off"
@@ -498,7 +498,6 @@ class _LoadedModelInfo:
             "speculative_decoding": self.speculative_decoding,
             "token_prediction": self.token_prediction,
             "speculative_method": self.speculative_method,
-            "prioritize_gpu": self.prioritize_gpu,
         }
 
 
@@ -667,7 +666,6 @@ class LocalModelManager:
                     "speculative_decoding": info.speculative_decoding if is_loaded else None,
                     "token_prediction": info.token_prediction if is_loaded else None,
                     "speculative_method": info.speculative_method if is_loaded else None,
-                    "prioritize_gpu": info.prioritize_gpu if is_loaded else False,
                     "process_rss_bytes": self._get_process_rss(model_id) if is_loaded else None,
                 })
         return results
@@ -806,7 +804,6 @@ class LocalModelManager:
         cache_type: str = "f16",
         speculative_decoding: str = "default",
         token_prediction: str = "off",
-        prioritize_gpu: bool = False,
         on_load_start=None,
         *,
         restore_auto_context: bool = False,
@@ -849,13 +846,6 @@ class LocalModelManager:
                     raise FileNotFoundError(f"mmproj file not found: {mmproj_filename}")
 
         model_id = hub_storage.model_id(filepath)
-        if engram_mode == "ssd-moe" and prioritize_gpu:
-            raise ValueError("SSD + cache MoE requer especialistas na CPU. Desative a prioridade de GPU.")
-        if prioritize_gpu and is_cpu_only_runtime():
-            prioritize_gpu = False
-        if prioritize_gpu:
-            await asyncio.to_thread(require_gpu_device, LLAMACPP_SERVER_DIR)
-            n_gpu_layers = -1
         requested_gpu_layers = n_gpu_layers
         token_prediction = _normalize_token_prediction(token_prediction)
         speculative_decoding = _normalize_speculative_decoding(speculative_decoding)
@@ -877,7 +867,6 @@ class LocalModelManager:
                 and existing.engram_mode == (engram_mode if table else None)
                 and existing.speculative_decoding == speculative_decoding
                 and existing.token_prediction == token_prediction
-                and existing.prioritize_gpu == prioritize_gpu
             ):
                 return existing.load_result()
 
@@ -932,12 +921,12 @@ class LocalModelManager:
                 if engram_mode == 'ssd-moe':
                     from neveai.utils.engram_moe_cache import cached_expert_args
                     return placement + await asyncio.to_thread(cached_expert_args, LLAMACPP_SERVER_BIN,
-                        filepath, table, n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, cache_type, mtp)
+                        filepath, table, n_gpu_layers, n_ctx, mmproj_path, cache_type, mtp)
                 if table and engram_mode == 'auto':
                     from neveai.utils.engram_moe_cache import choose_auto_cached_expert_args
                     extra = [] if skip_auto_cache else await asyncio.to_thread(
                         choose_auto_cached_expert_args, LLAMACPP_SERVER_BIN, filepath, table,
-                        n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, cache_type, mtp)
+                        n_gpu_layers, n_ctx, mmproj_path, cache_type, mtp)
                     auto_mode = 'ssd-moe' if extra else 'auto'
                     return engram.runtime_args(table, auto_mode) + extra
                 return placement
@@ -946,7 +935,6 @@ class LocalModelManager:
                 n_ctx, n_gpu_layers = await asyncio.to_thread(
                     plan_auto_context, LLAMACPP_SERVER_DIR, filepath, n_gpu_layers, cache_type,
                     mmproj_path, effective_prediction == "on" and mmproj_path is None, device,
-                    prioritize_gpu=prioritize_gpu,
                     extra_args=await placement_args(),
                 )
             if pair:
@@ -970,7 +958,7 @@ class LocalModelManager:
                     actual_placement = await placement_args()
                     for cache_attempt in range(3):
                         try:
-                            await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, prioritize_gpu=prioritize_gpu, placement=actual_placement, draft_args=draft_args)
+                            await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, placement=actual_placement, draft_args=draft_args)
                             break
                         except Exception as error:
                             if '--moe-cache-mib' not in actual_placement or not is_memory_failure(error):
@@ -1027,13 +1015,9 @@ class LocalModelManager:
                         log.info("Automatic speculative decoding: falling back to Ngram for %s", model_id)
                         continue
                     if not auto_context or not is_memory_failure(error) or attempt == 5:
-                        if prioritize_gpu and is_memory_failure(error):
-                            raise RuntimeError("Nao ha memoria suficiente para carregar todas as camadas na GPU com este contexto/cache. Reduza o contexto ou desative Priorizar execucao na GPU.") from error
                         raise
                     n_ctx = bounded_context(n_ctx // 2) if n_ctx > 2048 else 0
                     if n_ctx == 0:
-                        if prioritize_gpu:
-                            raise RuntimeError("O modelo nao coube integralmente na GPU nem com o contexto automatico minimo. Desative Priorizar execucao na GPU para permitir uso da CPU.") from error
                         raise
                     self._ports[model_id] = port
             else:
@@ -1052,7 +1036,6 @@ class LocalModelManager:
                 cache_type,
                 speculative_decoding,
                 token_prediction,
-                prioritize_gpu,
             )
             self._loaded[model_id].context_auto = auto_context or restore_auto_context
             self._loaded[model_id].requested_gpu_layers = requested_gpu_layers
@@ -1135,7 +1118,6 @@ class LocalModelManager:
                 "cache_type": info.cache_type,
                 "speculative_decoding": info.speculative_decoding,
                 "token_prediction": info.token_prediction,
-                "prioritize_gpu": info.prioritize_gpu,
             })
 
         # Unload all models
@@ -1163,7 +1145,6 @@ class LocalModelManager:
                 cache_type=m.get("cache_type", "f16"),
                 speculative_decoding=m.get("speculative_decoding", "off"),
                 token_prediction=m.get("token_prediction", "off"),
-                prioritize_gpu=m.get("prioritize_gpu", False),
             )
             resident = self._loaded[result["id"]]
             resident.mmproj_filename = m.get("mmproj_filename")
@@ -1172,7 +1153,7 @@ class LocalModelManager:
 
     # -- subprocess management ------------------------------------------
 
-    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, prioritize_gpu: bool = False, placement=(), draft_args=()):
+    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, placement=(), draft_args=()):
         """Start llama-server.exe with the given model on the given port."""
         if not LLAMACPP_SERVER_BIN.exists():
             raise FileNotFoundError(
@@ -1185,7 +1166,7 @@ class LocalModelManager:
             "--model", str(model_path),
             "--host", LLAMACPP_HOST,
             "--port", str(port),
-            "--n-gpu-layers", "all" if prioritize_gpu else str(n_gpu_layers),
+            "--n-gpu-layers", str(n_gpu_layers),
             "--ctx-size", str(n_ctx),
             "--flash-attn", "auto",
             "--cache-type-k", cache_type,
@@ -1193,9 +1174,7 @@ class LocalModelManager:
             "--no-webui",
             *placement,
         ]
-        if prioritize_gpu:
-            cmd += ["--fit", "off"]
-        elif n_ctx == 0:
+        if n_ctx == 0:
             cmd += ["--fit", "on", "--fit-target", str(context_memory_margin(mmproj_path, token_prediction != "off" and mmproj_path is None)), "--fit-ctx", "2048"]
         if auto_context or draft_args:
             cmd += ["--parallel", "1"]
@@ -1397,13 +1376,13 @@ class LocalModelManager:
         stream: bool = False,
         temperature: float = 0.7,
         top_p: float = 1.0,
-        top_k: int = 0,
-        min_p: float = 0.0,
+        top_k: Optional[int] = None,
+        min_p: Optional[float] = None,
         max_tokens: int = -1,
         stop: Optional[list[str]] = None,
         frequency_penalty: float = 0.0,
         presence_penalty: float = 0.0,
-        repeat_penalty: float = 1.0,
+        repeat_penalty: Optional[float] = None,
         seed: Optional[int] = None,
         mirostat: int = 0,
         mirostat_eta: float = 0.1,
@@ -1493,11 +1472,11 @@ class LocalModelManager:
         }
         if stop:
             payload["stop"] = stop
-        if top_k and top_k > 0:
+        if top_k is not None and top_k >= 0:
             payload["top_k"] = top_k
-        if min_p and min_p > 0:
+        if min_p is not None and min_p >= 0:
             payload["min_p"] = min_p
-        if repeat_penalty != 1.0:
+        if repeat_penalty is not None:
             payload["repeat_penalty"] = repeat_penalty
         if seed is not None:
             payload["seed"] = seed
@@ -1674,7 +1653,6 @@ class LoadModelRequest(BaseModel):
     cache_type: str = "f16"  # f16 | q8_0 | q4_0
     speculative_decoding: str = "default"  # default/off | high (Ngram) | dspark
     token_prediction: str = "off"  # on (MTP) | off | auto (DSpark, MTP or Ngram)
-    prioritize_gpu: bool = False
 
 class UnloadModelRequest(BaseModel):
     model_id: str
@@ -1930,7 +1908,6 @@ async def get_llamacpp_status():
         "models_count": len(model_manager.scan_models()),
         "mmproj_count": len(model_manager.scan_mmproj_files()),
         "automatic_context": True,
-        "gpu_priority_supported": True,
         "cpu_only_runtime": is_cpu_only_runtime(),
     }
 
@@ -2073,10 +2050,13 @@ async def _local_chat_completion(body):
     stream = body.get("stream", False)
     temperature = body.get("temperature", 0.7)
     top_p = body.get("top_p", 1.0)
+    top_k = body.get("top_k")
+    min_p = body.get("min_p")
     max_tokens = body.get("max_tokens", -1)  # -1 = unlimited (bounded by n_ctx)
     stop = body.get("stop", None)
     frequency_penalty = body.get("frequency_penalty", 0.0)
     presence_penalty = body.get("presence_penalty", 0.0)
+    repeat_penalty = body.get("repeat_penalty")
 
     if not model_id.startswith("local/"):
         raise HTTPException(status_code=400, detail="Model ID must start with 'local/'")
@@ -2095,10 +2075,13 @@ async def _local_chat_completion(body):
                 stream=True,
                 temperature=temperature,
                 top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
                 max_tokens=max_tokens,
                 stop=stop,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                repeat_penalty=repeat_penalty,
             )
             return StreamingResponse(
                 generator,
@@ -2116,10 +2099,13 @@ async def _local_chat_completion(body):
                 stream=False,
                 temperature=temperature,
                 top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
                 max_tokens=max_tokens,
                 stop=stop,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                repeat_penalty=repeat_penalty,
             )
             return result
     except KeyError as e:
@@ -2238,13 +2224,13 @@ async def generate_chat_completion(
     stream = form_data.get("stream", False)
     temperature = form_data.get("temperature", 0.7)
     top_p = form_data.get("top_p", 1.0)
-    top_k = form_data.get("top_k", 0)
-    min_p = form_data.get("min_p", 0.0)
+    top_k = form_data.get("top_k")
+    min_p = form_data.get("min_p")
     max_tokens = form_data.get("max_tokens", -1)  # -1 = unlimited (bounded by n_ctx)
     stop = form_data.get("stop", None)
     frequency_penalty = form_data.get("frequency_penalty", 0.0)
     presence_penalty = form_data.get("presence_penalty", 0.0)
-    repeat_penalty = form_data.get("repeat_penalty", 1.0)
+    repeat_penalty = form_data.get("repeat_penalty")
     seed = form_data.get("seed", None)
     mirostat = form_data.get("mirostat", 0)
     mirostat_eta = form_data.get("mirostat_eta", 0.1)
@@ -2299,7 +2285,6 @@ async def generate_chat_completion(
                         engram_mode=loaded_info.engram_mode or "auto",
                         speculative_decoding=loaded_info.speculative_decoding,
                         token_prediction=loaded_info.token_prediction,
-                        prioritize_gpu=loaded_info.prioritize_gpu,
                     )
                 except Exception as e:
                     log.error(
@@ -2314,6 +2299,7 @@ async def generate_chat_completion(
             reasoning_extended_enabled if reasoning_extended is not None else None,
             reasoning_unlimited,
             reasoning_maximum,
+            reserved_context=getattr(model_manager._loaded.get(model_id), "n_ctx", None),
         )
 
     # Preserve the legacy marker so the response middleware also removes any
@@ -2330,6 +2316,7 @@ async def generate_chat_completion(
 
     compaction_unsafe = (
         form_data.get("continue_response") or metadata.get("continue_response")
+        or (metadata.get("coding_review") or {}).get("recovery_target")
         or form_data.get("tools") or response_format or metadata.get("files")
         or metadata.get("tool_ids")
         or any((metadata.get("features") or {}).get(key) for key in (
@@ -2375,11 +2362,34 @@ async def generate_chat_completion(
             choice = result["choices"][0]
             return choice["message"].get("content") if choice.get("finish_reason") == "stop" else None
 
-        messages = await context_compactor.compact(
-            messages, context_window=getattr(loaded, "n_ctx", None),
-            scope=f"{getattr(user, 'id', '')}:{metadata.get('chat_id', '')}:{model_id}:{getattr(loaded, 'loaded_at', '')}:{getattr(loaded, 'n_ctx', '')}:{template_options}",
-            count=count_context, summarize=summarize_context,
-        )
+        compacting = False
+
+        async def compacting_status(done=False, interrupted=False):
+            nonlocal compacting
+            if compacting == (not done) or not all(metadata.get(k) for k in ("user_id", "chat_id", "message_id")):
+                return
+            compacting = not done
+            from neveai.socket.main import get_event_emitter
+            try:
+                await get_event_emitter(metadata)({"type": "status", "data": {
+                    "action": "context_compaction", "done": done, "hidden": done,
+                    **({"interrupted": True} if interrupted else {}),
+                }})
+            except Exception:
+                log.debug("Could not publish context compaction status", exc_info=True)
+
+        compaction_interrupted = False
+        try:
+            messages = await context_compactor.compact(
+                messages, context_window=getattr(loaded, "n_ctx", None),
+                scope=f"{getattr(user, 'id', '')}:{metadata.get('chat_id', '')}:{model_id}:{getattr(loaded, 'loaded_at', '')}:{getattr(loaded, 'n_ctx', '')}:{template_options}",
+                count=count_context, summarize=summarize_context, on_work=compacting_status,
+            )
+        except asyncio.CancelledError:
+            compaction_interrupted = True
+            raise
+        finally:
+            await compacting_status(done=True, interrupted=compaction_interrupted)
 
     if stream:
         generator = await model_manager.chat_completion(
@@ -2866,8 +2876,6 @@ def _apply_catalog_model_defaults(entry: dict, repo_filename: str) -> str:
     return "created" if created_model else "failed"
 
 
-def _is_installed(repo_filename: str) -> bool:
-    return (MODELS_DIR / repo_filename).exists()
 
 
 def _catalog_repo_short(entry: dict) -> str:
@@ -2941,21 +2949,6 @@ def _hf_file_sha256(file_info: dict) -> Optional[str]:
         if isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{64}", value):
             return value.lower()
     return None
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _parse_content_range_total(value: Optional[str]) -> int:
-    if not value:
-        return 0
-    match = re.search(r"/(\d+)$", value)
-    return int(match.group(1)) if match else 0
 
 
 _HF_XET_DOWNLOAD_WORKER = r"""
@@ -3188,197 +3181,6 @@ async def _xet_download_file(
         return False
 
 
-async def _stream_download_file(
-    task_id: str,
-    repo_id: str,
-    repo_path: str,
-    dest_path: Path,
-    file_index: int,
-    file_total: int,
-    expected_size: int = 0,
-    expected_sha256: Optional[str] = None,
-):
-    """Stream a single file from HF to disk, updating task progress."""
-    url = f"https://huggingface.co/{repo_id}/resolve/main/{repo_path}"
-    tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    _raise_if_download_cancelled(task_id)
-
-    if dest_path.exists():
-        current_size = dest_path.stat().st_size
-        size_ok = expected_size <= 0 or current_size == expected_size
-        checksum_ok = not expected_sha256 or _sha256_file(dest_path) == expected_sha256
-        if size_ok and checksum_ok:
-            task = _get_task(task_id)
-            downloaded_paths = list(task.get("downloaded_paths", []) or [])
-            if str(dest_path) not in downloaded_paths:
-                downloaded_paths.append(str(dest_path))
-            _set_task(
-                task_id,
-                status="downloading",
-                current_file=repo_path,
-                file_index=file_index,
-                file_total=file_total,
-                downloaded=current_size,
-                total=expected_size or current_size,
-                progress=1.0,
-                downloaded_paths=downloaded_paths,
-                resumed=False,
-                verified=True,
-                checksum=expected_sha256,
-            )
-            return
-        dest_path.unlink()
-
-    used_xet = False
-    if not tmp_path.exists():
-        used_xet = await _xet_download_file(
-            task_id,
-            repo_id,
-            repo_path,
-            dest_path,
-            file_index,
-            file_total,
-            expected_size,
-        )
-
-    if used_xet:
-        _raise_if_download_cancelled(task_id)
-        if expected_size > 0 and dest_path.stat().st_size != expected_size:
-            dest_path.unlink(missing_ok=True)
-            raise RuntimeError(
-                f"Tamanho inválido para {repo_path}: "
-                f"{dest_path.stat().st_size if dest_path.exists() else 0} de {expected_size} bytes"
-            )
-        actual_sha256 = _sha256_file(dest_path) if expected_sha256 else None
-        if expected_sha256 and actual_sha256 != expected_sha256:
-            dest_path.unlink(missing_ok=True)
-            raise RuntimeError(f"Checksum inválido para {repo_path}")
-        task = _get_task(task_id)
-        downloaded_paths = list(task.get("downloaded_paths", []) or [])
-        if str(dest_path) not in downloaded_paths:
-            downloaded_paths.append(str(dest_path))
-        _set_task(
-            task_id,
-            downloaded_paths=downloaded_paths,
-            verified=True,
-            checksum=actual_sha256 or expected_sha256,
-            downloaded=expected_size or dest_path.stat().st_size,
-            total=expected_size or dest_path.stat().st_size,
-            progress=1.0,
-        )
-        return
-
-    async with httpx.AsyncClient(timeout=None, follow_redirects=True) as client:
-        resume_from = tmp_path.stat().st_size if tmp_path.exists() else 0
-        if expected_size > 0 and resume_from > expected_size:
-            tmp_path.unlink()
-            resume_from = 0
-
-        headers = dict(NEVE_DOWNLOAD_HEADERS)
-        if resume_from > 0:
-            headers["Range"] = f"bytes={resume_from}-"
-        async with client.stream("GET", url, headers=headers) as r:
-            if resume_from > 0 and r.status_code == 416 and expected_size and resume_from == expected_size:
-                actual_sha256 = _sha256_file(tmp_path) if expected_sha256 else None
-                if expected_sha256 and actual_sha256 != expected_sha256:
-                    tmp_path.unlink()
-                    raise RuntimeError(f"Checksum inválido para {repo_path}")
-                tmp_path.replace(dest_path)
-                task = _get_task(task_id)
-                downloaded_paths = list(task.get("downloaded_paths", []) or [])
-                if str(dest_path) not in downloaded_paths:
-                    downloaded_paths.append(str(dest_path))
-                _set_task(
-                    task_id,
-                    downloaded_paths=downloaded_paths,
-                    verified=True,
-                    checksum=actual_sha256 or expected_sha256,
-                    downloaded=expected_size,
-                    total=expected_size,
-                    progress=1.0,
-                )
-                return
-
-            r.raise_for_status()
-            if resume_from > 0 and r.status_code != 206:
-                resume_from = 0
-
-            content_length = int(r.headers.get("content-length", 0))
-            range_total = _parse_content_range_total(r.headers.get("content-range"))
-            total = expected_size or range_total or (resume_from + content_length)
-            downloaded = resume_from
-            last_progress_update = time.monotonic()
-            last_progress_bytes = downloaded
-            file_mode = "ab" if resume_from > 0 else "wb"
-            _set_task(
-                task_id,
-                status="downloading",
-                current_file=repo_path,
-                file_index=file_index,
-                file_total=file_total,
-                downloaded=downloaded,
-                total=total,
-                progress=(downloaded / total) if total > 0 else 0.0,
-                current_tmp_path=str(tmp_path),
-                current_dest_path=str(dest_path),
-                resumed=resume_from > 0,
-                expected_checksum=expected_sha256,
-                transfer_backend="http",
-            )
-            with open(tmp_path, file_mode) as f:
-                async for chunk in r.aiter_bytes(chunk_size=NEVE_DOWNLOAD_CHUNK_SIZE):
-                    _raise_if_download_cancelled(task_id)
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    now = time.monotonic()
-                    should_update_progress = (
-                        now - last_progress_update >= NEVE_DOWNLOAD_PROGRESS_INTERVAL
-                        or downloaded - last_progress_bytes >= NEVE_DOWNLOAD_PROGRESS_BYTES
-                        or (total > 0 and downloaded >= total)
-                    )
-                    if should_update_progress:
-                        progress = (downloaded / total) if total > 0 else 0.0
-                        _set_task(
-                            task_id,
-                            downloaded=downloaded,
-                            total=total,
-                            progress=progress,
-                        )
-                        last_progress_update = now
-                        last_progress_bytes = downloaded
-            _set_task(
-                task_id,
-                downloaded=downloaded,
-                total=total,
-                progress=(downloaded / total) if total > 0 else 0.0,
-            )
-    _raise_if_download_cancelled(task_id)
-    if expected_size > 0 and tmp_path.stat().st_size != expected_size:
-        raise RuntimeError(
-            f"Tamanho inválido para {repo_path}: {tmp_path.stat().st_size} de {expected_size} bytes"
-        )
-
-    actual_sha256 = _sha256_file(tmp_path) if expected_sha256 else None
-    if expected_sha256 and actual_sha256 != expected_sha256:
-        tmp_path.unlink(missing_ok=True)
-        raise RuntimeError(f"Checksum inválido para {repo_path}")
-
-    tmp_path.replace(dest_path)
-    task = _get_task(task_id)
-    downloaded_paths = list(task.get("downloaded_paths", []) or [])
-    downloaded_paths.append(str(dest_path))
-    _set_task(
-        task_id,
-        downloaded_paths=downloaded_paths,
-        verified=True,
-        checksum=actual_sha256 or expected_sha256,
-        downloaded=expected_size or dest_path.stat().st_size,
-        total=expected_size or dest_path.stat().st_size,
-        progress=1.0,
-    )
 
 
 async def _run_download_task(task_id: str, model_id: str, app=None):
@@ -3493,7 +3295,7 @@ async def start_download(req: DownloadModelRequest, request: Request):
 
         task_id = uuid.uuid4().hex
         _retire_paused_downloads(req.model_id)
-        _set_task(task_id, status="queued", model_id=req.model_id, progress=0.0)
+        _set_task(task_id, status="queued", model_id=req.model_id, progress=0.0, resumable_http=True)
         _launch_download(task_id, _run_download_task(task_id, req.model_id, request.app))
         return {"task_id": task_id}
 

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { recordIntegrationUse } from '$lib/utils/integrationSuggestions';
-	import { editInstructionTooLong, explicitEditFilename, fetchEditFile, maxEditFileBytes, previewEditTarget, type ArtifactCardRef, type ArtifactEditRequest, type ArtifactEditTarget } from '$lib/utils/artifactEditRequest';
-	import { artifactEditTarget, ownedArtifactEdit, integrationSelection, isProjectAgentTurn, lastTurnSelection, localChatModelId, nextQueueBatch, projectAgentLocalOnly, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures, validSelection, type ChatIntegrationId, type IntegrationSelection } from '$lib/utils/chatIntegration';
+	import { ownedArtifactEdit, integrationSelection, isProjectAgentTurn, lastTurnSelection, localChatModelId, nextQueueBatch, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures, validSelection, type ChatIntegrationId, type IntegrationSelection } from '$lib/utils/chatIntegration';
+	import { codeWorkbench } from '$lib/utils/codeWorkbenchPreference';
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
 	import { PaneGroup, Pane, type PaneAPI } from 'paneforge';
@@ -17,9 +17,9 @@
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 
 	import { chatId, chats, config, type Model, models, tags as allTags, settings, banners, user, socket, audioQueue, showControls, showCallOverlay, currentChatPage, temporaryChatEnabled, mobile, chatTitle, showArtifacts, artifactContents, tools, toolServers, terminalServers, selectedFolder, pinnedChats, showEmbeds, selectedTerminalId, showFileNavPath, showFileNavDir, activeChatIds } from '$lib/stores';
-	import { artifactDisplayName, editPreviewContext, getConversationArtifacts, messageArtifacts, revisionDisplayName } from '$lib/utils/artifactResults';
+	import { getConversationArtifacts, latestCodingRevision } from '$lib/utils/artifactResults';
 	import { mergeProjectSteps, type ProjectStep } from '$lib/utils/projectAgentSteps';
-	import { artifactCode, artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
+	import { artifactOpenRequest, artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
 
 
 	import {
@@ -34,7 +34,7 @@
 		displayFileHandler
 	} from '$lib/utils';
 	import { AudioQueue } from '$lib/utils/audio';
-	import { getUsageContextWindow } from '$lib/utils/chatUsage';
+	import { carryUsageSpeed, getUsageContextWindow } from '$lib/utils/chatUsage';
 	import { uniqueChatAttachments } from '$lib/utils/chatAttachments';
 	import { activateDeferredChatImages } from '$lib/utils/deferredChatImage';
 	import { prepareLoadedChatLayout } from '$lib/utils/loadedChatLayout';
@@ -217,6 +217,16 @@
 	let codeBlockScrollTimer = null;
 	let lastCodeBlockScrollAt = 0;
 
+	const canFollowStreamingScroll = () =>
+		autoScroll && !anchoredGeneratingMessageId && !cancelBottomNavigation && !readingDetachedReply();
+
+	const cancelPendingStreamingScroll = () => {
+		clearTimeout(codeBlockScrollTimer);
+		codeBlockScrollTimer = null;
+		if (scrollRAF !== null) cancelAnimationFrame(scrollRAF);
+		scrollRAF = null;
+	};
+
 	const hasOpenCodeFence = (value = '') => {
 		const text = typeof value === 'string' ? value : '';
 		const fences = text.match(/(^|\n)(`{3,}|~{3,})/g);
@@ -233,6 +243,7 @@
 	};
 
 	const scheduleStreamingAwareScrollToBottom = (messageId = history?.currentId) => {
+		if (!canFollowStreamingScroll()) return;
 		if (!isStreamingOpenCodeBlock(messageId)) {
 			scheduleScrollToBottom();
 			return;
@@ -244,6 +255,7 @@
 		if (!codeBlockScrollTimer) {
 			codeBlockScrollTimer = setTimeout(() => {
 				codeBlockScrollTimer = null;
+				if (!canFollowStreamingScroll()) return;
 				lastCodeBlockScrollAt = performance.now();
 				scheduleScrollToBottom();
 			}, remaining);
@@ -263,7 +275,8 @@
 			}
 		}
 		if (hasChanges) {
-			scheduleScrollStateUpdate({ updateAutoScroll: !anchoredGeneratingMessageId });
+			// Appending content can move the bottom, but does not end a user's follow mode.
+			scheduleScrollStateUpdate({ updateAutoScroll: false });
 			scheduleGenerationSpacerFit();
 			if (autoScroll && !anchoredGeneratingMessageId) {
 				scheduleStreamingAwareScrollToBottom(changedMessageId);
@@ -465,7 +478,6 @@
 	};
 
 	const navigateHandler = async () => {
-		cancelCardEdit();
 		const navigation = ++chatNavigation;
 		const revisionAtStart = terminalRevision;
 		filesDuringRead.clear();
@@ -925,7 +937,8 @@
 			let message = history.messages[event.message_id];
 
 			if (message) {
-				if (message.generationInterrupted && message.done &&
+				const cancelledCompaction = type === 'status' && data?.action === 'context_compaction' && data.interrupted === true;
+				if (message.generationInterrupted && message.done && !cancelledCompaction &&
 					['status', 'chat:completion', 'chat:message:delta', 'message'].includes(type)) return;
 				if (loadedReplyId === message.id && (type === 'chat:completion' || type === 'chat:message:delta' || type === 'message')) {
 					detachedReplyId = message.id;
@@ -1908,8 +1921,6 @@
 		console.log('mounted');
 		stopChatRenderDebug = startChatRenderDebug();
 		window.addEventListener('message', onMessageHandler);
-		window.addEventListener('neve:artifact-edit', onArtifactEdit);
-		window.addEventListener('neve:stage-artifact-edit', onStageArtifactCard);
 		$socket?.on('events', chatEventHandler);
 
 		$audioQueue?.destroy();
@@ -1983,17 +1994,11 @@
 				showControlsSubscribe();
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
-				window.removeEventListener('neve:artifact-edit', onArtifactEdit);
-				window.removeEventListener('neve:stage-artifact-edit', onStageArtifactCard);
-				cancelCardEdit();
 				$socket?.off('events', chatEventHandler);
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
 				loadedChatLayoutController?.abort();
-				if (scrollRAF) {
-					cancelAnimationFrame(scrollRAF);
-					scrollRAF = null;
-				}
+				cancelPendingStreamingScroll();
 				if (scrollStateRAF) {
 					cancelAnimationFrame(scrollStateRAF);
 					scrollStateRAF = null;
@@ -2005,10 +2010,6 @@
 				cancelMessagesBottomWheelLock();
 				cancelGenerationAnchorRAF();
 				cancelBottomNavigation?.();
-				if (codeBlockScrollTimer) {
-					clearTimeout(codeBlockScrollTimer);
-					codeBlockScrollTimer = null;
-				}
 				if (scrollToBottomButtonSuppressTimer) {
 					clearTimeout(scrollToBottomButtonSuppressTimer);
 					scrollToBottomButtonSuppressTimer = null;
@@ -2084,6 +2085,7 @@
 		if (from?.url.pathname === '/' && !history.currentId) flushDraft();
 		const id = displayedChatId;
 		if (id ? to?.params?.id === id : from?.url.pathname === to?.url.pathname) return;
+		cancelPendingStreamingScroll();
 		const tip = history.messages[history.currentId];
 		if (!installingHistory && !$temporaryChatEnabled && $chatId && tip?.role === 'assistant' &&
 			(tip.done === false || taskIds?.length || $activeChatIds.has($chatId))) {
@@ -2101,7 +2103,7 @@
 			showControls.set(false);
 		}
 		artifactSelection.set(null);
-		artifactCode.set(null);
+		artifactOpenRequest.set(null);
 		artifactContents.set([]);
 	});
 
@@ -2498,8 +2500,9 @@
 		}
 	};
 
-	const scrollToBottom = async (behavior: ScrollBehavior = 'auto') => {
+	const scrollToBottom = async (behavior: ScrollBehavior = 'auto', onlyFollow = false) => {
 		await tick();
+		if (onlyFollow && !canFollowStreamingScroll()) return;
 		if (cancelBottomNavigation || readingDetachedReply()) return;
 		if (messagesContainerElement) {
 			messagesContainerElement.scrollTo({
@@ -3107,6 +3110,25 @@
 		}
 	};
 
+	const noteGenerationKeyboardScroll = (event: KeyboardEvent) => {
+		if (event.defaultPrevented || event.altKey || !messagesContainerElement ||
+			!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
+		const target = event.target;
+		if (target instanceof Element &&
+			(target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"]') ||
+				(event.key === ' ' && target.closest('button, [role="button"]')))) return;
+		// Mark the gesture before native smooth scrolling. A layout observer can
+		// run before the first scroll event and mistake this for an anchor drift.
+		if (anchoredGeneratingMessageId && visualMediaGenerationAnchorId !== anchoredGeneratingMessageId) {
+			textGenerationAnchorUserMoved = true;
+			cancelGenerationAnchorRAF();
+		}
+		if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
+			autoScroll = false;
+			cancelPendingStreamingScroll();
+		}
+	};
+
 	const cancelMessagesBottomWheelLock = () => {
 		messagesBottomWheelLockUntil = 0;
 		if (messagesBottomWheelLockRAF) {
@@ -3177,6 +3199,8 @@
 		}
 
 		if (event.deltaY < 0) {
+			autoScroll = false;
+			cancelPendingStreamingScroll();
 			// At the top, keep consuming short-chat filler gradually without moving the transcript.
 			if (!anchoredGeneratingMessageId && !generating && generationBottomSpacerHeight > 0 && messagesContainerElement.scrollTop <= 0.5) {
 				const distance = event.deltaMode === 1 ? -event.deltaY * 16 : event.deltaMode === 2 ? -event.deltaY * messagesContainerElement.clientHeight : -event.deltaY;
@@ -3225,8 +3249,17 @@
 		if (anchoredGeneratingMessageId) {
 			cancelMessagesBottomWheelLock();
 			if (visualMediaGenerationAnchorId !== anchoredGeneratingMessageId && textGenerationAnchorScrollTop !== null) {
+				if (generationBottomSpacerHeight <= 0) return;
+				const naturalMax = getMaxScrollWithoutGenerationSpacer();
+				// A new chunk can fill the spacer before the resize observer runs.
+				// Retire it before allowing the browser to handle this wheel gesture.
+				if (naturalMax >= Math.max(textGenerationAnchorScrollTop, messagesContainerElement.scrollTop) - 0.5) {
+					generationBottomSpacerHeight = 0;
+					flushSync();
+					return;
+				}
 				const limit = getActiveGenerationScrollLimit(
-					textGenerationAnchorScrollTop, getMaxScrollWithoutGenerationSpacer(), getMessagesMaxScrollTop()
+					textGenerationAnchorScrollTop, naturalMax, getMessagesMaxScrollTop()
 				);
 				const distance = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? messagesContainerElement.clientHeight : 1);
 				if (messagesContainerElement.scrollTop + distance > limit) {
@@ -3465,7 +3498,13 @@
 			flushSync();
 			messagesContainerElement.scrollTop = desiredTop;
 		};
-		const contentObserver = new MutationObserver(preserveGenerationPosition);
+		const contentObserver = new MutationObserver((records) => {
+			// Code coloring mutates descendants of a separately scrolling block.
+			// Changes to its outer height are already observed below.
+			if (records.some(({ target }) =>
+				!(target instanceof Element ? target : target.parentElement)?.closest('pre.code-scroll')
+			)) preserveGenerationPosition();
+		});
 		contentObserver.observe(node, {
 			childList: true,
 			characterData: true,
@@ -3539,13 +3578,14 @@
 		if (!scrollRAF) {
 			scrollRAF = requestAnimationFrame(async () => {
 				scrollRAF = null;
-				await scrollToBottom();
+				await scrollToBottom('auto', true);
 			});
 		}
 	};
 
 	const scrollToBottomFromInput = async () => {
 		cancelBottomNavigation?.();
+		cancelPendingStreamingScroll();
 		const isAnchoredGeneration = Boolean(anchoredGeneratingMessageId);
 		if (isAnchoredGeneration) {
 			textGenerationAnchorUserMoved = true;
@@ -3940,7 +3980,7 @@
 		}
 
 		if (usage) {
-			message.usage = usage;
+			message.usage = carryUsageSpeed(message.usage, usage);
 			history.messages[message.id] = message;
 		}
 
@@ -4084,8 +4124,7 @@
 				? findMatchingMmproj(info.filename ?? selection.modelId, await getMmProjFiles(localStorage.token)) ?? '' : '',
 			cache_type: normalizeLocalCacheType(prefs.cache),
 			speculative_decoding: prediction !== 'off' ? 'off' : normalizeLocalSpeculativeDecoding(prefs.speculative),
-			token_prediction: prediction,
-			prioritize_gpu: prefs.prioritizeGpu
+			token_prediction: prediction
 		};
 	};
 
@@ -4114,15 +4153,15 @@
 			const response = await fetch(`${NEVEAI_BASE_URL}/api/chat/prepare-local`, {
 				method: 'POST', signal: controller.signal,
 				headers: { 'Content-Type': 'application/json', ...(localStorage.token && { authorization: `Bearer ${localStorage.token}` }) },
-				body: JSON.stringify({ model: modelId, local_load_profile: profile, defer_if_queued: true })
+				body: JSON.stringify({ model: modelId, local_load_profile: profile })
 			});
 			const result = await response.json();
-			if (!response.ok || !(result.ready === true || result.deferred === true)) throw new Error(result.detail || $i18n.t('Falha ao carregar modelo'));
+			if (!response.ok || result.ready !== true) throw new Error(result.detail || 'The model did not finish loading.');
 			return !controller.signal.aborted;
 		} catch (error) {
 			if (!controller.signal.aborted) {
 				if (error?.message === MODEL_SWITCH_BUSY) toast.error($i18n.t(MODEL_SWITCH_BUSY));
-				else toast.error(error?.message ?? String(error));
+				else toast.error($i18n.t(error?.message ?? String(error), { nsSeparator: false }));
 			}
 			return false;
 		} finally {
@@ -4130,8 +4169,6 @@
 		}
 	};
 	type SubmitOptions = {
-		artifactEdit?: ArtifactEditTarget;
-		previewId?: string;
 		_raw?: boolean;
 		features?: Record<string, any> | null;
 		selection?: IntegrationSelection;
@@ -4152,82 +4189,13 @@
 		}
 	};
 
-	const checkProjectTargets = (ids: string[]) => {
-		if (ids.length === 1 && projectAgentTargetsAllowed(ids, $models)) return true;
-		toast.error($i18n.t(projectAgentLocalOnly));
-		return false;
-	};
 
-	let stagedEdit: { label: string; previewId: string; tip: string; owner: string; controller: AbortController; target?: ArtifactEditTarget } | null = null;
-	const stagedCardId = writable<string | null>(null);
-	setContext('staged-artifact-card-id', stagedCardId);
-	$: stagedCardId.set(stagedEdit?.previewId ?? null);
-	function cancelCardEdit() {
-		stagedEdit?.controller.abort();
-		stagedEdit = null;
-	}
-	$: if (stagedEdit && (stagedEdit.tip !== history.currentId || stagedEdit.owner !== $chatId ||
-		files.length || composerSelection.native || composerSelection.tools.length)) cancelCardEdit();
-
-	const editBusy = () => taskIds?.length || messageQueue.length || hasPendingPeer(history) || $activeChatIds.has($chatId);
-	const onStageArtifactCard = async (event: Event) => {
-		const ref = (event as CustomEvent<ArtifactCardRef>).detail;
-		const tip = history.currentId;
-		if (!ref || !tip || installingHistory || loading || leavingChatPage()) return;
-		const reply = createMessagesList(history, tip).find(m => m.id === ref.messageId);
-		if (reply?.role !== 'assistant' || !reply.done || reply.error) return;
-		if (submittingPrompt || editBusy()) {
-			toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
-			return;
-		}
-		if (files.length) {
-			toast.error($i18n.t('Remove other attachments before editing a file.'));
-			return;
-		}
-		if (!checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
-		const card = 'artifactId' in ref && messageArtifacts(history, reply).find(a => a.id === ref.artifactId);
-		const file = 'fileId' in ref && reply.files?.find(f => f.generated && f.source === 'artifact-edit' && f.id === ref.fileId);
-		if (!card && !file) return;
-		const inline = card ? previewEditTarget(card, reply.id) : undefined;
-		if (!explicitEditFilename(inline?.name ?? file.name)) return;
-		cancelCardEdit();
-		setNativeIntegration(null);
-		const controller = new AbortController();
-		stagedEdit = { tip, owner:$chatId, controller, previewId:card ? card.id : reply.id + ':file:' + file.id,
-			label:card ? artifactDisplayName(card) : revisionDisplayName(history, reply, file) || file.name };
-		try {
-			const target = inline ?? { message_id:reply.id, name:file.name, source:await fetchEditFile(file.id, file.name, controller.signal) };
-			if (controller.signal.aborted || stagedEdit?.controller !== controller) return;
-			if (!target.source || target.source.includes('\0') || new Blob([target.source]).size > maxEditFileBytes) throw new Error();
-			stagedEdit = {...stagedEdit, target};
-			await tick();
-			if (!controller.signal.aborted) document.getElementById('chat-input')?.focus();
-		} catch {
-			if (controller.signal.aborted) return;
-			cancelCardEdit();
-			toast.error($i18n.t('This file could not be read as bounded UTF-8 text.'));
-		}
-	};
 
 	const submitComposerPrompt = async (event: CustomEvent) => {
 		const submission = typeof event.detail === 'string' ? {prompt:event.detail} : event.detail;
 		const text = submission?.prompt;
 		if (typeof text !== 'string' || (!text && !files.length)) return;
-		const staged = stagedEdit;
-		if (staged) {
-			if (!staged.target || !text.trim()) return;
-			if (editBusy()) {
-				toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
-				return;
-			}
-			if (editInstructionTooLong(text)) {
-				toast.error($i18n.t('Describe the change in 16 KiB or less.'));
-				return;
-			}
-			return submitPrompt(text, {artifactEdit:{...staged.target, mode:'edit', instruction:text}, previewId:staged.previewId, selection:{native:null, tools:[]},
-				onAccepted:() => stagedEdit === staged && staged.owner === $chatId && staged.tip === history.currentId &&
-					!leavingChatPage() && !editBusy() && !files.length && !composerSelection.native && !composerSelection.tools.length});
-		}
+
 		const navigation = chatNavigation;
 		if (history.currentId) clearDraft();
 		await tick();
@@ -4235,21 +4203,6 @@
 		return submitPrompt(text.replaceAll('\n\n', '\n'), {imageModeDisplay:submission.imageModeDisplay});
 	};
 
-	const onArtifactEdit = (event: Event) => {
-		const detail = (event as CustomEvent<ArtifactEditRequest>).detail;
-		const target = artifactEditTarget(detail?.target);
-		if (!target || target.mode || typeof detail.prompt !== 'string' || !detail.prompt.trim()) return;
-		const owner = $chatId, tip = history.currentId, navigation = chatNavigation;
-		if (!tip || installingHistory || loading || leavingChatPage() ||
-			!createMessagesList(history, tip).some(message => message.id === target.message_id)) return;
-		if (submittingPrompt || taskIds?.length || messageQueue.length || hasPendingPeer(history) || $activeChatIds.has(owner)) {
-			toast.error($i18n.t('Wait for the current response to finish before editing a file.'));
-			return;
-		}
-		void submitPrompt(detail.prompt, { artifactEdit: target, previewId:detail.previewId, selection: {native:null, tools:[]},
-			onAccepted: () => owner === $chatId && tip === history.currentId && navigation === chatNavigation &&
-				!taskIds?.length && !hasPendingPeer(history) && !leavingChatPage() });
-	};
 
 	const submitPromptInternal = async (
 		userPrompt,
@@ -4257,16 +4210,15 @@
 			_raw = false,
 			features = null,
 			selection = composerSelection,
-			imageModeDisplay, queuedFiles, onAccepted, artifactEdit, previewId
+			imageModeDisplay, queuedFiles, onAccepted
 		}: SubmitOptions = {}
 	) => {
 		console.log('submitPrompt', userPrompt, $chatId);
 		normalizeExclusiveFeatureToggles();
 		// Keep the user's selected integration stable across asynchronous model
 		// checks and the route change performed when the first message is sent.
-		const requestFeatures: Record<string, any> = artifactEdit ? { artifact_edit: true } : snapshotRequestFeatures(features ?? getFeatures(selection.native), $mobile, selection.native);
-		if (requestFeatures.artifact_edit && !checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
-		let requestFiles = artifactEdit ? [] : queuedFiles ?? files;
+		const requestFeatures: Record<string, any> = snapshotRequestFeatures(features ?? getFeatures(selection.native), $mobile, selection.native);
+		let requestFiles = queuedFiles ?? files;
 		if (requestFeatures.stable_diffusion && requestFeatures.stable_diffusion_quality === 'qwen_image_2s') {
 			const mode = requestFeatures.stable_diffusion_mode_options?.mode ?? 'normal';
 			const error = imageModeSubmissionError(requestFeatures.stable_diffusion_mode_options ?? {mode:'normal'}, requestFiles);
@@ -4322,7 +4274,7 @@
 		}
 
 		if (
-			!artifactEdit && ($config?.file?.max_count ?? null) !== null &&
+			($config?.file?.max_count ?? null) !== null &&
 			requestFiles.length + chatFiles.length > $config?.file?.max_count
 		) {
 			toast.error(
@@ -4335,7 +4287,7 @@
 
 		// Check if there are pending tasks (more reliable than lastMessage.done)
 		if (taskIds !== null && taskIds.length > 0) {
-			if (artifactEdit || queuedFiles) return; // The queued item still belongs to the next idle turn.
+			if (queuedFiles) return; // The queued item still belongs to the next idle turn.
 			if ($settings?.enableMessageQueue ?? true) {
 				// Queue the message
 				const _files = structuredClone(requestFiles);
@@ -4366,7 +4318,7 @@
 		if (history?.currentId) {
 			const lastMessage = history.messages[history.currentId];
 
-			if (!artifactEdit && !lastMessage.content && (lastMessage.error || lastMessage.finish_reason === 'context_limit')) discardFailedContextTurn();
+			if (!lastMessage.content && (lastMessage.error || lastMessage.finish_reason === 'context_limit')) discardFailedContextTurn();
 		}
 
 		const requestChatId = $chatId;
@@ -4381,10 +4333,9 @@
 		const _files = structuredClone(requestFiles);
 		await prepareUserMessageImageLayout(_files);
 		if ($chatId !== requestChatId) return;
-		if (requestFeatures.artifact_edit && !checkProjectTargets(atSelectedModel ? [atSelectedModel.id] : selectedModels)) return;
 		if (onAccepted && !onAccepted()) return;
-		if (artifactEdit?.mode === 'edit') cancelCardEdit();
-		if (!queuedFiles && (!artifactEdit || artifactEdit.mode === 'edit')) {
+
+		if (!queuedFiles) {
 			clearDraft(history.currentId ? $chatId : null);
 			messageInput?.setText('');
 			prompt = '';
@@ -4411,8 +4362,6 @@
 			childrenIds: [],
 			role: 'user',
 			content: userPrompt,
-			...(artifactEdit ? { artifact_edit: artifactEdit, artifact_edit_owner: userMessageId } : {}),
-			...(artifactEdit && previewId ? { artifact_edit_preview_id: previewId } : {}),
 			...(requestFeatures.guided_learning ? { guided_learning: true } : {}),
 			...(imageModeDisplay ? { image_mode_display: imageModeDisplay } : {}),
 			...(requestFeatures.model3d_generation || (standaloneMedia(requestFeatures) && !selectedModels.some(Boolean)) ? {standalone_media_features:structuredClone(requestFeatures)} : {}),
@@ -4463,8 +4412,7 @@
 			return;
 		}
 		const selection = replaySelection(parent, composerSelection);
-		const requestFeatures: Record<string, any> = parent?.artifact_edit && ownedArtifactEdit(parent) ? { artifact_edit: true } :
-			snapshotRequestFeatures(features ?? savedLearning ?? parent?.standalone_media_features ??
+		const requestFeatures: Record<string, any> = snapshotRequestFeatures(features ?? savedLearning ?? parent?.standalone_media_features ??
 			parent?.video_generation_features ?? getFeatures(selection.native), $mobile, selection.native);
 		let _chatId = $chatId;
 		const navigation = chatNavigation;
@@ -4480,7 +4428,6 @@
 			: atSelectedModel !== undefined
 				? [atSelectedModel.id]
 				: selectedModels;
-		if (requestFeatures.artifact_edit && !checkProjectTargets(selectedModelIds)) return;
 		const media = standaloneMedia(requestFeatures);
 		if (media) {
 			selectedModelIds = selectedModelIds.filter(Boolean);
@@ -4503,7 +4450,6 @@
 					role: 'assistant',
 					content: '',
 					...(requestFeatures.video_generation ? { video_generation_features: structuredClone(requestFeatures), pending_video_admission: true } : {}),
-					...(requestFeatures.artifact_edit ? { artifact_edit: true } : {}),
 					token_usage_eligible: !(requestFeatures.stable_diffusion || requestFeatures.video_generation || requestFeatures?.model3d_generation),
 					done: false,
 					model: model.id,
@@ -4576,7 +4522,7 @@
 
 				if (model) {
 					// If there are image files, check if model is vision capable unless an image tool owns the request.
-					const hasImages = !requestFeatures.artifact_edit && createMessagesList(_history, parentId).some((message) =>
+					const hasImages = createMessagesList(_history, parentId).some((message) =>
 						message.files?.some(
 							(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
 						)
@@ -4603,7 +4549,7 @@
 						if (!current() || !view.messages[responseMessageId]) return;
 						return await sendMessageSocket(
 							model,
-							requestFeatures.artifact_edit ? [parent] : messages && messages.length > 0
+							messages && messages.length > 0
 								? messages
 								: createMessagesList(_history, responseMessageId),
 							_history,
@@ -4822,6 +4768,11 @@
 		requestFeatures: Record<string, any> | null = null,
 		continuing = false
 	) => {
+		const reasoning = {
+			enabled: thinkingEnabled, extended: thinkingExtendedEnabled,
+			unlimited: thinkingUnlimitedEnabled, maximum: thinkingMaximumEnabled
+		};
+		const codingAllowed = $codeWorkbench && reasoning.enabled;
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
 		const requestContextWindow = getUsageContextWindow({
@@ -4834,14 +4785,7 @@
 			}
 		}
 		const selection = replaySelection(userMessage, composerSelection, responseMessage);
-		const edit = userMessage?.artifact_edit ? ownedArtifactEdit(userMessage) : undefined;
-		const effectiveRequestFeatures: Record<string, any> = edit ? { artifact_edit: true } : snapshotRequestFeatures(requestFeatures ?? getFeatures(selection.native), $mobile, selection.native);
-		if (effectiveRequestFeatures.artifact_edit && !checkProjectTargets([model.id])) {
-			Object.assign(responseMessage, { done: true, error: { content: $i18n.t(projectAgentLocalOnly) } });
-			history.messages[responseMessageId] = responseMessage;
-			releaseGeneratingMessageAnchor(responseMessageId);
-			return;
-		}
+		const effectiveRequestFeatures: Record<string, any> = snapshotRequestFeatures(requestFeatures ?? getFeatures(selection.native), $mobile, selection.native);
 		const isVisualMediaRequest = Boolean(
 			effectiveRequestFeatures?.stable_diffusion || effectiveRequestFeatures?.video_generation || effectiveRequestFeatures?.model3d_generation
 		);
@@ -4878,8 +4822,8 @@
 		for (const message of _messages) {
 			for (const file of message.files ?? []) branchFileIds.add(file.id);
 		}
-		if (!edit) chatFiles = chatFiles.filter(item => branchFileIds.has(item.id));
-		const files = edit ? [] : structuredClone(uniqueChatAttachments([
+		chatFiles = chatFiles.filter(item => branchFileIds.has(item.id));
+		const files = structuredClone(uniqueChatAttachments([
 			...chatFiles,
 			...(userMessage?.files ?? []).filter(
 				(item) =>
@@ -4908,7 +4852,7 @@
 		await tick();
 
 		let userLocation;
-		if (!edit && !effectiveRequestFeatures.guided_learning && $settings?.userLocation) {
+		if (!effectiveRequestFeatures.guided_learning && $settings?.userLocation) {
 			userLocation = await getAndUpdateUserLocation(localStorage.token).catch((err) => {
 				console.error(err);
 				return undefined;
@@ -4917,7 +4861,7 @@
 
 		const stream = $settings?.streamResponse ?? true;
 
-		let messages = edit ? [{ role: 'user', content: userMessage.content }] : [
+		let messages = [
 			params?.system || $settings.system
 				? {
 						role: 'system',
@@ -5000,7 +4944,7 @@
 		}
 
 		// Strip skill mentions from message content
-		if (!edit && skillIds.length > 0) {
+		if (skillIds.length > 0) {
 			messages = messages.map((message) => {
 				if (typeof message.content === 'string') {
 					return {
@@ -5027,27 +4971,32 @@
 		const pending = { stopped: false };
 		awaitingTaskId.set(responseMessageId, pending);
 		const profile = standaloneMedia(effectiveRequestFeatures) ? undefined : localChatProfile(model.id);
+		const automaticCode = codingAllowed && !continuing && !selection.native && !selection.tools.length
+			&& !$showCallOverlay && !files?.length && (atSelectedModel ? true : selectedModels.length === 1)
+			&& projectAgentTargetsAllowed([model.id], $models);
 		const body = {
 				stream: stream,
 				model: model.id,
 				messages: messages,
-				...(edit ? { artifact_edit: {...edit, ...editPreviewContext(_history, userMessage, edit)} } : {}),
-				params: edit ? {} : {
+				...(automaticCode ? { coding_agent: {
+					language:$i18n.language, target:latestCodingRevision(_history, userMessage?.parentId ?? null)
+				} } : {}),
+				params: {
 					...$settings?.params,
 					...params,
 					...(currentModelsUseLlamaCpp()
 						? {
-								reasoning_mode: thinkingEnabled ? 'reasoning' : 'quick',
+								reasoning_mode: reasoning.enabled ? 'reasoning' : 'quick',
 								context_compaction: getContextCompactionPreference(),
-								reasoning_extended: thinkingExtendedEnabled,
-								reasoning_unlimited: thinkingUnlimitedEnabled,
-								reasoning_maximum: thinkingMaximumEnabled
+								reasoning_extended: reasoning.extended,
+								reasoning_unlimited: reasoning.unlimited,
+								reasoning_maximum: reasoning.maximum
 							}
 						: currentModelsExplicitlyToggleReasoning()
-							? { reasoning_extended: thinkingExtendedEnabled }
+							? { reasoning_extended: reasoning.extended }
 							: {}),
 					stop: getStopTokens(),
-					...(!thinkingEnabled &&
+					...(!reasoning.enabled &&
 					!currentModelsUseLlamaCpp() &&
 					currentModelsExplicitlyToggleReasoning()
 						? { no_think: true }
@@ -5056,10 +5005,10 @@
 
 				files: (files?.length ?? 0) > 0 ? files : undefined,
 
-				tool_ids: !effectiveRequestFeatures.artifact_edit && toolIds.length > 0 ? toolIds : undefined,
-				skill_ids: !effectiveRequestFeatures.artifact_edit && skillIds.length > 0 ? skillIds : undefined,
-				terminal_id: effectiveRequestFeatures.artifact_edit || effectiveRequestFeatures.guided_learning ? undefined : activeTerminalId ?? undefined,
-				tool_servers: effectiveRequestFeatures.artifact_edit || effectiveRequestFeatures.guided_learning ? [] : [
+				tool_ids: toolIds.length > 0 ? toolIds : undefined,
+				skill_ids: skillIds.length > 0 ? skillIds : undefined,
+				terminal_id: effectiveRequestFeatures.guided_learning ? undefined : activeTerminalId ?? undefined,
+				tool_servers: effectiveRequestFeatures.guided_learning ? [] : [
 					...($toolServers ?? []).filter(
 						(server, idx) => toolServerIds.includes(idx) || toolServerIds.includes(server?.id)
 					),
@@ -5067,22 +5016,22 @@
 					...($terminalServers ?? []).filter((t) => !t.id)
 				],
 				features: effectiveRequestFeatures,
-				variables: edit ? { '{{USER_LANGUAGE}}': $i18n.language } : {
+				variables: {
 					...getPromptVariables(
 						$user?.name,
 						$settings?.userLocation ? userLocation : undefined,
 						$user?.email
 					)
 				},
-				model_item: edit ? undefined : $models.find((m) => m.id === model.id),
+				model_item: $models.find((m) => m.id === model.id),
 
 				session_id: socketId,
 				chat_id: _chatId,
 
 				id: responseMessageId,
 				parent_id: userMessage?.id ?? null,
-				parent_message: userMessage?.artifact_edit ? { id: userMessage.id, role: 'user', content: userMessage.content } : userMessage,
-				...(continuing && !edit ? { continue_response: true, continuation_content: responseMessage.content } : {}),
+				parent_message: userMessage,
+				...(continuing ? { continue_response: true, continuation_content: responseMessage.content } : {}),
 
 				background_tasks: {
 					...(!$temporaryChatEnabled &&
@@ -5108,7 +5057,6 @@
 			};
 		const res = await Promise.resolve(profile).then(local_load_profile => {
 			if (pending.stopped) return null;
-			if (effectiveRequestFeatures.artifact_edit && !projectAgentTargetsAllowed([model.id], $models)) throw new Error($i18n.t(projectAgentLocalOnly));
 			return generateOpenAIChatCompletion(
 				localStorage.token,
 				{ ...body, local_load_profile },
@@ -5329,8 +5277,7 @@
 					return;
 				}
 				const selection = replaySelection(userMessage, composerSelection, message);
-				if (isProjectAgentTurn(userMessage, message)) return;
-				if (userMessage.artifact_edit && ownedArtifactEdit(userMessage) && !checkProjectTargets([model.id])) return;
+				if (isProjectAgentTurn(userMessage, message) || (userMessage.artifact_edit && ownedArtifactEdit(userMessage))) return;
 
 				const videoRequestFeatures = getVideoGenerationFeatures(message) ?? getVideoGenerationFeatures(userMessage);
 				const generatedAction = userMessage.standalone_media_features?.model3d_generation || message?.statusHistory?.some((status: any) => status.action === 'model3d_generation')
@@ -5350,7 +5297,7 @@
 				const original = message.statusHistory?.find(s => s.action === generatedAction);
 				const savedMedia = media?.id === modelId || userMessage.standalone_media_features?.model3d_generation
 					? userMessage.standalone_media_features : null;
-				const requestFeatures: Record<string, any> = userMessage.artifact_edit && ownedArtifactEdit(userMessage) ? { artifact_edit: true } : snapshotRequestFeatures(
+				const requestFeatures: Record<string, any> = snapshotRequestFeatures(
 					userMessage.guided_learning || modelId === legacyLearningId ? { guided_learning: true } :
 					savedMedia ?? videoRequestFeatures ?? getFeatures(generatedAction ?? selection.native), $mobile, selection.native);
 				if (generatedAction === 'model3d_generation') {
@@ -5381,7 +5328,6 @@
 					originalContent: undefined,
 					lastSentence: undefined,
 					statusHistory: undefined,
-					...(requestFeatures.artifact_edit ? { artifact_edit: true } : {}),
 					timestamp: Math.floor(Date.now() / 1000)
 				};
 
@@ -5466,8 +5412,7 @@
 			if (model) {
 				const parent = history.messages[responseMessage.parentId];
 				const selection = replaySelection(parent, composerSelection, responseMessage);
-				if (isProjectAgentTurn(parent, responseMessage)) return;
-				if (parent?.artifact_edit && ownedArtifactEdit(parent) && !checkProjectTargets([model.id])) return;
+				if (isProjectAgentTurn(parent, responseMessage) || (parent?.artifact_edit && ownedArtifactEdit(parent))) return;
 				const requestFeatures = legacyLesson || parent?.guided_learning ? { guided_learning: true } : getFeatures(selection.native);
 				anchorContinuingMessage(responseMessage.id);
 				if (legacyLesson) Object.assign(responseMessage, { model: model.id, modelName: model.name, selectedModelId: model.id });
@@ -5838,6 +5783,7 @@
 								use:stabilizeResidualChatScroll={!generating && !anchoredGeneratingMessageId && generationBottomSpacerHeight === 0 && !accordionNavigationActive}
 							style="overflow-anchor: none; scrollbar-gutter: stable both-edges;"
 								on:wheel|nonpassive={preventMessagesBottomWheelJitter}
+								on:keydown={noteGenerationKeyboardScroll}
 								on:pointerdown={beginGenerationSpacerPointerScroll}
 								on:pointerup={endGenerationSpacerPointerScroll}
 								on:pointercancel={endGenerationSpacerPointerScroll}
@@ -5878,7 +5824,7 @@
 											{chatActionHandler}
 											{addMessages}
 											topPadding={true}
-											bottomPadding={(!!stagedEdit || files.length > 0) && !model3dEnabled && !imageModeOwnsAttachmentSpacing(stableDiffusionEnabled, stableDiffusionQuality, stableDiffusionModeOptions.mode)}
+											bottomPadding={(files.length > 0) && !model3dEnabled && !imageModeOwnsAttachmentSpacing(stableDiffusionEnabled, stableDiffusionQuality, stableDiffusionModeOptions.mode)}
 											bottomSpacerHeight={generationBottomSpacerHeight}
 											{onSelect}
 										/>
@@ -5888,8 +5834,7 @@
 							<div inert={restoringComposer} class:artifact-split={$showArtifacts && $showControls} class="chat-composer-overlay absolute inset-x-0 bottom-0 pb-2 z-10 w-full flex flex-col items-center">
 								<MessageInput
 									bind:this={messageInput}
-									editTargetLabel={stagedEdit?.label}
-									onRemoveEditTarget={cancelCardEdit}
+
 									{history}
 									{taskIds}
 									{selectedModels}
@@ -5917,6 +5862,8 @@
 									bind:videoGenerationDuration
 									bind:videoGenerationAspectRatio
 									onNativeIntegrationChange={setNativeIntegration}
+
+
 									bind:thinkingEnabled
 									bind:thinkingUnlimitedEnabled
 									bind:thinkingMaximumEnabled
@@ -5925,7 +5872,7 @@
 									bind:showCommands
 									bind:dragged
 									{generating}
-									sendDisabled={!!firstChatPreparation || (!!stagedEdit && !stagedEdit.target)}
+									sendDisabled={!!firstChatPreparation}
 									{stopResponse}
 									{createMessagePair}
 									{onUpload}
@@ -5991,6 +5938,8 @@
 									bind:videoGenerationDuration
 									bind:videoGenerationAspectRatio
 									onNativeIntegrationChange={setNativeIntegration}
+
+
 									bind:thinkingEnabled
 									bind:thinkingUnlimitedEnabled
 									bind:thinkingMaximumEnabled
@@ -6026,9 +5975,6 @@
 
 				<ChatControls
 					bind:this={controlPaneComponent}
-					artifactRepairReady={!!$chatId && (($temporaryChatEnabled && $chatId.startsWith('local:')) ||
-						((!chatIdProp || chatIdProp === $chatId) && displayedChatId === $chatId)) && !installingHistory && !loading &&
-						!submittingPrompt && !taskIds?.length && !messageQueue.length && !$activeChatIds.has($chatId)}
 					bind:history
 					bind:chatFiles
 					bind:params

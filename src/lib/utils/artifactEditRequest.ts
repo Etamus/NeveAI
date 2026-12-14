@@ -1,19 +1,9 @@
 import type { ArtifactResult } from './artifactResults';
 import { NEVEAI_API_BASE_URL } from '$lib/constants';
 
-export type ArtifactEditTarget = { name: string; source: string; language?: string; message_id: string; stack_symbols?: string[] } &
-	({ mode?: undefined; instruction?: undefined } | { mode: 'edit'; instruction: string });
+export type ArtifactEditTarget = { name: string; source: string; language?: string; message_id: string; workbench?: true } &
+	({ mode?: undefined; instruction?: undefined } | { mode: 'edit' | 'create'; instruction: string });
 export const explicitEditFilename = (name: string) => /\.(?:html?|css|js|jsx|ts|tsx|mjs|cjs|svg|json)$/i.test(name);
-export const editInstructionTooLong = (text: string) => new Blob([text]).size > 16 * 1024;
-export type ArtifactCardRef = { messageId: string; artifactId: string } | { messageId: string; fileId: string };
-export const stageArtifactCard = (detail: ArtifactCardRef) =>
-	window.dispatchEvent(new CustomEvent('neve:stage-artifact-edit', { detail }));
-export type ArtifactEditRequest = { prompt: string; target: ArtifactEditTarget; previewId?: string };
-
-export function requestArtifactEdit(prompt: string, target: ArtifactEditTarget, previewId?: string) {
-	if (!prompt.trim() || !target.message_id) return;
-	window.dispatchEvent(new CustomEvent<ArtifactEditRequest>('neve:artifact-edit', { detail: { prompt, target, previewId } }));
-}
 
 export function previewEditTarget(item: ArtifactResult, message_id: string): ArtifactEditTarget {
 	const file = item.files?.find(f => f.path === (item.generatedFile?.path ?? item.entry));

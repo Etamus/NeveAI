@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
+	import ContextFileText from '$lib/components/icons/ContextFileText.svelte';
 	import dayjs from 'dayjs';
 
 	import { createEventDispatcher, onDestroy } from 'svelte';
@@ -15,9 +16,10 @@
 
 	import { audioQueue, config, models, settings, TTSWorker, user } from '$lib/stores';
 	import { copyToClipboard as _copyToClipboard, getMessageContentParts, removeAllDetails, removeReasoningControlTokens } from '$lib/utils';
+	import CopyButton from '$lib/components/common/CopyButton.svelte';
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
-	import { interruptedIntegrationStatus } from '$lib/utils/chatInterruption';
+	import { interruptedIntegrationStatus, interruptedPlaceholderLabel } from '$lib/utils/chatInterruption';
 	import { pendingVideoGenerationStatus } from '$lib/utils/videoGeneration';
 	import { isWaitingForHardware } from '$lib/utils/chatUsage';
 	import { legacyLearningId } from '$lib/utils/guidedLearning';
@@ -39,17 +41,17 @@
 	import CodeExecutions from './CodeExecutions.svelte';
 	import ContentRenderer from './ContentRenderer.svelte';
 	import ProjectAgentOutput from './ProjectAgentOutput.svelte';
-	import { openArtifactPreview } from '$lib/utils/artifactPreview';
-	import { generatedPreviewPlan, revisionDisplayName } from '$lib/utils/artifactResults';
+	import { artifactDownloadBlob, openArtifactPreview } from '$lib/utils/artifactPreview';
+	import { generatedPreviewPlan, projectRevisionDownloadName, revisionDisplayName } from '$lib/utils/artifactResults';
 	import { projectAgentOutput } from '$lib/utils/projectAgentOutput';
 	import { isProjectAgentTurn } from '$lib/utils/chatIntegration';
 	import { KokoroWorker } from '$lib/workers/KokoroWorker';
 	import FileItem from '$lib/components/common/FileItem.svelte';
 	import MeshResult from '$lib/components/common/MeshResult.svelte';
 	import ArtifactCards from './ArtifactCards.svelte';
-	import { explicitEditFilename, stageArtifactCard } from '$lib/utils/artifactEditRequest';
 	import { fade } from 'svelte/transition';
 	import StatusHistory from './ResponseMessage/StatusHistory.svelte';
+	import { isCodingFallback, isFileEditStep, splitCodingReviewStatuses } from '$lib/utils/projectAgentSteps';
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
 	import GeneratedMusicPlayer from './GeneratedMusicPlayer.svelte';
 	import GeneratedVideoPlayer from './GeneratedVideoPlayer.svelte';
@@ -74,6 +76,8 @@
 		statusHistory?: {
 			deep_search?: boolean;
 			hidden?: boolean;
+			placement?: string;
+			coding_phase?: string;
 			done: boolean;
 			action: string;
 			description: string;
@@ -139,6 +143,7 @@
 	$: $interruption = { cancelled, deepSearch: history.messages[message.parentId]?.composerIntegration?.native === 'deep_search'
 		|| !!message.statusHistory?.some((s) => s.deep_search) };
 	$: interruptedStatus = interruptedIntegrationStatus(message, history.messages[message.parentId]);
+	$: stoppedLabel = interruptedPlaceholderLabel(message, interruptedStatus);
 	$: projectTurn = isProjectAgentTurn(history.messages[message.parentId], message);
 	$: projectOutput = projectTurn ? projectAgentOutput(message.content ?? '') : null;
 	$: generatedFiles = (message.files ?? []).filter(file => file?.generated);
@@ -146,9 +151,15 @@
 		? [...generatedFiles, projectOutput.archive] : generatedFiles;
 	$: lessonStatus = message.statusHistory?.findLast((item) => item.action === 'guided_learning');
 	$: $lesson = !!(history.messages[message.parentId]?.guided_learning || message.model === legacyLearningId || lessonStatus);
-	$: otherStatuses = lessonStatus
-		? message.statusHistory?.filter((item) => item.action !== 'guided_learning' || item.error || !item.done)
-		: message.statusHistory;
+	$: compactingContext = !message.done && !message.error &&
+		message.statusHistory?.at(-1)?.action === 'context_compaction' && message.statusHistory.at(-1)?.done === false;
+	$: awaitingCodingFallback = !message.done && isCodingFallback(message.statusHistory?.at(-1));
+	$: hasCodingFallback = message.statusHistory?.some(isCodingFallback) ?? false;
+	$: otherStatuses = message.statusHistory?.filter(item => item.action !== 'context_compaction' &&
+		(!lessonStatus || item.action !== 'guided_learning' || item.error || !item.done));
+	$: codingStopped = interruptedStatus && isFileEditStep(interruptedStatus.action) ? interruptedStatus : null;
+	$: responseStatuses = interruptedStatus && !stoppedLabel && !codingStopped ? [...(otherStatuses ?? []), interruptedStatus] : otherStatuses ?? [];
+	$: ({ before: inlineStatuses, after: postReviewStatuses } = splitCodingReviewStatuses(responseStatuses));
 	$: hasGeneratedDocument = (message?.files ?? []).some(
 		(file) => file?.generated &&
 			!['image', 'audio', 'video'].includes(file.type) &&
@@ -174,7 +185,6 @@
 	export let showNextMessage: Function;
 
 	export let updateChat: Function;
-	export let editMessage: Function;
 	export let saveMessage: Function;
 	export let rateMessage: Function;
 	export let actionMessage: Function;
@@ -225,13 +235,9 @@
 	let model: any = null;
 	$: model = $models.find((m) => m.id === message.model);
 
-	let edit = false;
-	let editedContent = '';
-	let editTextAreaElement: HTMLTextAreaElement;
 
 
 	let speaking = false;
-	let speakingIdx: number | undefined;
 
 	let loadingSpeech = false;
 
@@ -307,17 +313,14 @@
 			!latestVisualGenerationStatus.error
 	);
 
-	const copyToClipboard = async (text) => {
+	const copyResponseText = (text: string) => {
 		text = removeAllDetails(text);
 
 		if (($config?.ui?.response_watermark ?? '').trim() !== '') {
 			text = `${text}\n\n${$config?.ui?.response_watermark}`;
 		}
 
-		const res = await _copyToClipboard(text, null, $settings?.copyFormatted ?? false);
-		if (res) {
-			toast.success($i18n.t('Copying to clipboard was successful!'));
-		}
+		return _copyToClipboard(text, null, $settings?.copyFormatted ?? false);
 	};
 
 	const copyGeneratedImage = async () => {
@@ -326,7 +329,7 @@
 		);
 		if (!file?.url || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
 			toast.error($i18n.t('Failed to copy image'));
-			return;
+			return false;
 		}
 
 		try {
@@ -351,24 +354,14 @@
 			}
 
 			await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-			toast.success($i18n.t('Copying to clipboard was successful!'));
+			return true;
 		} catch (error) {
 			console.error('Failed to copy generated image:', error);
 			toast.error($i18n.t('Failed to copy image'));
+			return false;
 		}
 	};
 
-	const stopAudio = () => {
-		try {
-			speechSynthesis.cancel();
-			$audioQueue.stop();
-		} catch {}
-
-		if (speaking) {
-			speaking = false;
-			speakingIdx = undefined;
-		}
-	};
 
 	const speak = async () => {
 		if (!(message?.content ?? '').trim().length) {
@@ -391,7 +384,6 @@
 			$audioQueue.setPlaybackRate($settings.audio?.tts?.playbackRate ?? 1);
 			$audioQueue.onStopped = () => {
 				speaking = false;
-				speakingIdx = undefined;
 			};
 			loadingSpeech = true;
 			const messageContentParts: string[] = getMessageContentParts(
@@ -446,76 +438,18 @@
 		}, 100);
 	};
 
-	let preprocessedDetailsCache = [];
 
-	function preprocessForEditing(content: string): string {
-		const detailsBlocks = [];
-		const cleaned = content.replace(/<details[\s\S]*?<\/details>/gi, (match) => {
-			detailsBlocks.push(match);
-			return '';
-		});
-		preprocessedDetailsCache = detailsBlocks;
-		return cleaned.replace(/^\s+/, '');
-	}
 
-	function postprocessAfterEditing(content: string): string {
-		if (preprocessedDetailsCache.length === 0) return content;
-		return preprocessedDetailsCache.join('\n') + '\n' + content;
-	}
 
-	const editMessageHandler = async () => {
-		edit = true;
 
-		editedContent = preprocessForEditing(message.content);
 
-		await tick();
 
-		const messagesContainer = document.getElementById('messages-container');
-		const savedScrollTop = messagesContainer?.scrollTop;
-
-		editTextAreaElement.style.height = '';
-		editTextAreaElement.style.height = `${editTextAreaElement.scrollHeight}px`;
-
-		if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
-	};
-
-	const editMessageConfirmHandler = async () => {
-		const messageContent = postprocessAfterEditing(editedContent ? editedContent : '');
-		editMessage(message.id, { content: messageContent }, false);
-
-		edit = false;
-		editedContent = '';
-
-		await tick();
-	};
-
-	const saveAsCopyHandler = async () => {
-		const messageContent = postprocessAfterEditing(editedContent ? editedContent : '');
-
-		editMessage(message.id, { content: messageContent });
-
-		edit = false;
-		editedContent = '';
-
-		await tick();
-	};
-
-	const cancelEditMessage = async () => {
-		edit = false;
-		editedContent = '';
-		await tick();
-	};
 
 
 	const deleteMessageHandler = async () => {
 		deleteMessage(message.id);
 	};
 
-	$: if (!edit) {
-		(async () => {
-			await tick();
-		})();
-	}
 
 	const buttonsWheelHandler = (event: WheelEvent) => {
 		if (buttonsContainerElement) {
@@ -610,10 +544,21 @@
 							<div role="status" data-hardware-wait class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
 								<Skeleton size="sm" /><span>{$i18n.t('Waiting for resources...')}</span>
 							</div>
+						{:else if compactingContext}
+							<div role="status" data-context-compacting class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
+								<div class="grid size-[0.9375rem] shrink-0 place-items-center">
+									<ContextFileText className="relative -top-px size-[0.9125rem]" />
+								</div>
+								<span class="shimmer">{$i18n.t('Compacting context')}</span>
+							</div>
+						{:else if stoppedLabel}
+							<div role="status" data-interrupted-placeholder class="text-sm text-gray-500 dark:text-gray-400">
+								{$i18n.t(stoppedLabel)}
+							</div>
 						{/if}
-						{#if projectTurn || (!waitingForHardware && (interruptedStatus || (model?.info?.meta?.capabilities?.status_updates ?? true)))}
+						{#if projectTurn || (!waitingForHardware && (interruptedStatus || inlineStatuses.some(status => isFileEditStep(status.action)) || (model?.info?.meta?.capabilities?.status_updates ?? true)))}
 							<div class="mt-1 pl-3">
-								<StatusHistory messageDone={message.done} statusHistory={interruptedStatus ? [...(otherStatuses ?? []), interruptedStatus] : pendingVideoStatus && !otherStatuses?.some(s => !s.hidden) ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : otherStatuses ?? []} />
+								<StatusHistory messageDone={message.done} statusHistory={!interruptedStatus && pendingVideoStatus && !inlineStatuses.some(s => !s.hidden) ? [{...pendingVideoStatus, description: $i18n.t('Creating video')}] : inlineStatuses} />
 							</div>
 						{/if}
 
@@ -725,69 +670,14 @@
 							</div>
 						{/if}
 
-						{#if edit === true}
-							<div class="w-full bg-gray-50 dark:bg-gray-800 rounded-3xl px-5 py-3 my-2">
-								<textarea
-									id="message-edit-{message.id}"
-									bind:this={editTextAreaElement}
-									class=" bg-transparent outline-hidden w-full resize-none"
-									bind:value={editedContent}
-									on:input={(e) => {
-										const messagesContainer = document.getElementById('messages-container');
-										const savedScrollTop = messagesContainer?.scrollTop;
-										const textarea = e.currentTarget as HTMLTextAreaElement;
-
-										textarea.style.height = '';
-										textarea.style.height = `${textarea.scrollHeight}px`;
-
-										if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
-									}}
-									on:keydown={(e) => {
-										if (e.key === 'Escape') {
-											document.getElementById('close-edit-message-button')?.click();
-										}
-
-										const isCmdOrCtrlPressed = e.metaKey || e.ctrlKey;
-										const isEnterPressed = e.key === 'Enter';
-
-										if (isCmdOrCtrlPressed && isEnterPressed) {
-											document.getElementById('confirm-edit-message-button')?.click();
-										}
-									}}
-								/>
-
-								<div class=" mt-2 mb-1 flex justify-end text-sm font-medium">
-									<div class="flex space-x-1.5 items-center">
-										<button
-											id="close-edit-message-button"
-											class="px-4 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 transition rounded-lg inline-flex items-center"
-											on:click={() => {
-												cancelEditMessage();
-											}}
-										>
-											{$i18n.t('Cancel')}
-										</button>
-
-										<button
-											id="confirm-edit-message-button"
-											class="px-4 py-1.5 text-xs font-medium bg-black text-white dark:bg-white dark:text-black hover:opacity-90 transition rounded-lg inline-flex items-center"
-											on:click={() => {
-												editMessageConfirmHandler();
-											}}
-										>
-											{$i18n.t('Save')}
-										</button>
-									</div>
-								</div>
-							</div>
-						{/if}
 
 						<div
 							bind:this={contentContainerElement}
-							class="w-full flex flex-col relative {edit ? 'hidden' : ''}"
+							class="w-full flex flex-col relative"
+							class:pt-2={hasCodingFallback && !cancelled && (awaitingCodingFallback || !!message.content?.trim())}
 							id="response-content-container"
 						>
-							{#if !waitingForHardware && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && ((projectTurn || (model?.info?.meta?.capabilities?.status_updates ?? true)) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true)}
+							{#if !waitingForHardware && !compactingContext && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && (awaitingCodingFallback || ((projectTurn || (model?.info?.meta?.capabilities?.status_updates ?? true)) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true))}
 								<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
 							{:else if projectTurn && message.content && message.error !== true}
 								<ProjectAgentOutput parts={projectOutput.parts} />
@@ -857,6 +747,16 @@
 							{/if}
 						</div>
 
+						{#if postReviewStatuses.length}
+							<div class="mt-2 mb-3 pl-3">
+								<StatusHistory messageDone={message.done} statusHistory={postReviewStatuses} />
+							</div>
+						{/if}
+						{#if codingStopped}
+							<p role="status" data-coding-interrupted class="mt-2 pl-3 text-sm text-gray-500 dark:text-gray-400">
+								{$i18n.t(codingStopped.description)}
+							</p>
+						{/if}
 						<ArtifactCards {message} {history} />
 						{#if contextLimited}
 							<p role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
@@ -876,13 +776,13 @@
 							>
 								{#each resultFiles as file (file.id ?? file)}
 									{@const preview = generatedPreviewPlan(history, message, file)}
+									{@const projectName = projectRevisionDownloadName(file)}
 									<FileItem
 										item={file}
 										resultName={revisionDisplayName(history, message, file)}
-										editId={message.id + ':file:' + file.id}
-										editTarget={message.done && !message.error && file.generated && file.source === 'artifact-edit' && file.id && explicitEditFilename(file.name)
-											? () => stageArtifactCard({messageId:message.id, fileId:file.id}) : undefined}
+										artifactId={preview ? `${message.id}:file:${file.id}` : undefined}
 										openGeneratedPreview={preview ? (source) => openArtifactPreview(preview(source), history) : undefined}
+										generatedDownload={preview && projectName ? {name:projectName,prepare:(source) => artifactDownloadBlob(preview(source))} : undefined}
 										chatAttachment={true}
 										url={file.url ?? file.id}
 										name={file.name ?? file?.meta?.name ?? 'Arquivo'}
@@ -896,7 +796,7 @@
 					</div>
 				</div>
 
-				{#if !edit && (!isVisualGenerationInProgress || reserveVideoActionSpace)}
+				{#if !isVisualGenerationInProgress || reserveVideoActionSpace}
 					<div
 						bind:this={buttonsContainerElement}
 						class="flex items-center gap-1 buttons text-gray-600 dark:text-gray-500 mt-1"
@@ -959,35 +859,9 @@
 								</div>
 							{/if}
 							{#if message.done && !readOnly && !isGeneratedMusicResponse && !isGeneratedVideoResponse && !isGenerated3d}
-								<Tooltip content={$i18n.t('Copy')} placement="bottom">
-									<button
-										aria-label={$i18n.t('Copy')}
-										class="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded-full dark:hover:text-white hover:text-black transition copy-response-button"
-										on:click={() => {
-											if (isGeneratedImageResponse) {
-												copyGeneratedImage();
-											} else {
-												copyToClipboard(message.content);
-											}
-										}}
-									>
-										<svg
-											xmlns="http://www.w3.org/2000/svg"
-											fill="none"
-											aria-hidden="true"
-											viewBox="0 0 24 24"
-											stroke-width="2.3"
-											stroke="currentColor"
-											class="w-4 h-4"
-										>
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 011.927-.184"
-											/>
-										</svg>
-									</button>
-								</Tooltip>
+								<CopyButton placement="bottom" strokeWidth="2.3"
+									className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded-full dark:hover:text-white hover:text-black transition copy-response-button"
+									write={() => isGeneratedImageResponse ? copyGeneratedImage() : copyResponseText(message.content)} />
 							{/if}
 							{#if message.done}
 								{#if !readOnly}

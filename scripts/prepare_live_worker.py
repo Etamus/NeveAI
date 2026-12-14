@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 PYTHON = BACKEND / "neveai/venv/Scripts/python.exe"
 PROFILE = ("filename", "engram_mode", "n_gpu_layers", "n_ctx", "mmproj_filename",
-           "cache_type", "speculative_decoding", "token_prediction", "prioritize_gpu")
+           "cache_type", "speculative_decoding", "token_prediction")
 BASE = "http://127.0.0.1:8080"
 LOCAL = request.build_opener(request.ProxyHandler({}))
 

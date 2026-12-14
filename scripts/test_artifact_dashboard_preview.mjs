@@ -102,7 +102,7 @@ try {
 			assert.equal(await viewer.locator('[data-preview-placeholder]').count(), 0);
 			if (test.id === 'template') {
 				await page.locator('[data-artifact-menu]').click();
-				await page.getByRole('menuitem', {name:/^(Code|Código)$/i}).click();
+				await page.locator('[data-artifact-menu-kind="code"]').click();
 				await page.locator('.cm-line').filter({hasText:'<?!= exampleRows ?>'}).first().waitFor();
 			}
 			console.log('PASS dashboard preview:', test.id);

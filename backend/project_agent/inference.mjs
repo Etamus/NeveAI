@@ -24,12 +24,16 @@ export class Inference {
     this.request = request;
     this.signal = signal;
     this.count = 0;
+    this.limit = null;
   }
   async callCompact(messages, cap, thinking=0, reserve=0, json=false) {
     // Python tokenizes the rendered chat template before inference and clamps
     // max_tokens to both real budgets. HTTP/NDJSON metadata is not model input.
     const room=Math.min(this.context,this.remaining-reserve);
-    if (room<128) throw Error('Context or global token budget exhausted.');
+    if (room<128) {
+      this.limit=this.remaining-reserve<=this.context?'budget':'context';
+      throw Error('Context or global token budget exhausted.');
+    }
     const body=bodyFor(this.model,messages,Math.min(cap,room-32));
     if(json) body.response_format=json===true?{type:'json_object'}:
       {type:'json_schema',json_schema:{name:'edit_verdict',strict:true,schema:json}};
@@ -40,6 +44,7 @@ export class Inference {
   }
   async dispatch(body,reserved,fallbackUsage) {
     this.signal?.throwIfAborted();
+    this.limit = null;
     if (++this.count > 36) throw Error('Inference turn limit reached.');
     this.remaining -= reserved;
     let response;
@@ -47,19 +52,34 @@ export class Inference {
     catch(e) {
       // Only the bridge's exact pre-generation refusal consumed no tokens.
       if (preflightRefusal(e)) this.remaining+=reserved;
+      if (preflightRefusal(e)==='budget') this.limit='budget';
+      if (preflightRefusal(e)==='context') this.limit='context';
       throw e;
     }
     const c = response?.choices?.[0];
     if (!c?.message || !['stop','tool_calls','function_call','length',null,undefined].includes(c.finish_reason)) throw Error('Parent inference did not return a usable completion.');
     const u = response.usage ?? {};
-    const used = Number.isSafeInteger(u.total_tokens) && u.total_tokens > 0 ? u.total_tokens :
+    // The parent computes this receipt; full prompt usage still drives the live context meter.
+    const charge=response.neve_budget_charge;
+    const used = Number.isSafeInteger(charge) && charge>=0 ? charge :
+      Number.isSafeInteger(u.total_tokens) && u.total_tokens > 0 ? u.total_tokens :
       Number.isSafeInteger(u.prompt_tokens) && u.prompt_tokens > 0 && Number.isSafeInteger(u.completion_tokens) && u.completion_tokens >= 0 ?
         u.prompt_tokens + u.completion_tokens : fallbackUsage(c.message);
     this.remaining += reserved - used;
-    if (this.remaining < 0) throw Error('Backend reported usage exceeding the global budget.');
+    if (this.remaining < 0) {
+      this.limit = 'budget';
+      throw Error('Backend reported usage exceeding the global budget.');
+    }
     return c;
   }
 }
 
-export const preflightRefusal=e=>['Context or task token limit reached.',
-  'A tarefa atingiu o limite de contexto ou de tokens.'].includes(e?.message);
+const refusals=new Map([
+  ['Coding prompt exceeds the context window.','context'],
+  ['A entrada da edição excede a janela de contexto.','context'],
+  ['Coding task token budget exhausted.','budget'],
+  ['O orçamento de tokens da edição acabou.','budget'],
+  ['Context or task token limit reached.','unknown'],
+  ['A tarefa atingiu o limite de contexto ou de tokens.','unknown']
+]);
+export const preflightRefusal=e=>refusals.get(e?.message);

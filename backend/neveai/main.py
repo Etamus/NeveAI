@@ -930,7 +930,7 @@ async def _prepare_chat_runtime(request, user, model, runtime_id, plan, signatur
             await sio.emit("model:runtime", {
                 "operationId": operation_id, "action": "load", "phase": phase,
                 "modelId": runtime_id, "filename": filename,
-                "displayName": model.get("name"), **details,
+                "displayName": model.get("name"), "contextWindow": plan["n_ctx"], **details,
             }, room=f"user:{user.id}")
         except Exception:
             log.exception("Could not notify client of chat model load")
@@ -977,6 +977,8 @@ async def prepare_first_chat_model(request: Request, form_data: dict, user=Depen
         try:
             async with chat_hardware.hold(work, check_connection, defer_if_queued if form_data.get("defer_if_queued") else None):
                 await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
+                if not llamacpp.chat_profile_is_ready(runtime_id, signature):
+                    raise RuntimeError("The model did not finish loading.")
         except DeferToChat:
             return {"ready": False, "deferred": True}
     except (ValueError, FileNotFoundError, RuntimeError, TimeoutError) as exc:
@@ -1064,15 +1066,15 @@ async def chat_completion(
         runtime_id = getattr(model_info, "base_model_id", None) or form_data["model"]
         local = model.get("owned_by") == "llamacpp" and not model_item.get("direct")
         features = form_data.get("features") or {}
-        if features.get("artifact_edit"):
-            if not local or integration or not runtime_id.startswith("local/"):
-                raise ValueError("Selecione uma LLM local para editar o arquivo.")
-            if any(v for k, v in features.items() if k != "artifact_edit") or form_data.get("tool_ids"):
-                raise ValueError("A edição não pode ser combinada com outras integrações.")
-            from neveai.utils.artifact_edit import edit_target, node_executable
-            edit_target(form_data.get("artifact_edit"))
-            await asyncio.to_thread(node_executable)
-        elif "artifact_edit" in form_data:
+        code_reasoning_allowed = (form_data.get("params") or {}).get("reasoning_mode") != "quick"
+        coding_hint = form_data.pop("coding_agent", None)
+        if code_reasoning_allowed and local and not integration and runtime_id.startswith("local/") and isinstance(coding_hint, dict):
+            from neveai.utils.coding_agent import eligible as coding_eligible
+            if not coding_eligible(form_data, features):
+                coding_hint = None
+        else:
+            coding_hint = None
+        if features.get("artifact_edit") or "artifact_edit" in form_data:
             raise ValueError("Pedido de edição inválido.")
         standalone = any(features.get(k) for k in ("stable_diffusion", "video_generation", "model3d_generation"))
         chat_hardware.check_chat_submission(not standalone)
@@ -1179,6 +1181,7 @@ async def chat_completion(
 
     async def process_chat(request, form_data, user, metadata, model):
         ticket = None
+        artifact_turn = False
         try:
             background = bool(metadata.get("chat_id") and metadata.get("message_id") and metadata.get("session_id"))
             if background and metadata.get("continue_response") and not metadata["chat_id"].startswith("local:"):
@@ -1205,12 +1208,15 @@ async def chat_completion(
                 await queue_status(True)
             if plan:
                 await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
-            if features.get("artifact_edit"):
-                # No chat tools, RAG, web services or user-configured middleware in this path.
-                from neveai.utils.artifact_edit import edit_completion
-                events = []
-                response = await edit_completion(request, form_data, metadata, runtime_id, user.id, background)
-            else:
+            if coding_hint is not None:
+                from neveai.utils.coding_agent import configure_coding_route, route_coding, run_routed_edit
+                target = await route_coding(form_data, coding_hint, runtime_id, user.id, metadata.get("chat_id"))
+                if target and configure_coding_route(form_data, metadata, target, coding_hint.get("language"), runtime_id):
+                    # A failed edit can fall back once, under the same hardware lease and reply ID.
+                    response = await run_routed_edit(request, form_data, metadata, target, runtime_id, user.id, background)
+                    artifact_turn = response is not None
+            events = []
+            if not artifact_turn:
                 form_data, metadata, events = await process_chat_payload(
                     request, form_data, user, metadata, model
                 )
@@ -1235,7 +1241,7 @@ async def chat_completion(
                     pass
 
             ctx = build_chat_response_context(
-                request, form_data, user, model, metadata, None if features.get("artifact_edit") else tasks, events
+                request, form_data, user, model, metadata, None if artifact_turn else tasks, events
             )
 
             result = await process_chat_response(response, ctx)
@@ -1298,7 +1304,7 @@ async def chat_completion(
                     )
                 except Exception as emit_error:
                     log.debug(f"Error emitting chat failure: {emit_error}")
-            if features.get("artifact_edit") and not background:
+            if artifact_turn and not background:
                 raise HTTPException(status_code=422, detail=str(e)) from e
         finally:
             if ticket is not None:

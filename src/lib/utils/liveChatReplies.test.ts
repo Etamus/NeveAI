@@ -54,6 +54,14 @@ describe('restoring an in-flight conversation', () => {
 		restoreLiveReply('A',m,0);
 		expect(m).toEqual(message('Text from storage',true));
 	});
+	it('retains usage-only speed across later counts, completion and chat navigation', () => {
+		capture({usage:{tokens_per_second:31}});
+		capture({usage:{input_tokens:53,tokens_per_second:0}});
+		capture({done:true,usage:{input_tokens:53,total_tokens:76}});
+		const m = message();
+		restoreLiveReply('A',m,0);
+		expect(m).toMatchObject({done:true,usage:{input_tokens:53,total_tokens:76,tokens_per_second:31}});
+	});
 	it('replays incremental attachments without duplicating a file already persisted', () => {
 		const buffer = new Map();
 		const a = {id:'a'}, b = {url:'/file-b'}, c = {id:'c'};

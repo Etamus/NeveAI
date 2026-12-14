@@ -6,6 +6,7 @@
 	import { downloadChatFile } from '$lib/utils/chatFileSave';
 
 	import { marked, type Token } from 'marked';
+	import { hasClosedCodeFence } from '$lib/utils/marked/streaming-display';
 	import { copyToClipboard, unescapeHtml } from '$lib/utils';
 
 	import { NEVEAI_BASE_URL } from '$lib/constants';
@@ -20,7 +21,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
 	import HtmlToken from './HTMLToken.svelte';
-	import Clipboard from '$lib/components/icons/Clipboard.svelte';
+	import CopyButton from '$lib/components/common/CopyButton.svelte';
 
 	export let id: string;
 	export let tokens: Token[];
@@ -29,6 +30,7 @@
 	export let sourceIds = [];
 
 	export let done = true;
+	export let streaming = !done;
 
 	export let save = false;
 	export let preview = false;
@@ -141,6 +143,7 @@
 				id={`${id}-${tokenIdx}`}
 				collapsed={$settings?.collapseCodeBlocks ?? false}
 				{token}
+				liveFence={streaming && !hasClosedCodeFence(token.raw ?? '')}
 				lang={normalizeLang(token?.lang ?? '')}
 				code={normalizeCode(token?.lang ?? '', token?.text ?? '')}
 				{attributes}
@@ -224,18 +227,9 @@
 			</div>
 
 			<div class="table-actions absolute top-1 right-1.5 z-20 flex gap-0.5">
-				<Tooltip content={$i18n.t('Copy')}>
-					<button
-						aria-label={$i18n.t('Copy')}
-						class="p-1 rounded-lg bg-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
-						on:click={(e) => {
-							e.stopPropagation();
-							copyToClipboard(token.raw.trim(), null, $settings?.copyFormatted ?? false);
-						}}
-					>
-						<Clipboard className=" size-3.5" strokeWidth="1.5" />
-					</button>
-				</Tooltip>
+				<CopyButton iconClass="size-3.5" strokeWidth="1.5" stopClick
+					className="p-1 rounded-lg bg-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
+					write={() => copyToClipboard(token.raw.trim(), null, $settings?.copyFormatted ?? false)} />
 
 				<Tooltip content={$i18n.t('Export to CSV')}>
 					<button
@@ -261,6 +255,7 @@
 			<blockquote dir="auto">
 				<svelte:self
 					id={`${id}-${tokenIdx}`}
+					{streaming}
 					tokens={token.tokens}
 					{attributes}
 					{done}
@@ -296,6 +291,7 @@
 
 						<svelte:self
 							id={`${id}-${tokenIdx}-${itemIdx}`}
+							{streaming}
 							tokens={item.tokens}
 							top={token.loose}
 							{attributes}
@@ -332,6 +328,7 @@
 							<div>
 								<svelte:self
 									id={`${id}-${tokenIdx}-${itemIdx}`}
+									{streaming}
 									tokens={item.tokens}
 									top={token.loose}
 									{attributes}
@@ -345,6 +342,7 @@
 						{:else}
 							<svelte:self
 								id={`${id}-${tokenIdx}-${itemIdx}`}
+								{streaming}
 								tokens={item.tokens}
 								top={token.loose}
 								{attributes}
@@ -374,6 +372,7 @@
 			/>
 		{:else}
 			<Collapsible
+				id={reasoning ? `${id}-${tokenIdx}-reasoning` : ''}
 				title={token.summary}
 				open={textContent.length > 0 ? ($settings?.expandDetails ?? false) : false}
 				disabled={reasoning ? !/[^>\s]/.test(textContent) : textContent.length === 0}
@@ -386,6 +385,7 @@
 					{:else if textContent.length > 0}
 						<svelte:self
 							id={`${id}-${tokenIdx}-d`}
+							{streaming}
 							tokens={marked.lexer(decoded)}
 							attributes={token?.attributes}
 							{done}

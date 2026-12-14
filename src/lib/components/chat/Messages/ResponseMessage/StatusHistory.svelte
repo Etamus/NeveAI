@@ -3,6 +3,7 @@
 	import { quintOut, sineInOut } from 'svelte/easing';
 	import { notifyChatLayout } from '$lib/utils/notifyChatLayout';
 	import { isFileEditStep, visibleProjectSteps } from '$lib/utils/projectAgentSteps';
+	import CodingCheckImage from './StatusHistory/CodingCheckImage.svelte';
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
@@ -73,14 +74,20 @@
 </script>
 
 {#if projectSteps.length}
-	<div data-project-agent-steps role="group" aria-label={$i18n.t('Steps')} aria-live="polite" class="list-none space-y-1 py-1 text-sm text-gray-600 dark:text-gray-300">
+	<div data-project-agent-steps role="group" aria-label={$i18n.t('Steps')} aria-live="polite" class="flex flex-col gap-1 py-1 text-sm text-gray-600 dark:text-gray-300">
 		{#each projectSteps as item (item.description)}
-			<div class="break-words" class:live-edit-step={!messageDone}><span class:shimmer={!messageDone && item.active}>{item.description}</span></div>
+			<div class="flow-root min-w-0 break-words" class:capture-row={!!item.screenshot} class:live-edit-step={!messageDone}>
+				<span class:shimmer={!messageDone && item.active}>{item.description}</span>
+				{#if item.screenshot}
+					<CodingCheckImage evidence={item.screenshot} />
+				{/if}
+			</div>
 		{/each}
 	</div>
 {/if}
 
 <style>
+	.capture-row { container-type: inline-size; }
 	@media (prefers-reduced-motion: no-preference) {
 		.live-edit-step { animation: edit-step-in 130ms ease-out 60ms backwards; }
 		@keyframes edit-step-in { from { opacity: 0; } to { opacity: 1; } }

@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
+	import { Check } from '@lucide/svelte';
 	import { DropdownMenu } from 'bits-ui';
 	import { getContext, tick } from 'svelte';
 
 	import { downloadChatFile } from '$lib/utils/chatFileSave';
 	import { copyToClipboard, createMessagesList } from '$lib/utils';
+	import { useCopyFeedback } from '$lib/utils/copyFeedback';
 
 	import { temporaryChatEnabled, user, settings, folders } from '$lib/stores';
 	import { fade } from 'svelte/transition';
@@ -19,6 +20,7 @@
 	import Messages from '$lib/components/chat/Messages.svelte';
 
 	const i18n = getContext('i18n');
+	const { copied, run: copyConversation } = useCopyFeedback();
 
 
 	export let moveChatHandler: Function;
@@ -26,6 +28,7 @@
 
 	export let chat;
 	export let onClose: Function = () => {};
+	export let show = false;
 
 	let showFullMessages = false;
 
@@ -237,6 +240,7 @@
 {/if}
 
 <Dropdown
+	bind:show
 	on:change={(e) => {
 		if (e.detail === false) {
 			onClose();
@@ -327,18 +331,14 @@
 				draggable="false"
 				class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-sm select-none w-full"
 				id="chat-copy-button"
-				on:click={async () => {
-					const res = await copyToClipboard(await getChatAsText()).catch((e) => {
-						console.error(e);
-					});
-
-					if (res) {
-						toast.success($i18n.t('Copied to clipboard'));
-					}
+				on:click={(event) => {
+					event.preventDefault();
+					void copyConversation(async () => copyToClipboard(await getChatAsText()));
 				}}
 			>
-				<Clipboard className=" size-4" strokeWidth="1.5" />
-				<div class="flex items-center">{$i18n.t('Copy')}</div>
+				{#if $copied}<Check class="size-4" strokeWidth={1.5} aria-hidden="true" />
+				{:else}<Clipboard className="size-4" strokeWidth="1.5" />{/if}
+				<div class="flex items-center" aria-live="polite">{$i18n.t($copied ? 'Copied' : 'Copy')}</div>
 			</DropdownMenu.Item>
 
 		{#if !$temporaryChatEnabled && chat?.id && $folders.length > 0}

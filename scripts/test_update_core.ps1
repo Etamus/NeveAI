@@ -10,6 +10,20 @@ function L([string]$message,[string]$kind){}
 function P([int]$value,[string]$phase){}
 try {
  $ROOT=$testRoot
+ & {
+  $source=Join-Path $testRoot 'copy-source.txt'; $destination=Join-Path $testRoot 'copy-target.txt'
+  Put $source 'next'; Put $destination 'next'
+  function L { throw 'Log unavailable' }
+  $lock=[IO.File]::Open($destination,'Open','Read','Read')
+  try { Assert ((Copy-ReleaseFileRobust $source $destination 1) -eq $false) 'A locked identical file must not abort update or rollback' }
+  finally { $lock.Dispose() }
+  Put $destination 'before'
+  $lock=[IO.File]::Open($destination,'Open','Read','None')
+  function Start-Sleep([int]$Milliseconds) { $lock.Dispose() }
+  try { Assert (Copy-ReleaseFileRobust $source $destination 2) 'A temporary lock must retry even if logging fails' }
+  finally { $lock.Dispose() }
+  Assert ([IO.File]::ReadAllText($destination) -eq 'next') 'The retry did not install the updated file'
+ }
  foreach($executable in @((Get-Command node.exe).Source,(Get-Command npm.cmd).Source)){
   $rc=Run $executable @('--version') 'real process smoke' 20
   Assert ($rc -eq 0) "Real process failed: $executable"

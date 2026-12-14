@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { lexChatMarkdown } from './chat-lexer';
-import { prepareStreamingMarkdown, stabilizeStreamingBlocks } from './streaming-display';
+import { hasClosedCodeFence, prepareStreamingMarkdown, stabilizeStreamingBlocks } from './streaming-display';
+
+describe('streamed fence highlighting boundary', () => {
+	it.each([
+		['```js\nconst n = 1;', false],
+		['```js\nconst n = "```";\n``', false],
+		['```js\nconst n = "```";\n```', true],
+		['~~~~html\r\n<p>rest</p>\r\n~~~', false],
+		['~~~~html\r\n<p>rest</p>\r\n~~~~\r\n', true],
+		['```js\n```', true]
+	])('detects only a closing delimiter on its own line', (raw, closed) => {
+		expect(hasClosedCodeFence(raw)).toBe(closed);
+	});
+});
 
 describe('streaming display preparation', () => {
 	it.each(['*   **Tabela:** `dataset.table`', '* **Filtro:** valor', '***Importante***', '___Importante___'])('never flashes a thematic break while streaming %s', source => {

@@ -21,7 +21,7 @@
 	import { getAvailableUpdateTargets } from '$lib/utils/updateAvailability';
 	import { createUpdateToastManager } from '$lib/utils/updateToast';
 
-	import { config, user, settings, models, tools, banners, showSettings, showSettingsTab, temporaryChatEnabled, toolServers, terminalServers, showSearch, showSidebar, showControls, mobile, neveDownloadToast, loadShortCodesToEmojis } from '$lib/stores';
+	import { config, user, settings, models, tools, banners, showSettings, showSettingsTab, temporaryChatEnabled, toolServers, terminalServers, showSearch, showSidebar, sidebarWidth, showControls, mobile, neveDownloadToast, loadShortCodesToEmojis } from '$lib/stores';
 
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
 	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
@@ -493,6 +493,7 @@
 			progress={$neveDownloadToast.progress}
 			label={$neveDownloadToast.label}
 			cancelling={$neveDownloadToast.cancelling}
+			paused={$neveDownloadToast.paused}
 			onCancel={$neveDownloadToast.onCancel}
 			onPause={$neveDownloadToast.onPause}
 		/>
@@ -522,6 +523,7 @@
 {#if $user}
 	<div class="app relative">
 		<div
+			style:--sidebar-width={`${$sidebarWidth}px`}
 			class=" text-gray-700 dark:text-gray-100 bg-white dark:bg-gray-950 h-screen max-h-[100dvh] overflow-auto flex flex-row"
 		>
 			{#if localDBChats.length > 0}

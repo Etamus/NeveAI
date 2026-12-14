@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+	import { copyToClipboard } from '$lib/utils';
+	import CopyButton from '$lib/components/common/CopyButton.svelte';
 	import { artifactAssetBase } from '$lib/utils/artifacts/assets';
-	import { boundedStackSymbols } from '$lib/utils/artifacts/stackSymbols';
 	import { artifactPanelActive } from '$lib/stores';
 	import { ArtifactCompiler } from '$lib/utils/artifacts/compiler';
 	import type { ArtifactResult } from '$lib/utils/artifactResults';
@@ -12,8 +13,10 @@
 	export let artifact: ArtifactResult;
 	export let requestedCode: string | null = null;
 	export let running: boolean | undefined = undefined;
-	export let iframeElement: HTMLIFrameElement;
+	export let iframeElement: HTMLIFrameElement = undefined;
 	export let allowForms = false;
+	export let selected = true;
+	export let manageAudio = false;
 	const dispatch = createEventDispatcher();
 	let mounted = false;
 	let active = false;
@@ -24,10 +27,7 @@
 	let pending = false;
 	let timer: ReturnType<typeof setTimeout>;
 	let packet: PreviewPacket | null = null;
-	let packetSource: ArtifactResult | null = null;
 	let error = '';
-	let stackSymbols: string[] = [];
-	let runtimeErrorSource: ArtifactResult | null = null;
 	let page: string | undefined;
 	let session = '';
 	let generation = 0;
@@ -57,7 +57,7 @@
 		const source = artifact;
 		channel.port1.onmessage = ({ data }) => {
 			if (!mounted || connection !== channel || session !== source.id) return;
-			if (data.type === 'preview-pointerdown') dispatch('interact');
+			if (data.type === 'preview-pointerdown' && active) dispatch('interact');
 			if (data.type === 'applied') { painted = true; schedulePoster(); }
 			if (data.type === 'poster' && data.stamp === posterStamp && artifact === posterTarget && typeof data.html === 'string' && data.html.length < 650_000) {
 				const svg = artifactPoster({...artifact, content:data.html});
@@ -65,18 +65,14 @@
 			}
 			if (data.type === 'ready') {
 				connected = true;
+				if (manageAudio) channel.port1.postMessage({ type: 'audio-focus', active });
 				channel.port1.postMessage({
 					type: 'live',
 					value: active && (running ?? artifact.live === true)
 				});
 				send();
 			}
-			if (data.type === 'error') {
-				error = String(data.message).slice(0, 500);
-				stackSymbols = boundedStackSymbols(data.symbols);
-				// Only offer the exact diagnostic, for the unchanged source that opened this frame.
-				runtimeErrorSource = packet && error.trim() ? packetSource : null;
-			}
+			if (data.type === 'error' && typeof data.message === 'string') error = data.message.slice(0, 8192);
 			if (
 				data.type === 'navigate' &&
 				artifact.files?.some((file) => file.path === data.path && file.language === 'html')
@@ -98,28 +94,27 @@
 			packet: { ...packet, live: running ?? artifact.live === true }
 		});
 	}
-	function schedule(value: ArtifactResult, code = requestedCode, isRunning = running) {
+	function sendLive(isRunning = running) {
+		if (connected) channel.port1.postMessage({ type: 'live', value: active && (isRunning ?? artifact.live === true) });
+	}
+	function schedule(value: ArtifactResult, code = requestedCode) {
 		if (!mounted || !active) {
 			pending = true;
 			return;
 		}
-		if (connected)
-			channel.port1.postMessage({ type: 'live', value: isRunning ?? value.live === true });
 		if (session !== value.id) {
 			session = value.id;
 			painted = false;
 			lastRequestedCode = undefined;
 			page = undefined;
 			packet = null;
-			packetSource = null;
 			error = '';
-			runtimeErrorSource = null;
 			connected = false;
 			compiler?.destroy();
 			compiler = new ArtifactCompiler('preview');
 			generation++;
 			const assets = artifactAssetBase();
-			srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><script>window.__neveAssets=${JSON.stringify(assets)}<\/script><script src="${assets}/frame.js"><\/script></head><body></body></html>`;
+			srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><script>window.__neveAssets=${JSON.stringify(assets)};window.__neveManageAudio=${manageAudio}<\/script><script src="${assets}/frame.js"><\/script></head><body></body></html>`;
 		}
 		if (lastRequestedCode !== code) {
 			page = code
@@ -127,6 +122,7 @@
 				: undefined;
 			lastRequestedCode = code;
 		}
+		compiler ??= new ArtifactCompiler('preview');
 		pending = true;
 		if (!compiling && !timer) timer = setTimeout(update, packet && value.live ? 120 : 0);
 	}
@@ -144,20 +140,14 @@
 				if (packet?.js !== result.js ||
 					packet?.html !== result.html || packet?.css !== result.css) {
 					error = '';
-					runtimeErrorSource = null;
-				} else if (runtimeErrorSource && error) {
-					runtimeErrorSource = current;
 				}
 				packet = result;
-				packetSource = current;
 				send();
 			}
 		} catch (cause) {
 			// An unfinished expression must not replace the last executable preview.
 			if (mounted && active && revision === generation && !current.live) {
-				runtimeErrorSource = current;
-				error = String(cause.message ?? cause).slice(0, 500);
-				stackSymbols = [];
+				error = String(cause.message ?? cause).slice(0, 8192);
 			}
 		} finally {
 			compiling = false;
@@ -167,28 +157,27 @@
 	function setActivity(value: boolean) {
 		if (active === value) return;
 		active = value;
-		if (connected)
-			channel.port1.postMessage({
-				type: 'live',
-				value: active && (running ?? artifact.live === true)
-			});
+		if (connected) {
+			if (manageAudio) channel.port1.postMessage({ type: 'audio-focus', active });
+			sendLive();
+		}
 		if (!active) {
 			clearTimeout(timer);
 			timer = null;
-			pending = true;
+			pending ||= compiling;
 			generation++;
 			compiler?.destroy();
 			compiler = null;
-		} else {
-			compiler ??= new ArtifactCompiler('preview');
+		} else if (pending || !packet) {
 			schedule(artifact);
 		}
 	}
-	$: setActivity(mounted && $artifactPanelActive);
-	$: schedule(artifact, requestedCode, running);
+	$: setActivity(mounted && selected && $artifactPanelActive);
+	$: schedule(artifact, requestedCode);
+	$: sendLive(running ?? artifact.live === true);
 	onMount(() => {
 		mounted = true;
-		setActivity($artifactPanelActive);
+		setActivity(selected && $artifactPanelActive);
 	});
 	onDestroy(() => {
 		mounted = false;
@@ -217,10 +206,10 @@
 			role="status"
 			class="absolute bottom-3 left-3 right-3 max-h-24 overflow-auto rounded-lg bg-white/95 px-3 py-2 text-xs text-red-700 dark:bg-gray-900/95 dark:text-red-300"
 		>
-			{error}
-			{#if active && runtimeErrorSource === artifact && !artifact.live}
-				<slot name="runtimeError" source={runtimeErrorSource} diagnostic={error} {stackSymbols} />
-			{/if}
+			<p class="break-words whitespace-pre-wrap">{error}</p>
+			<CopyButton labeled tooltip={false} icon="copy" iconClass="size-3.5" stopMouseDown scope={error}
+				className="mt-1 flex w-fit items-center gap-1.5 rounded-md px-2 py-1 font-medium text-gray-700 dark:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline focus-visible:outline-1"
+				write={() => copyToClipboard(error)} />
 		</div>
 	{/if}
 </div>

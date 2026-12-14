@@ -1,16 +1,11 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
-	import type { I18nStore } from '$lib/i18n';
-	import XCircle from '$lib/components/icons/XCircle.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Pause from '$lib/components/icons/Pause.svelte';
-
-	const i18n = getContext<I18nStore>('i18n');
+	import DownloadTransferControls from './DownloadTransferControls.svelte';
 
 	export let name = 'Modelo';
 	export let progress = 0;
 	export let label = '';
 	export let cancelling = false;
+	export let paused = false;
 	export let onCancel: () => void = () => {};
 	export let onPause: () => void = () => {};
 
@@ -27,18 +22,7 @@
 		</div>
 
 		<div class="flex shrink-0 items-center gap-1">
-		<button data-toast-pause-download type="button" title={$i18n.t('Pause')} aria-label={$i18n.t('Pause')} disabled={cancelling} class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 disabled:opacity-40" on:click={onPause}><Pause /></button>
-		<button
-			data-toast-cancel-download
-			type="button"
-			aria-label={$i18n.t('Cancel')}
-			title={$i18n.t('Cancel')}
-			class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 disabled:opacity-40"
-			disabled={cancelling}
-			on:click={onCancel}
-		>
-			{#if cancelling}<Spinner className="size-4" />{:else}<XCircle />{/if}
-		</button>
+			<DownloadTransferControls toast {paused} busy={cancelling} onToggle={onPause} {onCancel} />
 		</div>
 	</div>
 

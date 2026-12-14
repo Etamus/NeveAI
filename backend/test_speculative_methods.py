@@ -4,7 +4,7 @@ from pathlib import Path
 
 from gguf import GGUFWriter
 from neveai.utils.speculative_decoding import supports_embedded_mtp, mark_mtp_unavailable, _has_mtp, _unavailable
-from test_gpu_priority import manager_fixture
+from test_local_model_context import manager_fixture
 
 
 def write_model(path, layers):

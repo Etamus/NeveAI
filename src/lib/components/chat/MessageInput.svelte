@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { registerInlineImageDisplay } from '$lib/utils/inlineImageDisplay';
-	import { isWaitingForHardware, getMeterMessageId, getChatContextWindow, getUsagePromptTokens, getUsageTokensPerSecond, formatUsageTokensPerSecond, getUsageTotalTokens } from '$lib/utils/chatUsage';
+	import { isWaitingForHardware, getMeterMessageId, getChatContextWindow, getRuntimeMeterWindow, getChatUsageDetails, getUsageTotalTokens } from '$lib/utils/chatUsage';
+	import { getLatestLocalModelRuntimeEvent, LOCAL_MODEL_RUNTIME_EVENT, type LocalModelRuntimeEventDetail } from '$lib/apis/llamacpp';
+	import { localChatModelId } from '$lib/utils/chatIntegration';
 	import { liveTokenUsage, sharedTokenUsage } from '$lib/utils/liveTokenUsage';
 	import { isContextSizeError } from '$lib/utils/contextLimit';
 	import { createTokenTotalSampler } from '$lib/utils/tokenTotalSampler';
@@ -150,8 +152,7 @@
 	export let prompt = '';
 	export let files: any[] = [];
 	export let sendDisabled = false;
-	export let editTargetLabel: string | undefined = undefined;
-	export let onRemoveEditTarget = () => {};
+
 	$: activeImageMode = stableDiffusionEnabled && stableDiffusionQuality === 'qwen_image_2s' ? stableDiffusionModeOptions.mode : 'normal';
 	$: restoreActive = activeImageMode === 'restore';
 	$: imagePromptHidden = model3dEnabled || restoreActive || activeImageMode === 'outpaint';
@@ -165,7 +166,7 @@
 	$: hasImageAttachment = files.some(
 		(file) => file?.type === 'image' || (file?.content_type ?? '').startsWith('image/')
 	);
-	$: hasComposerAttachmentArea = !!editTargetLabel || files.length > 0 || activeImageMode !== 'normal' || model3dEnabled;
+	$: hasComposerAttachmentArea = files.length > 0 || activeImageMode !== 'normal' || model3dEnabled;
 	let composerSurface: HTMLDivElement;
 
 	export let selectedToolIds: string[] = [];
@@ -174,6 +175,8 @@
 	export let deepSearchEnabled = false;
 	export let learningEnabled = false;
 	export let fileGenerationEnabled = false;
+
+
 	export let stableDiffusionEnabled = false;
 	export let stableDiffusionModeOptions: ImageModeOptions = imageModeDefaults();
 	$: if (stableDiffusionEnabled && stableDiffusionQuality === 'qwen_image_2s') void preloadImageModeThumbnails();
@@ -470,7 +473,6 @@
 	});
 
 	$: isCompact =
-		!editTargetLabel &&
 		atSelectedModel === undefined &&
 		!uploadPending &&
 		files.length === 0 &&
@@ -486,15 +488,27 @@
 		!isInputMultiline;
 
 	let showTokenPopup = false;
+	let meterRuntime = getLatestLocalModelRuntimeEvent();
+	onMount(() => {
+		const updateMeterRuntime = (event: Event) => { meterRuntime = (event as CustomEvent<LocalModelRuntimeEventDetail>).detail; };
+		window.addEventListener(LOCAL_MODEL_RUNTIME_EVENT, updateMeterRuntime);
+		meterRuntime = getLatestLocalModelRuntimeEvent();
+		return () => window.removeEventListener(LOCAL_MODEL_RUNTIME_EVENT, updateMeterRuntime);
+	});
 
 	// Latest measured usage on the current branch, including active generation.
 	$: readingId = getMeterMessageId(history);
 	$: readingMessage = history?.messages?.[readingId];
 	$: lastUsage = readingMessage?.usage;
-	$: usageDetails = {input: getUsagePromptTokens(lastUsage), speed: formatUsageTokensPerSecond(getUsageTokensPerSecond(lastUsage))};
+	$: usageDetails = getChatUsageDetails(history, lastUsage);
 	$: chatContextWindow = readingId ? getChatContextWindow({messages:history.messages, currentId:readingId}) : null;
 	$: meterModel = history?.messages?.[history.currentId]?.model || atSelectedModel?.id || selectedModels[0];
 	$: meterReply = history?.messages?.[history.currentId];
+	$: meterSelectedModel = atSelectedModel?.id ?? selectedModels[0] ?? meterModel;
+	$: meterLocalId = localChatModelId($models.find(model => model.id === meterSelectedModel)) ??
+		(meterSelectedModel?.startsWith('local/') ? meterSelectedModel : null);
+	$: runtimeContextWindow = getRuntimeMeterWindow(meterRuntime, meterLocalId,
+		($models.find(model => model.id === meterLocalId) as Model & {llamacpp?: {filename?: string}})?.llamacpp?.filename);
 	$: showUsageIndicator = !dictation && history?.currentId && !isWaitingForHardware(meterReply) &&
 		(usageDetails.input > 0 || usageDetails.speed !== null) &&
 		!stableDiffusionEnabled && !videoGenerationEnabled && !model3dEnabled;
@@ -505,14 +519,14 @@
 	let displayedTotals = { own: 0, liveShared: 0 };
 	const totalSampler = createTokenTotalSampler(totals => { displayedTotals = totals; });
 	// A previous reply's count is only a placeholder until this reply reports usage.
-	$: meterCapacity = chatContextWindow ?? sharedUsage?.capacity;
-	$: meterSampleKey = JSON.stringify([$chatId, readingId, readingMessage?.model, meterCapacity]);
+	$: meterCapacity = (readingMessage === meterReply && !meterReply?.done && meterRuntime?.phase !== 'start' && chatContextWindow) ||
+		runtimeContextWindow || chatContextWindow || sharedUsage?.capacity;
+	$: meterSampleKey = JSON.stringify([$chatId, readingId, readingMessage?.model, meterCapacity, lastUsage?.coding_inference_call]);
 	$: {
 		const own = getUsageTotalTokens(lastUsage);
 		const others = sharedUsage?.others ?? 0;
-		// Engine usage is per inference call, so its next context can be smaller.
-		const isStreaming = responseInProgress && !meterReply?.done &&
-			!meterReply?.artifact_edit && !isProjectAgentTurn(history?.messages?.[meterReply?.parentId], meterReply);
+		// The sampler has a separate key for each agent inference, whose window can be smaller.
+		const isStreaming = responseInProgress && !meterReply?.done;
 		totalSampler.update(meterSampleKey, { own, liveShared: others }, isStreaming, meterCapacity);
 	}
 	$: remainingFormat = new Intl.NumberFormat($i18n.language || undefined, {
@@ -1170,7 +1184,6 @@
 
 	$: showLearningButton = $_user.role === 'admin' || ($_user?.permissions?.features?.guided_learning ?? true);
 
-	import { isProjectAgentTurn } from '$lib/utils/chatIntegration';
 	let showFileGenerationButton = true;
 
 	let showStableDiffusionButton = false;
@@ -1214,43 +1227,6 @@
 		});
 	};
 
-	const screenCaptureHandler = async () => {
-		try {
-			// Request screen media
-			const mediaStream = await navigator.mediaDevices.getDisplayMedia({
-				video: true,
-				audio: false
-			});
-			// Once the user selects a screen, temporarily create a video element
-			const video = document.createElement('video');
-			video.srcObject = mediaStream;
-			// Ensure the video loads without affecting user experience or tab switching
-			await video.play();
-			// Set up the canvas to match the video dimensions
-			const canvas = document.createElement('canvas');
-			canvas.width = video.videoWidth;
-			canvas.height = video.videoHeight;
-			// Grab a single frame from the video stream using the canvas
-			const context = canvas.getContext('2d');
-			context.drawImage(video, 0, 0, canvas.width, canvas.height);
-			// Stop all video tracks (stop screen sharing) after capturing the image
-			mediaStream.getTracks().forEach((track) => track.stop());
-
-			// bring back focus to this current tab, so that the user can see the screen capture
-			window.focus();
-
-			// Convert the canvas to a Base64 image URL
-			const imageUrl = canvas.toDataURL('image/png');
-			const blob = await (await fetch(imageUrl)).blob();
-			const file = new File([blob], `screen-capture-${Date.now()}.png`, { type: 'image/png' });
-			inputFilesHandler([file]);
-			// Clean memory: Clear video srcObject
-			video.srcObject = null;
-		} catch (error) {
-			// Handle any errors (e.g., user cancels screen sharing)
-			console.error('Error capturing screen:', error);
-		}
-	};
 
 	let processingDocuments = 0;
 	const documentQueue: Array<() => void> = [];
@@ -1267,7 +1243,6 @@
 	}
 
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
-		if (editTargetLabel) return;
 		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
 			toast.error($i18n.t('Este recurso não suporta anexos.'));
 			return null;
@@ -1420,7 +1395,6 @@
 	const inputFilesHandler = (inputFiles) => model3dEnabled && meshSlots
 		? meshSlots.append(Array.from(inputFiles)) : processInputFiles(inputFiles);
 	const processInputFiles = async (inputFiles) => {
-		if (editTargetLabel) return;
 		if (videoEditActive) {
 			await importVideoEditAttachment(Array.from(inputFiles));
 			return;
@@ -1542,7 +1516,6 @@
 					if (!prepared && (width || height)) imageUrl = String(await compressImage(imageUrl, width, height, readableFile.type));
 					if ($temporaryChatEnabled) {
 						releaseReservation();
-						if (editTargetLabel) return;
 						const activePolicy = mediaAttachmentPolicy ?? getMediaAttachmentPolicy(
 							stableDiffusionEnabled,
 							stableDiffusionQuality,
@@ -1586,10 +1559,6 @@
 	const handleChatInputPaste = async (eventDetail: CustomEvent<{ event: ClipboardEvent }>) => {
 		const event: ClipboardEvent = eventDetail.detail.event;
 		const clipboardData = event.clipboardData;
-		if (editTargetLabel) {
-			if (clipboardData?.files.length) event.preventDefault();
-			return;
-		}
 		const pastedText = clipboardData?.getData('text/plain') ?? '';
 
 		if (
@@ -1662,7 +1631,7 @@
 
 	const onDragOver = (e: DragEvent) => {
 		e.preventDefault();
-		if (editTargetLabel || showVideoEditor || (e.target instanceof Element && e.target.closest('[data-model3d-views]'))) {
+		if (showVideoEditor || (e.target instanceof Element && e.target.closest('[data-model3d-views]'))) {
 			dragged = false;
 			return;
 		}
@@ -1701,9 +1670,6 @@
 	const pendingChatAttachments = new Set<string>();
 	const onInputDragOver = (e: DragEvent) => {
 		const transfer = e.dataTransfer;
-		if (editTargetLabel && (transfer?.types.includes('Files') || transfer?.types.includes('application/x-neve-chat'))) {
-			e.preventDefault(); e.stopPropagation(); transfer.dropEffect = 'none'; chatDragged = false; return;
-		}
 		chatDragged = !videoEditActive && !!transfer?.types.includes('application/x-neve-chat');
 		if (transfer?.types.includes('application/x-neve-folder') || (videoEditActive && transfer?.types.includes('application/x-neve-chat'))) {
 			e.preventDefault();
@@ -1723,7 +1689,7 @@
 
 	const onInputDrop = async (e: DragEvent) => {
 		chatDragged = false;
-		if ((editTargetLabel && e.dataTransfer?.types.includes('Files')) || e.dataTransfer?.types.includes('application/x-neve-folder') || ((videoEditActive || editTargetLabel) && e.dataTransfer?.types.includes('application/x-neve-chat'))) {
+		if (e.dataTransfer?.types.includes('application/x-neve-folder') || (videoEditActive && e.dataTransfer?.types.includes('application/x-neve-chat'))) {
 			e.preventDefault();
 			e.stopPropagation();
 			return;
@@ -1755,7 +1721,7 @@
 		chatDragged = false;
 
 		// Ignore current conversation
-		if (editTargetLabel || data.id === $chatId) return;
+		if (data.id === $chatId) return;
 
 		// Ignore duplicates
 		if (files.find((f) => f.id === data.id) || pendingChatAttachments.has(data.id)) return;
@@ -1763,7 +1729,7 @@
 		pendingChatAttachments.add(data.id);
 		try {
 			const chat = await getChatById(localStorage.token, data.id);
-			if (!chat || editTargetLabel || $chatId !== destination || files.some((file) => file.id === data.id)) return;
+			if (!chat || $chatId !== destination || files.some((file) => file.id === data.id)) return;
 			files = [
 				...files,
 				{
@@ -1834,7 +1800,6 @@
 
 					insertTextHandler: insertTextAtCursor,
 					onUpload: (e) => {
-						if (editTargetLabel) return;
 						const { type, data } = e;
 
 						if (type === 'file') {
@@ -1870,7 +1835,6 @@
 
 					insertTextHandler: insertTextAtCursor,
 					onUpload: (e) => {
-						if (editTargetLabel) return;
 						const { type, data } = e;
 
 						if (type === 'file') {
@@ -2106,10 +2070,10 @@
 {#snippet usageIndicator()}
 {#if showUsageIndicator}
 	{@const ownTokens = displayedTotals.own}
-	{@const contextWindow = chatContextWindow ?? sharedUsage?.capacity}
+	{@const contextWindow = meterCapacity}
 	{@const tip = readingMessage}
 	{@const finished = tip?.role === 'assistant' && tip.done}
-	{@const exhausted = finished && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
+	{@const exhausted = finished && contextWindow === chatContextWindow && tip.error !== true && !!tip.content?.trim() && (tip.finish_reason === 'context_limit' || (tip.error && isContextSizeError(tip.error)))}
 	{@const activeShared = finished ? 0 : displayedTotals.liveShared}
 	{@const contextTokens = exhausted && contextWindow ? contextWindow : ownTokens}
 	{@const occupiedEstimate = ownTokens + activeShared}
@@ -2374,7 +2338,6 @@
 						bind:this={filesInputElement}
 						bind:files={inputFiles}
 						type="file"
-						disabled={!!editTargetLabel}
 						accept={videoEditActive ? 'video/*,.mkv,.avi,.mov,.webm,.mts,.m2ts' : mediaAttachmentPolicy?.accept ?? undefined}
 						hidden
 						multiple={!videoEditActive && mediaAttachmentPolicy?.maxCount !== 1}
@@ -2481,17 +2444,12 @@
 									<Model3dViewSlots bind:this={meshSlots} bind:files bind:busy={meshSlotsBusy} uploadFiles={processInputFiles} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
 								{:else if (imageSwapActive || restoreActive || imageModeHasEditor(activeImageMode))}
 									<ImageSwapSlots bind:files mode={stableDiffusionModeOptions.mode as 'outfit'|'body'|'restore'|'inpaint'|'outpaint'} options={stableDiffusionModeOptions} onEdit={openImageModeEditor} uploadFiles={inputFilesHandler} disabled={uploadPending || pendingImageAttachments > 0 || files.some(file => file.status === 'uploading')} />
-								{:else if editTargetLabel || files.length > 0}
+								{:else if files.length > 0}
 									<div
 										class="composer-attachment-strip attachment-strip mx-2 mt-2.5 mb-1 px-1 pt-1 pb-1 flex min-w-0 max-w-full items-start flex-nowrap gap-2 overflow-x-auto overflow-y-hidden"
 										dir={$settings?.chatDirection ?? 'auto'}
 										use:attachmentScroller
-										data-artifact-edit-target={editTargetLabel ? true : undefined}
 									>
-										{#if editTargetLabel}
-											<FileItem className="shrink-0" composerTile dismissible name={editTargetLabel} type="artifact-edit" size={0}
-												on:click={() => document.getElementById('chat-input')?.focus()} on:dismiss={onRemoveEditTarget} />
-										{/if}
 										{#each files as file, fileIdx (file.itemId || file.id || file)}
 											{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
 												{@const fileUrl =
@@ -2680,10 +2638,6 @@
 															document.getElementById('suggestions-container');
 
 												if (keyboardEvent.key === 'Escape') {
-															if (editTargetLabel) {
-																onRemoveEditTarget();
-																return;
-															}
 															stopResponse();
 														}
 
@@ -2767,9 +2721,10 @@
 									<div
 										class={isCompact ? 'contents' : 'message-input-actions-primary ml-1 self-end flex items-center flex-1 min-w-0 max-w-[80%] @container'}
 									>
-										{#if !editTargetLabel}
 										<div class:composer-compact-add={isCompact} class="message-input-add-control shrink-0">
 											<InputMenu
+
+
 												above={Boolean(history?.currentId)}
 												bind:files
 												{mediaAttachmentPolicy}
@@ -2815,7 +2770,6 @@
 												</div>
 											</InputMenu>
 										</div>
-										{/if}
 
 										{#if !isCompact}
 										<div class="message-input-active-controls ml-[calc(0.5rem_-_1px)] flex min-w-0 gap-1.5">
@@ -2841,7 +2795,6 @@
 													</button>
 												</Tooltip>
 											{/if}
-
 											{#if fileGenerationEnabled}
 												<button type="button" data-file-generation-chip aria-label={$i18n.t('Files')} aria-pressed="true"
 													class="group flex max-w-full items-center gap-1.5 overflow-hidden rounded-full bg-gray-100 px-2.5 py-[7px] text-[0.8125rem] text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"

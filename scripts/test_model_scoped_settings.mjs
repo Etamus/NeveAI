@@ -60,7 +60,7 @@ try {
 	await settings.locator('#load-setting-context').click();
 	await cache.click();
 	await settings.locator('#load-setting-vision').click();
-	await settings.locator('#load-setting-gpu-priority').click();
+	assert.equal(await settings.locator('#load-setting-gpu-priority').count(),0);
 	await page.keyboard.press('Escape');
 	await trigger.click();
 	await row(1).click();
@@ -70,6 +70,7 @@ try {
 	await page.locator('#send-message-button').click();
 	const {model,local_load_profile:profile}=(await prepare).postDataJSON();
 	assert.equal(model,models[1].id);
-	assert.deepEqual([profile.n_ctx,profile.cache_type,profile.mmproj_filename,profile.prioritize_gpu],[1024,'q8_0','',true]);
+	assert.deepEqual([profile.n_ctx,profile.cache_type,profile.mmproj_filename],[1024,'q8_0','']);
+	assert(!('prioritize_gpu' in profile));
 	console.log('PASS: loaded row, unloaded list, global controls, no individual settings and effective chat load payload.');
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

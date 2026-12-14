@@ -84,7 +84,6 @@
 				{showPreviousMessage}
 				{showNextMessage}
 				{updateChat}
-				{editMessage}
 				{saveMessage}
 				{rateMessage}
 				{actionMessage}
@@ -107,7 +106,6 @@
 					isLastMessage={messageId === history?.currentId}
 					{setInputText}
 					{updateChat}
-					{editMessage}
 					{saveMessage}
 					{rateMessage}
 					{actionMessage}

@@ -71,7 +71,7 @@ try{
  assert.deepEqual((await api('/api/tasks')).tasks,[]);
  if(original.length){
   const saved=original[0];
-  await api('/llamacpp/models/load',{filename:saved.filename,n_gpu_layers:saved.n_gpu_layers,n_ctx:saved.context_auto?0:saved.n_ctx,mmproj_filename:saved.mmproj_filename,cache_type:saved.cache_type,speculative_decoding:saved.speculative_decoding,token_prediction:saved.token_prediction,prioritize_gpu:saved.prioritize_gpu??false});
+  await api('/llamacpp/models/load',{filename:saved.filename,n_gpu_layers:saved.n_gpu_layers,n_ctx:saved.context_auto?0:saved.n_ctx,mmproj_filename:saved.mmproj_filename,cache_type:saved.cache_type,speculative_decoding:saved.speculative_decoding,token_prediction:saved.token_prediction});
  }else{
   for(const loaded of (await api('/llamacpp/models/loaded')).models)await api('/llamacpp/models/unload',{model_id:loaded.id});
  }

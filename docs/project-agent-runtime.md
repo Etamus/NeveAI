@@ -1,11 +1,30 @@
 # Runtime opcional de edição de arquivos
 
-Na conversa, escolha a ação de edição em um arquivo de texto ou artefato
-compatível e descreva a alteração. O editor recebe o conteúdo selecionado
-e, se a alteração for aplicada, entrega um novo arquivo. O original permanece
-disponível. Uma mensagem comum não ativa o editor: ele não é um modo de
-criação de projetos, um shell ou um exportador de ZIP. A validação de
-formatos reconhecidos é estática: não executa o conteúdo editado.
+Abra **Seletor de modelos > Predefinições** e ative **Agente de programação**.
+Envie o pedido na barra normal. A criação passa pelo fluxo normal da LLM.
+Quando a resposta termina e contém HTML completo, o agente verifica o código
+final e, se corrigir uma falha, substitui apenas o trecho correspondente.
+A resposta, o card e o nome do artefato continuam no formato normal do chat.
+Pedidos de alteração usam a última revisão de código da conversa ativa.
+Se a edição não produzir uma revisão válida, o chat registra a falha e o mesmo
+modelo gera uma nova resposta no fluxo normal. O agente verifica uma vez o
+arquivo completo da nova resposta, reutilizando o teste que falhou no original
+quando houver um. Se não puder verificar, registra isso. O original não é
+sobrescrito, e cancelar a tarefa não aciona esse fallback.
+Perguntas, documentos e outras integrações não
+entram nesse fluxo. Não há chip de programação ou anexo especial de edição.
+Na prévia, **Copiar** apenas copia o texto do erro. Nenhuma interação da prévia
+é capturada para edição. A validação no navegador mostra até duas capturas por
+tarefa nas etapas do chat, sem enviá-las ao modelo. Em conversas salvas, as
+capturas usam o armazenamento autenticado de arquivos; no chat temporário elas
+permanecem na sessão.
+
+O Pi usa o modelo llama.cpp já carregado. O worker mantém a revisão candidata
+em memória e só oferece ferramentas de leitura, busca, substituição e teste.
+Não executa shell, não instala pacotes e não usa serviços externos. Quando o
+Chromium isolado está disponível, a prévia também é testada. Análise estática e
+teste executado são relatados separadamente; nenhum teste prova uma aplicação
+inteira. O editor não usa anexos de documentos ou planilhas.
 
 Somente Windows x64. Instalar/Reparar e a atualizacao do NeveAI preparam o
 runtime de correção em uma etapa separada. Uma falha nessa etapa gera um aviso; nao desfaz
@@ -33,7 +52,8 @@ Nao modifique finais de linha entre a montagem do pacote e a distribuicao.
 
 O marcador atesta as dependencias, **nao** o isolamento do processo. A ponte
 de edição exige o Windows Job Object antes de enviar o conteúdo ao worker.
-O editor não instala nem abre um navegador. Não use Node/npm do PATH,
+O editor não instala um navegador. A validação usa um Chromium compatível já
+disponível, com isolamento obrigatório, sem acesso à rede. Não use Node/npm do PATH,
 `NODE_PATH`, `npx` ou execução sem isolamento como alternativa. No macOS e nas demais plataformas
 nao ha provisionamento nem execucao desse runtime.
 
@@ -105,12 +125,12 @@ do Node compartilhado, use `install --offline --keep-node`. Um pacote antigo nã
 é aceito com o lock novo. A falha de qualquer verificacao
 deve bloquear a publicacao do pacote opcional.
 
-### Migração do pacote com Pi
+### Migração do pacote do editor
 
-O worker de reparo não importa Pi. No pacote sem Pi, a sonda exige somente
-`css-tree`, `eslint` e `parse5` e recusa módulos Pi remanescentes. A versão
-do esquema do marcador continua 1: os novos hashes de manifesto e lock já
-distinguem os dois pacotes. Não copie nem edite o marcador manualmente.
+O agente usa `@earendil-works/pi-agent-core` e `@earendil-works/pi-ai` sob
+demanda. A sonda confere as dependências privadas. A versão do esquema do
+marcador continua 1: os hashes de manifesto e lock distinguem os pacotes.
+Não copie nem edite o marcador manualmente.
 
 Distribua os manifestos, a sonda e o par ZIP/checksum da mesma montagem.
 Antes da troca, teste a instalação limpa e a migração offline com

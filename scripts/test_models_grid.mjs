@@ -152,11 +152,12 @@ try{
   if(process.argv.includes('--paused-only')){
    await hub.locator('[aria-label="Progresso do download"]').click();
    const queue=page.locator('[data-download-queue]');
-   assert.equal(await queue.locator('[data-resume-download]').count(),13);
+   assert.equal(await queue.locator('[data-resume-download]').count(),12);
+   assert.equal(await page.locator('[data-download-progress-menu] [data-resume-download]').count(),13);
    await queue.hover();
    const step=await queue.locator('[data-queued-download]').first().evaluate(el=>el.getBoundingClientRect().height);
    let previous=0;
-   for(const row of [1,2,3,4,5,6,7,8,9,9,8,7,6,5,4,3,2,1,0]){
+   for(const row of [1,2,3,4,5,6,7,8,8,7,6,5,4,3,2,1,0]){
     await page.mouse.wheel(0,previous>row ? -120 : 120);
     previous=row;
     await page.waitForFunction(({row,step})=>Math.abs(document.querySelector('[data-download-queue]').scrollTop-row*step)<1,{row,step});

@@ -4,10 +4,10 @@ import { createServer } from 'vite';
 import { chromium } from '../logs/ui-image-26/node_modules/playwright/index.mjs';
 import { installMobileOfflineApi } from './fixtures/mobile-offline-api.mjs';
 
-const hook = `import {artifactCode} from '$lib/stores';onMount(()=>{window.__generations={async seed(content){
+const hook = `onMount(()=>{window.__generations={async seed(content){
  for(const id of [..._contentBuffers.keys()])stopContentFlush(id);
  cancelGenerationAnchorRAF();releaseGeneratingMessageAnchor();cancelMessagesBottomWheelLock();
- showArtifacts.set(false);showControls.set(false);artifactContents.set([]);artifactSelection.set(null);artifactCode.set(null);
+ showArtifacts.set(false);showControls.set(false);artifactContents.set([]);artifactSelection.set(null);artifactOpenRequest.set(null);
  temporaryChatEnabled.set(true);chatId.set('local:artifact-generations');await tick();
  loading=false;loadedChatViewportReady=true;deferLoadedChatMessages=false;selectedModels=['local/mobile-fixture'];taskIds=[];autoScroll=false;
  history={currentId:'first',messages:{question:{id:'question',role:'user',content:'Make a page',parentId:null,childrenIds:['first'],timestamp:1700000000},first:{id:'first',role:'assistant',content,done:false,parentId:'question',childrenIds:[],model:'local/mobile-fixture',timestamp:1700000001}}};await tick();

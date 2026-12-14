@@ -88,11 +88,46 @@ async function launch(signal, profile) {
 	throw Error(reason);
 }
 
-async function interact(frame, c) {
+async function interact(frame, c, page) {
 	const el = frame.locator('nevecss=' + c.selector), timeout = c.timeoutMs ?? (c.action ? 2400 : 800);
+	if (c.action === 'escape') {
+		await page.keyboard.press('Escape');
+		// Headless Chromium receives the key but has no browser chrome to unlock the pointer.
+		await frame.evaluate(() => {
+			if (document.pointerLockElement) Document.prototype.exitPointerLock.call(document);
+		});
+		await frame.waitForFunction(() => !document.pointerLockElement, null, {timeout});
+		return;
+	}
 	if (c.action === 'click') return el.click({ timeout });
+	if (c.action === 'move_pointer') {
+		// Headless Chromium may send zero deltas while locked. Replay a fixed
+		// relative event only after the application obtained real pointer lock.
+		const locked = await frame.evaluate(({dx,dy}) => {
+			const target = document.pointerLockElement;
+			if (!target) return false;
+			target.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, movementX:dx, movementY:dy}));
+			return true;
+		}, {dx:c.dx,dy:c.dy});
+		if (locked) return;
+		const box = await el.boundingBox({timeout});
+		if (!box) throw Error('No visible browser surface for pointer input.');
+		const x = Math.round(box.x + Math.min(box.width, viewport.width) / 2);
+		const y = Math.round(box.y + Math.min(box.height, viewport.height) / 2);
+		await page.mouse.move(x, y);
+		await page.mouse.move(Math.max(1, Math.min(viewport.width - 2, x + c.dx)),
+			Math.max(1, Math.min(viewport.height - 2, y + c.dy)), {steps: 3});
+		return;
+	}
 	if (c.action === 'press') return el.press(c.value, { timeout });
+	if (c.action === 'hold') {
+		await el.focus({timeout});
+		await page.keyboard.down(c.value);
+		try { await delay(c.durationMs); } finally { await page.keyboard.up(c.value); }
+		return;
+	}
 	if (c.action === 'fill') return el.fill(c.value, { timeout });
+	if (c.action === 'select') return el.selectOption({value:c.value}, { timeout });
 	await el.count();
 	if (['hidden', 'visible'].includes(c.assert)) return el.waitFor({ state: c.assert, timeout });
 	if (c.assert === 'style') {
@@ -101,6 +136,11 @@ async function interact(frame, c) {
 	}
 	const end = Date.now() + timeout;
 	let actual;
+	if (c.assert === 'value' && /^#neve-state-check-\d$/.test(c.selector)) {
+		await el.evaluate(node => {
+			if (node.dataset.neveRenderProbe === 'true') node.dispatchEvent(new Event('neve-render-sample'));
+		}, undefined, {timeout});
+	}
 	do {
 		actual = c.assert === 'text' ? (await el.innerText({ timeout })).trim() : await el.inputValue({ timeout });
 		if (actual === c.value) return;
@@ -109,7 +149,50 @@ async function interact(frame, c) {
 	throw Error('Assertion did not match: expected '+JSON.stringify(c.value.slice(0,100))+', observed '+JSON.stringify(actual.slice(0,100)));
 }
 
-export async function inspect({ html, checks, assets, entryPath }, signal) {
+async function observeControls(frame, visual = false) {
+	// Observe only bounded fields in the opaque artifact frame, never evaluate model-supplied code.
+	return frame.locator('nevecss=body').evaluate((body, visual) => {
+		const controls=[], walker=document.createTreeWalker(body,NodeFilter.SHOW_ELEMENT);
+		for(let i=0,n; i<3000 && controls.length<18 && (n=walker.nextNode()); i++) {
+			if(!n.matches('button, input, select, textarea, a, canvas, [role="button"], [role="checkbox"], [role="status"]')) continue;
+			const style=getComputedStyle(n), rect=n.getBoundingClientRect();
+			if(!rect.width || !rect.height || style.visibility!=='visible' || style.opacity==='0') continue;
+			const tag=n.tagName.toLowerCase(), id=n.id;
+			const selector=/^[A-Za-z_][\w-]{0,79}$/.test(id)?'#'+id:undefined;
+			const label=(n.getAttribute('aria-label') || n.getAttribute('placeholder') || n.firstChild?.nodeValue || '').slice(0,100).trim();
+			controls.push({tag,selector,label,disabled:n.matches(':disabled,[aria-disabled="true"]')});
+		}
+		const styles=[];
+		if(visual) {
+			const tags=new Map();
+			const elements=document.createTreeWalker(body,NodeFilter.SHOW_ELEMENT);
+			for(let i=0,n=body; i<3200 && n && styles.length<120; i++,n=elements.nextNode()) {
+				if(!n.matches('body, header, main, section, nav, footer, canvas, button, input, article, h1, h2, p, [id], [class]')) continue;
+				const order=tags.get(n.localName)??0;
+				tags.set(n.localName,order+1);
+				const box=n.getBoundingClientRect(), style=getComputedStyle(n);
+				if(!box.width || !box.height || box.bottom<0 || box.right<0 || box.top>=innerHeight ||
+					box.left>=innerWidth || style.visibility!=='visible' || style.opacity==='0') continue;
+				const id=n.id ? '#'+n.id.slice(0,64) : n.localName+':'+order;
+				const props=['color','background-color','background-image','font-size','font-weight','font-family',
+					'letter-spacing','border-radius','border-top-width','border-top-color','box-shadow','text-shadow','padding',
+					'gap','filter','backdrop-filter','display','align-items','justify-content'];
+				styles.push([id,props.map(k=>style.getPropertyValue(k).slice(0,160)).join('|')]);
+			}
+		}
+		return {controls, ...(visual?{styles}:{})};
+	},visual,{timeout:1200});
+}
+
+async function clickObservation(frame, selector) {
+	return frame.locator('nevecss=body').evaluate((_, css) => {
+		const target = document.querySelector(css), rect = target?.getBoundingClientRect();
+		const describe = node => node ? node.localName + (node.id ? '#' + node.id.slice(0,64) : '') : null;
+		return {target:describe(target),hit:rect ? describe(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)) : null};
+	},selector,{timeout:600}).catch(()=>undefined);
+}
+
+export async function inspect({ html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, observe, visual }, signal) {
 	const profile = await mkdtemp(path.join(tmpdir(), 'neve-check-'));
 	let browser;
 	const stop = () => { void browser?.close().catch(() => {}); };
@@ -130,12 +213,22 @@ export async function inspect({ html, checks, assets, entryPath }, signal) {
 			}
 		});
 		const page = await context.newPage();
-		const errors = [], failedChecks = [], interactions = [];
+		const errors = [], errorLocations = [], failedChecks = [], interactions = [];
 		const report = msg => {
 			const s = String(msg).slice(0, 512);
 			if (errors.length < 32 && !errors.includes(s)) errors.push(s);
 		};
-		page.on('pageerror', e => report(e.message));
+		page.on('pageerror', e => {
+			report(e.message);
+			if (errorLocations.length >= 8) return;
+			const frames = [...String(e.stack ?? '').slice(0, 8192).matchAll(/https:\/\/artifact\.invalid\/([\w./-]+):(\d+):(\d+)/g)]
+				.filter(m => !m[1].startsWith('neve-verified-vendor-') && m[1] !== 'three-r182.min.js')
+				.slice(0, 4).map(([, path, line, column]) => `${path}:${line}:${column}`);
+			if (frames.length) {
+				const location = `${String(e.message).slice(0, 160)} (${frames.join(' <- ')})`.slice(0, 512);
+				if (!errorLocations.includes(location)) errorLocations.push(location);
+			}
+		});
 		page.on('console', m => { if (m.type() === 'error') report(m.text()); });
 		page.on('dialog', d => { void d.dismiss().catch(() => {}); });
 		page.on('filechooser', () => report('File picker blocked'));
@@ -185,16 +278,55 @@ export async function inspect({ html, checks, assets, entryPath }, signal) {
 			try { if (navigator.serviceWorker) return false; } catch { /* sandbox denies service workers */ }
 			return self.origin === 'null' && !window.RTCPeerConnection && !window.WebTransport && !navigator.onLine;
 		})) throw Error('Opaque offline frame isolation unavailable');
-		await frame.goto(entry, { waitUntil: 'load', timeout: 5000 });
+		// An inline boot script can delay load and only throw near the end of startup.
+		try {
+			await frame.goto(entry, { waitUntil: 'load', timeout: 12500 });
+		} catch (error) {
+			if (stage !== 3 || !/Timeout \d+ms exceeded/.test(String(error.message))) throw error;
+			// The isolated browser started and served the entry, but the artifact never finished loading.
+			return { errors, errorLocations, failedChecks, interactions, startupStalled: true };
+		}
 		if (stage !== 3) throw Error('Artifact document not loaded');
 		await delay(200);
+		let smokeSelector, testedKey;
+		if (smokeStart && !checks.length && !errors.length) {
+			const eligible=':not(form button):not([form]):not(:disabled):not([aria-disabled="true"]):not(a[href])';
+			const controls = frame.locator('nevecss='+['button[id]','[role="button"][id]','[onclick][id]',...smokeCandidates]
+				.map(selector=>selector+eligible).join(','));
+			const count = await controls.count();
+			if (count <= 24) {
+				const visible = [];
+				for (let i = 0; i < count && visible.length < 2; i++) {
+					const button = controls.nth(i);
+					if (await button.isVisible()) visible.push(button);
+				}
+				if (visible.length === 1) {
+					const id = await visible[0].getAttribute('id');
+					if (/^[A-Za-z_][\w-]{0,79}$/.test(id ?? '')) {
+						smokeSelector = '#' + id;
+						checks = [{selector:smokeSelector,action:'click'}];
+						if (smokeKey) {
+							testedKey=smokeKey;
+							checks.push({selector:'body',action:'hold',value:smokeKey,durationMs:450});
+						}
+					}
+				}
+			}
+		}
+		const trace=[];
+		let previous=observe && checks.some(c=>c.action) ? await observeControls(frame).catch(()=>undefined) : undefined;
 		for (const [i, c] of checks.entries()) {
 			signal.throwIfAborted();
 			const label = '#' + (i + 1) + ' ' + (c.action ?? c.assert) + ' ' + c.selector;
+			const tracing=observe && c.action && trace.length<8;
+			const errorStart=errors.length, locationStart=errorLocations.length;
+			const hit=tracing && c.action==='click' ? await clickObservation(frame,c.selector) : undefined;
+			let failed=false;
 			try {
-				await interact(frame, c);
+				await interact(frame, c, page);
 				if (c.action) interactions.push(label);
 			} catch (e) {
+				failed=true;
 				let detail='';
 				if(c.action==='click'){
 					try{
@@ -209,13 +341,22 @@ export async function inspect({ html, checks, assets, entryPath }, signal) {
 					}catch{ /* Preserve the original action failure. */ }
 				}
 				failedChecks.push((label + ': ' + e.message.split('\n')[0]+detail).slice(0,512));
-				if(c.action) break; // Later steps cannot assume this interaction happened.
 			}
+			if(tracing) {
+				await delay(60);
+				const after=await observeControls(frame).catch(()=>undefined);
+				const difference=(a,b)=>a?.controls.filter(x=>!b?.controls.some(y=>JSON.stringify(y)===JSON.stringify(x))).slice(0,4)??[];
+				trace.push({step:label,ok:!failed,...(hit?{hit_before:hit}:{}),shown:difference(after,previous),
+					hidden:difference(previous,after),errors:errors.slice(errorStart,errorStart+2),locations:errorLocations.slice(locationStart,locationStart+2)});
+				previous=after;
+			}
+			if(failed && c.action) break; // Later steps cannot assume this interaction happened.
 		}
 		await delay(200);
+		const observations=observe || visual?{...(await observeControls(frame,visual).catch(()=>undefined)),trace}:undefined;
 		const png = await page.screenshot({ type: 'png', timeout: 3000 });
 		if (frame.url().split('#')[0] !== entry) report('Unexpected artifact navigation');
-		return { errors, failedChecks, interactions, png: png.toString('base64') };
+		return { errors, errorLocations, failedChecks, interactions, smokeSelector, smokeKey:testedKey, observations, png: png.toString('base64') };
 	} finally {
 		signal.removeEventListener('abort', stop);
 		try { await browser?.close(); } finally {

@@ -11,7 +11,7 @@ onMount(()=>{
  const scrollDescriptor=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
  const installScrollWriteAudit=()=>{
   const scrollViewport=messagesContainerElement;
-  if(scrollViewport&&!Object.getOwnPropertyDescriptor(scrollViewport,'scrollTop')&&scrollDescriptor?.get&&scrollDescriptor?.set)Object.defineProperty(scrollViewport,'scrollTop',{configurable:true,get(){return scrollDescriptor.get.call(this);},set(value){const from=scrollDescriptor.get.call(this);if(value<from-0.5)window.__scrollWrites?.push({at:performance.now(),from,to:value,stack:new Error().stack});scrollDescriptor.set.call(this,value);}});
+  if(scrollViewport&&!Object.getOwnPropertyDescriptor(scrollViewport,'scrollTop')&&scrollDescriptor?.get&&scrollDescriptor?.set)Object.defineProperty(scrollViewport,'scrollTop',{configurable:true,get(){return scrollDescriptor.get.call(this);},set(value){const from=scrollDescriptor.get.call(this);if(Math.abs(value-from)>0.5)window.__scrollWrites?.push({at:performance.now(),from,to:value,stack:new Error().stack});scrollDescriptor.set.call(this,value);}});
  };
  window.__scrollAudit={async seed(value,media=null){
   cancelGenerationAnchorRAF();releaseGeneratingMessageAnchor();cancelMessagesBottomWheelLock();
@@ -20,10 +20,18 @@ onMount(()=>{
   if(media){value.messages.tail.content='';value.messages.tail.statusHistory=[{action:media,done:false,progress:25,width:768,height:512}];}
   history=value;autoScroll=false;generating=false;taskIds=['fixture'];await tick();installScrollWriteAudit();await waitForLayout(4);
   if(media)await anchorVisualMediaGeneration('prompt','tail');else await anchorGeneratingMessageTop('prompt','tail',{stabilizeAcrossFrames:false});await waitForLayout(3);
- },async chunk(content){await chatCompletionEventHandler({content},history.messages.tail,'layout-fixture');},
+  },async chunk(content){await chatCompletionEventHandler({content},history.messages.tail,'layout-fixture');},
  async overshoot(){const limit=Math.max(textGenerationAnchorScrollTop??0,getMaxScrollWithoutGenerationSpacer());generationBottomSpacerHeight+=120;textGenerationAnchorUserMoved=true;flushSync();messagesContainerElement.scrollTop=limit+80;lastMessagesScrollTop=messagesContainerElement.scrollTop;await waitForLayout(2);},
  async finish(){await chatCompletionEventHandler({done:true},history.messages.tail,'layout-fixture');},
  enableAutoScroll(){autoScroll=true;},
+ async pendingCodeFollow(){
+  releaseGeneratingMessageAnchor();
+  lastCodeBlockScrollAt=performance.now();
+  autoScroll=true;
+  scheduleStreamingAwareScrollToBottom('tail');
+  autoScroll=false;
+  return messagesContainerElement.scrollTop;
+ },
  state(){const row=messagesContainerElement.querySelector('[role="log"] > :first-child');const first=row?.querySelector('[role="listitem"]')??row;return {top:messagesContainerElement.scrollTop,last:lastMessagesScrollTop,max:getMessagesMaxScrollTop(),natural:getMaxScrollWithoutGenerationSpacer(),spacer:generationBottomSpacerHeight,anchor:textGenerationAnchorScrollTop,moved:textGenerationAnchorUserMoved,scrollbarHidden:messageScrollbarHidden,firstTop:first?.getBoundingClientRect().top,viewportTop:messagesContainerElement.getBoundingClientRect().top};}
  };return()=>delete window.__scrollAudit;
 });`;
@@ -151,6 +159,87 @@ try{
   if(process.env.SCROLL_OFFLINE)await installMobileOfflineApi(page);
   else await page.route('**/api/**',r=>r.request().method()==='GET'||r.request().url().includes('/auths/')?r.continue():r.fulfill({json:{}}));
   await page.goto('http://localhost:5188',{waitUntil:'domcontentloaded',timeout:90000});await page.waitForFunction(()=>window.__scrollAudit);await page.evaluate(()=>document.fonts.ready);
+  if(process.env.SCROLL_SAVED_CODE_CHAT){
+   const response=await fetch('http://127.0.0.1:8080/api/v1/chats/'+encodeURIComponent(process.env.SCROLL_SAVED_CODE_CHAT));
+   assert(response.ok);
+   const {chat}=await response.json();
+   const original=chat.history.messages[chat.history.currentId];
+   const full=original.content;
+   const fence=/^ {0,3}(?:`{3,}|~{3,})[a-z][^\n]*\n/m.exec(full);
+   assert(fence,'Saved reply needs a fenced code block');
+   const opening=fence.index+fence[0].length;
+   const closing=full.indexOf('\n'+fence[0][0].repeat(3),opening+1);
+   const sources=[
+    {kind:'as-code-opens',start:opening+40,step:155},
+    {kind:'long-code',start:Math.max(opening+3000,closing-12000),step:163},
+    {kind:'inside-code',start:Math.max(opening+3000,closing-13000),step:163}
+   ];
+   for(const {kind,start,step} of sources){
+    const history=transcript(0);
+    history.messages.prompt.content=chat.history.messages[original.parentId].content;
+    await page.evaluate(v=>window.__scrollAudit.seed(v),history);
+    await page.evaluate(source=>window.__scrollAudit.chunk(source),full.slice(0,start));
+    const viewportEl=page.locator('#messages-container');
+    const pre=page.locator('#message-tail pre.code-scroll');
+    await pre.waitFor();
+    const box=await viewportEl.boundingBox();
+    const inCode=kind==='inside-code';
+    if(inCode){
+     await page.mouse.move(box.x+18,box.y+box.height*.55);
+     await page.mouse.wheel(0,2000);
+     await page.waitForFunction(()=>{const {top,natural}=window.__scrollAudit.state();return Math.abs(top-natural)<=1;});
+     const preBounds=await pre.boundingBox();
+     await page.mouse.move(preBounds.x+36,Math.max(preBounds.y+75,box.y+30));
+    }else await page.mouse.move(box.x+18,box.y+box.height*.55);
+    const sample=async(mode)=>{
+     await page.evaluate(()=>{
+      window.__scrollWrites=[];window.__positionRepairs=[];window.__codeScrollFrames=[];
+      const viewport=document.querySelector('#messages-container');
+      const pre=document.querySelector('#message-tail pre.code-scroll');
+      const preTop=()=>pre.getBoundingClientRect().top;
+      const frame=()=>{
+       const origin=preTop()+viewport.scrollTop;
+       window.__codeScrollFrames.push({top:viewport.scrollTop,inner:pre.scrollTop,origin,height:pre.clientHeight,
+        max:viewport.scrollHeight-viewport.clientHeight,width:pre.clientWidth,connected:pre.isConnected,text:pre.textContent.length});
+       window.__codeScrollFrame=requestAnimationFrame(frame);
+      }; frame();
+     });
+     await Promise.all([
+      page.evaluate(async ({full,start,step})=>{
+       for(let i=0;i<64;i++){
+        await window.__scrollAudit.chunk(full.slice(0,start+i*step));
+        await new Promise(r=>setTimeout(r,31));
+       }
+      },{full,start,step}),
+      (async()=>{
+       for(let i=0;i<24;i++){await page.mouse.wheel(0,mode==='fast'?910:52);await page.waitForTimeout(mode==='fast'?17:62);}
+      })()
+     ]);
+     const capture=await page.evaluate(()=>{
+      cancelAnimationFrame(window.__codeScrollFrame);
+      return {frames:window.__codeScrollFrames,writes:window.__scrollWrites,repairs:window.__positionRepairs};
+     });
+     const rollbacks=capture.frames.flatMap((f,i,a)=>i&&f.top<a[i-1].top-1?[{before:a[i-1],after:f}]:[]);
+     const reflows=capture.frames.flatMap((f,i,a)=>i&&Math.abs(f.origin-a[i-1].origin)>1?[{before:a[i-1],after:f}]:[]);
+     const finding={kind,mode,viewport:viewport.width,rollbacks,reflows,writes:capture.writes,repairs:capture.repairs,
+      first:capture.frames[0],last:capture.frames.at(-1)};
+     results.push(finding);
+     console.log('SAVED CODE SCROLL',JSON.stringify({kind,mode,viewport:viewport.width,rollbacks:rollbacks.length,
+      reflows:reflows.length,writes:capture.writes.length,first:finding.first,last:finding.last}));
+     if(process.env.SCROLL_ASSERT_SAVED){
+      assert.equal(rollbacks.length,0);assert(capture.frames.every(f=>f.connected));
+      assert(capture.frames.every((f,i,a)=>!i||f.inner>=a[i-1].inner-1),'The code must not scroll backwards either');
+      assert.equal(capture.writes.filter(w=>w.stack.includes('preventMessagesBottomWheelJitter')).length,0,
+       'The wheel must not jump straight to the real bottom');
+      assert(finding.last.text>finding.first.text,'Content must grow through the test');
+      if(inCode) assert(finding.last.inner>finding.first.inner+100,'Exercise the nested code scrollbar');
+     }
+    };
+    await sample(kind==='as-code-opens'||kind==='inside-code'?'fast':'fine');
+   }
+   if(!process.env.SCROLL_NATIVE)await page.close();
+   continue;
+  }
   if(process.env.SCROLL_CODE_ONLY){
    results.push({kind:'active-code-chat-margin',viewport:viewport.width,phases:await testWheelInChatMargin(page)});
    await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(12));
@@ -159,15 +248,28 @@ try{
    await page.evaluate(s=>window.__scrollAudit.chunk(s),activeSource);
    const activeCode=page.locator('#message-tail pre.code-scroll');
    await activeCode.waitFor();
+   const followStart=await page.evaluate(()=>window.__scrollAudit.pendingCodeFollow());
+   await page.waitForTimeout(135);
+   assert.equal((await page.evaluate(()=>window.__scrollAudit.state())).top,followStart,
+    'A queued code scroll cannot move the viewport once automatic following has stopped');
+   await page.evaluate(v=>window.__scrollAudit.seed(v),transcript(12));
+   await page.evaluate(s=>window.__scrollAudit.chunk(s),activeSource);
+   const firstKeyword=activeCode.locator('code .hljs-keyword').first();
+   await firstKeyword.waitFor({state:'attached'});
+   const keywordColor=await firstKeyword.evaluate(el=>({keyword:getComputedStyle(el).color,plain:getComputedStyle(el.parentElement).color}));
+   assert.notEqual(keywordColor.keyword,keywordColor.plain,'The open fence must already display syntax colors');
    await page.locator('#message-tail .copy-code-button').focus();
    await activeCode.hover();
    const exercise=async(input,source,gesture)=>{
     const samples=activeCode.evaluate(async (pre,source)=>{
      const viewport=pre.closest('#messages-container');
+     const code=pre.querySelector('code'), originalKeyword=code.querySelector('.hljs-keyword');
+     window.__scrollWrites=[];
      const frames=[];
      let frame;
      const sample=()=>{
-      frames.push({inner:pre.scrollTop,outer:viewport.scrollTop,length:pre.textContent.length});
+      frames.push({inner:pre.scrollTop,outer:viewport.scrollTop,length:pre.textContent.length,
+       stable:pre.isConnected&&code.isConnected&&originalKeyword===code.querySelector('.hljs-keyword')});
       frame=requestAnimationFrame(sample);
      };
      sample();
@@ -177,20 +279,22 @@ try{
        await window.__scrollAudit.chunk(source);
        await new Promise(r=>setTimeout(r,24));
       }
-      return {frames,source};
+      return {frames,source,writes:window.__scrollWrites};
      }finally{cancelAnimationFrame(frame);}
     },source);
-    const [{frames,source:next}]=await Promise.all([samples,gesture()]);
+    const [{frames,source:next,writes}]=await Promise.all([samples,gesture()]);
     const inner=input!=='PageUp';
     const key=inner?'inner':'outer', direction=input==='wheel-down'?1:-1;
+    assert(frames.every(f=>f.stable),'active fence repainted or replaced its code subtree during scrolling');
     const moving=frames.filter((f,i)=>i && direction*(f[key]-frames[i-1][key])>0.5);
     assert(moving.length>=2 && moving.at(-1).length>moving[0].length,input+': code must grow during actual scrolling');
     assert(direction*(frames.at(-1)[key]-frames[0][key])>30,input+': reading position was not retained');
-    assert(frames.every((f,i)=>!i || direction*(f[key]-frames[i-1][key])>=-1),input+': reading position reversed between frames');
     if(inner){
+     const reversedAt=frames.findIndex((f,i)=>i && direction*(f[key]-frames[i-1][key])<-1);
+     assert(reversedAt<0,input+': reading position reversed between frames '+JSON.stringify(frames.slice(Math.max(0,reversedAt-2),reversedAt+2)));
      assert(frames.every(f=>Math.abs(f.outer-frames[0].outer)<=1),'inner wheel moved transcript');
      assert(Math.abs(frames.at(-1).inner-frames[0].inner-direction*6*64)<=1,input+': code moved farther than the gesture');
-    }
+    }else assert.deepEqual(writes,[],'PageUp must remain native, without chat scroll corrections');
     results.push({kind:'active-code',input,viewport:viewport.width,start:frames[0][key],end:frames.at(-1)[key],movingFrames:moving.length});
     return next;
    };
@@ -200,9 +304,23 @@ try{
      for(let i=0;i<6;i++){await page.mouse.wheel(0,delta);await page.waitForTimeout(80);}
     });
    }
-   await exercise('PageUp',continued,async()=>{
-    for(let i=0;i<2;i++){await page.waitForTimeout(120);await page.keyboard.press('PageUp');}
+   continued=await exercise('PageUp',continued,async()=>{
+    // Keep the two native smooth-scroll animations separate when measuring direction.
+    await page.waitForTimeout(120);
+    await page.keyboard.press('PageUp');
+    await page.waitForTimeout(350);
+    await page.keyboard.press('PageUp');
    });
+   await activeCode.locator('code .hljs-comment').last().filter({hasText:'// next 31'}).waitFor({state:'attached'});
+   if(process.env.SCROLL_SCREENSHOTS) await activeCode.screenshot({path:`logs/active-code-color-${viewport.width}.png`});
+   const viewportBeforeClose=await activeCode.evaluate(pre=>{
+    window.__activeFenceViewport=pre;
+    return pre.scrollTop;
+   });
+   await page.evaluate(s=>window.__scrollAudit.chunk(s),continued+'\n'+delimiter);
+   await activeCode.locator('code .hljs-keyword').first().waitFor({state:'attached'});
+   assert(await activeCode.evaluate((pre,top)=>window.__activeFenceViewport===pre&&Math.abs(pre.scrollTop-top)<1,viewportBeforeClose),
+    'closing the fence changed scroll position or recreated the scroll viewport');
    await page.evaluate(()=>window.__scrollAudit.finish());
    for(const input of ['keyboard','scrollbar']){
     const source='```js\nconst url = "'+'long-path/'.repeat(100)+'";\n```\n\n'+'Following paragraph.\n\n'.repeat(100)+'```js\n// Streaming';

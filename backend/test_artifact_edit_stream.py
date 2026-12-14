@@ -74,3 +74,23 @@ def test_length_is_preserved_and_early_disconnect_never_completes_a_draft():
     assert receive([frame({"content":"truncated"},"length")])[0]["choices"][0]["finish_reason"] == "length"
     with pytest.raises(ValueError, match="interrompida"):
         receive([frame({"content":"not finished"})])
+
+
+def test_native_timings_are_reported_during_the_call_and_not_overwritten_by_final_usage():
+    updates = []
+    async def run():
+        def respond(request):
+            assert json.loads(request.content)["timings_per_token"] is True
+            live = {**frame({"reasoning_content":"private"}), "timings":{"prompt_n":25,"cache_n":10,"predicted_n":2,"predicted_per_second":48}}
+            final = {**frame({"content":"ok"}, "stop"), "usage":{"prompt_tokens":35,"completion_tokens":4}}
+            return httpx.Response(200, text="".join("data: "+json.dumps(packet)+"\n\n" for packet in (live, final)))
+        async def on_usage(stats):
+            updates.append({k:v.copy() for k,v in stats.items()})
+        async with httpx.AsyncClient(base_url="http://local", transport=httpx.MockTransport(respond)) as client:
+            return await completion_stream(client, {}, lambda:None, True, on_usage)
+    final = asyncio.run(run())
+    assert updates[0]["timings"]["predicted_n"] == 2
+    assert "usage" not in updates[0]
+    assert updates[1]["usage"]["completion_tokens"] == 4
+    assert final["timings"]["predicted_per_second"] == 48
+    assert final["choices"][0]["message"]["content"] == "ok"

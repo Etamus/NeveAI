@@ -84,7 +84,7 @@ from neveai.utils.tools import (
 from neveai.utils.access_control import has_connection_access, has_permission
 from neveai.utils.code_interpreter import execute_code_jupyter
 from neveai.utils.payload import apply_system_prompt_to_body
-from neveai.utils.response import normalize_usage
+from neveai.utils.response import carry_usage_speed, normalize_usage
 from neveai.utils.shared_context import SharedContextReading
 from neveai.utils.streaming import run_sync_chat_operation, stream_with_flush_ticks
 from neveai.utils.media_standby import media_model_standby
@@ -9801,6 +9801,20 @@ async def non_streaming_chat_response_handler(response, ctx):
                     content = strip_reasoning_control_tokens(content)
                 content = content.strip()
                 response_data["choices"][0]["message"]["content"] = content
+                if metadata.get("coding_review"):
+                    from neveai.utils.generated_code_review import review_generated_code
+                    normal_output = response_data.get("output")
+                    if not normal_output:
+                        normal_output = [{"role":"assistant", "type":"message",
+                                          "content":[{"type":"output_text", "text":content}]}]
+                    reviewed_usage, changed = await review_generated_code(request, metadata, user.id, normal_output, choices[0].get("finish_reason"))
+                    if changed and response_data.get("output"):
+                        content = serialize_output(normal_output, hide_reasoning=hide_reasoning)
+                    elif changed:
+                        content = normal_output[0]["content"][0]["text"]
+                    response_data["choices"][0]["message"]["content"] = content
+                    if reviewed_usage:
+                        response_data["usage"] = carry_usage_speed(reviewed_usage, normalize_usage(response_data.get("usage") or {}))
 
                 await event_emitter(
                     {
@@ -10474,7 +10488,7 @@ async def streaming_chat_response_handler(response, ctx):
                                         )  # llama.cpp
                                         if raw_usage:
                                             await flush_pending_delta_data()
-                                            usage = normalize_usage(raw_usage)
+                                            usage = carry_usage_speed(normalize_usage(raw_usage), usage)
                                             shared_reading.update(user.id, metadata.get("chat_id"), data.get("model"), usage)
                                             if shared_reading.peak:
                                                 usage["peak_context_tokens"] = shared_reading.peak
@@ -11550,6 +11564,12 @@ async def streaming_chat_response_handler(response, ctx):
                     if item.get("status") == "in_progress":
                         item["status"] = "completed"
 
+                if metadata.get("coding_review"):
+                    from neveai.utils.generated_code_review import review_generated_code
+                    reviewed_usage, _ = await review_generated_code(request, metadata, user.id, output, finish_reason)
+                    if reviewed_usage:
+                        usage = carry_usage_speed(reviewed_usage, usage)
+
                 title = await run_sync_chat_operation(
                     Chats.get_chat_title_by_id, metadata["chat_id"]
                 )
@@ -11558,7 +11578,7 @@ async def streaming_chat_response_handler(response, ctx):
                     "content": serialize_output(output, hide_reasoning=should_hide_reasoning_output(form_data, metadata)),
                     "output": output,
                     "title": title,
-                    **({"usage": usage} if usage and usage.get("peak_context_tokens") else {}),
+                    **({"usage": usage} if usage and (usage.get("peak_context_tokens") or metadata.get("coding_review")) else {}),
                     **({"finish_reason": finish_reason} if finish_reason is not None else {}),
                 }
 

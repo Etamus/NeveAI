@@ -22,10 +22,11 @@ try{
   assert(Math.abs(methodBox.width-4.625*rootFontSize)<.1);
   assert(methodBox.y>cacheBox.y);
   assert.equal(await method.evaluate(e=>getComputedStyle(e).borderRadius),await cache.evaluate(e=>getComputedStyle(e).borderRadius));
-  const compaction=page.locator('#load-setting-compaction'),gpu=page.locator('#load-setting-gpu-priority');
-  assert((await compaction.boundingBox()).y<(await gpu.boundingBox()).y);
-  const panel=await page.locator('[data-model-load-settings]').boundingBox(),gpuBox=await gpu.boundingBox();
-  if(height>700)assert(gpuBox.y+gpuBox.height<=panel.y+panel.height,'The last setting must fit when viewport space is available');
+  const compaction=page.locator('#load-setting-compaction'),agent=page.locator('#load-setting-workbench');
+  assert((await compaction.boundingBox()).y<(await agent.boundingBox()).y);
+  assert.equal(await page.locator('#load-setting-gpu-priority').count(),0);
+  const panel=await page.locator('[data-model-load-settings]').boundingBox(),agentBox=await agent.boundingBox();
+  if(height>700)assert(agentBox.y+agentBox.height<=panel.y+panel.height,'The last setting must fit when viewport space is available');
   assert.equal(await page.locator('#load-setting-compaction-label').innerText(),'Compactação de memória');
   for(const expected of ['Ngram','MTP','DSpark','Dinâmico']){
    await method.click();assert.equal(await method.innerText(),expected);

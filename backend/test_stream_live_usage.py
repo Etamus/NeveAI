@@ -48,6 +48,26 @@ class LiveUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['tokens_per_second'], 49.5)
         self.assertEqual(value['context_window'], 8192)
 
+    def test_startup_timestamps_are_not_real_speeds(self):
+        for raw in (
+            dict(predicted_n=1, predicted_ms=0.001, predicted_per_second=0),
+            dict(output_tokens=1, eval_duration=10_000),
+            dict(output_tokens=1, tokens_per_second=1_000_000),
+            dict(predicted_n=10_000, predicted_ms=10, predicted_per_second=1_000_000),
+        ):
+            with self.subTest(raw=raw):
+                self.assertNotIn('tokens_per_second', normalize_usage(raw))
+
+    def test_valid_timings_and_rates_still_work(self):
+        for raw, rate in (
+            (dict(output_tokens=20, predicted_n=4, predicted_ms=40), 100),
+            (dict(eval_count=2, eval_duration=50_000_000), 40),
+            (dict(tokens_per_second=1_000_000, predicted_per_second=110), 110),
+            (dict(output_tokens=1, predicted_ms=500_000), 0.002),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_usage(raw)['tokens_per_second'], rate)
+
     def test_native_cache_counts_towards_context_but_not_generation_speed(self):
         value = normalize_usage(dict(cache_n=8811, prompt_n=4565, predicted_n=3008, predicted_per_second=98, context_window=16384))
         self.assertEqual(value['input_tokens'], 13376)

@@ -10,7 +10,7 @@ import numpy as np
 from gguf import GGUFWriter
 
 from neveai.utils import dspark
-from test_gpu_priority import manager_fixture
+from test_local_model_context import manager_fixture
 
 
 def gguf(path, draft=False, *, name=None, tokens=("a", "b"), width=32, taps=(1, 3), markov=True,

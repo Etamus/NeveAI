@@ -11,10 +11,10 @@ export function formatOf(filename) {
   return formats.get(ext);
 }
 
-export async function validateDocument(source,format,signal,reference,stackSymbols=[]) {
+export async function validateDocument(source,format,signal,reference) {
   signal?.throwIfAborted();
   if (!supported.has(format)) throw Error('Unsupported web part format.');
-  const worker=new Worker(new URL(import.meta.url),{workerData:{kind:'document-static-check',source,format,reference,stackSymbols},env:{},execArgv:[],stdout:true,stderr:true,
+  const worker=new Worker(new URL(import.meta.url),{workerData:{kind:'document-static-check',source,format,reference},env:{},execArgv:[],stdout:true,stderr:true,
     resourceLimits:{maxOldGenerationSizeMb:96,maxYoungGenerationSizeMb:12,stackSizeMb:3}});
   let timer,abort;
   try {
@@ -33,13 +33,32 @@ export async function validateDocument(source,format,signal,reference,stackSymbo
 
 if (!isMainThread && parentPort && workerData?.kind==='document-static-check') {
   try {
-    const {source,format,reference,stackSymbols}=workerData;
-    const missing=new Map(), classicGlobals=Object.create(null);
-    let anchor;
-    const frames=new Map();
+    const {source,format,reference}=workerData;
+    const missing=new Map(), findings=[], classicGlobals=Object.create(null);
     const {Linter}=await import('eslint');
     const {parse:parseCSS}=await import('css-tree');
     const linter=new Linter({configType:'eslintrc'});
+    linter.defineRule('growing-loop-bound',{create(ctx){return {ForStatement(node){
+      const declaration=node.init?.declarations;
+      const counter=declaration?.length===1 ? declaration[0] : null;
+      const test=node.test, bound=test?.right, update=node.update;
+      const expr=node.body?.type==='BlockStatement' && node.body.body.length===1 ? node.body.body[0] : node.body;
+      const write=expr?.type==='ExpressionStatement' ? expr.expression : null, member=write?.left, index=member?.property;
+      if(counter?.id?.type!=='Identifier' || test?.type!=='BinaryExpression' || test.operator!=='<' ||
+         test.left.type!=='Identifier' || test.left.name!==counter.id.name || bound?.type!=='MemberExpression' ||
+         bound.computed || bound.object.type!=='Identifier' || bound.property.name!=='length' ||
+         !Number.isSafeInteger(counter.init?.value) || counter.init.value<1 ||
+         write?.type!=='AssignmentExpression' || write.operator!=='=' || member?.type!=='MemberExpression' ||
+         !member.computed || member.object.type!=='Identifier' || member.object.name!==bound.object.name ||
+         index?.type!=='BinaryExpression' || index.operator!=='*') return;
+      const name=counter.id.name;
+      const factor=index.left.name===name ? index.right.value : index.right.name===name ? index.left.value : undefined;
+      const step=update?.type==='UpdateExpression' && update.operator==='++' && update.argument.name===name ? 1 :
+        update?.type==='AssignmentExpression' && update.operator==='+=' && update.left.name===name ? update.right.value : undefined;
+      if(!Number.isSafeInteger(factor) || factor<2 || !Number.isSafeInteger(step) || step<1 ||
+         counter.init.value*(factor-1)+1<step) return;
+      ctx.report({node:write,message:'Writing to '+bound.object.name+'[counter * '+factor+'] can expand the same array used as the loop bound and keep the loop running.'});
+    }};}});
     linter.defineRule('preview-globals',{create(ctx){return {'Program:exit'(node){
       for(const v of ctx.sourceCode.getScope(node).variables)
         if(v.defs.length) classicGlobals[v.name]='readonly';
@@ -47,27 +66,25 @@ if (!isMainThread && parentPort && workerData?.kind==='document-static-check') {
     function js(text,type,line=1,column=1) {
       const parserOptions={ecmaVersion:'latest',sourceType:type==='commonjs' || type==='classic'?'script':'module',
         ecmaFeatures:{jsx:type==='jsx',globalReturn:type==='commonjs'}};
-      linter.defineRule('preview-frames',{create(){return {':function'(node){
-        const p=node.parent;
-        const label=node.id?.name ?? p.id?.name ?? p.key?.name ?? p.left?.property?.name ?? p.left?.name;
-        if(!stackSymbols.includes(label)) return;
-        const pos=loc=>[line+loc.line-1,(loc.line===1?column-1:0)+loc.column+1];
-        frames.set(label,frames.has(label)?null:[pos(node.loc.start),pos(node.loc.end)]);
-      }};}});
-      const rules={'no-dupe-args':'error','no-dupe-keys':'error','no-unreachable':'error'};
-      if(stackSymbols.length) rules['preview-frames']='error';
+      const rules={'no-dupe-args':'error','no-dupe-keys':'error','no-unreachable':'error','growing-loop-bound':'warn'};
       if(reference) {
         rules['no-undef']='error';
         if(type==='classic') rules['preview-globals']='error';
       }
-      const findings=linter.verify(text,{parserOptions,rules,env:{browser:true,es2022:true},
+      const diagnostics=linter.verify(text,{parserOptions,rules,env:{browser:true,es2022:true},
         globals:{...classicGlobals}}, {allowInlineConfig:false,filename:'document.js'});
-      for(const bad of findings) {
+      for(const bad of diagnostics) {
         const where='JavaScript '+(line+(bad.line||1)-1)+':'+((bad.line===1?column-1:0)+(bad.column||1))+': ';
+        if(bad.ruleId==='growing-loop-bound') {
+          if(findings.length<8) findings.push({kind:'growing-loop-bound',line:line+(bad.line||1)-1,message:bad.message});
+          continue;
+        }
         if(bad.ruleId!=='no-undef') throw Error(where+bad.message);
         const id=/^'([^']+)' is not defined/.exec(bad.message)?.[1];
-        if(id===reference && !anchor) anchor=where;
         missing.set(id,(missing.get(id)??0)+1);
+        if(id===reference && findings.length<16)
+          findings.push({kind:'undefined-reference',line:line+(bad.line||1)-1,
+            column:(bad.line===1?column-1:0)+(bad.column||1),message:bad.message,symbol:id});
       }
     }
     function css(text,line=1) {
@@ -125,6 +142,6 @@ if (!isMainThread && parentPort && workerData?.kind==='document-static-check') {
     } else if (format==='json') json(source);
     else if (format==='css') css(source);
     else js(source,format);
-    parentPort.postMessage({ok:true,missing:Object.fromEntries(missing),anchor,frames:Object.fromEntries(frames)});
+    parentPort.postMessage({ok:true,missing:Object.fromEntries(missing),findings});
   } catch(e) { parentPort.postMessage(String(e.message).slice(0,320)); }
 }

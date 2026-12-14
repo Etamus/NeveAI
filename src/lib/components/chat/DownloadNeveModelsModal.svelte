@@ -83,7 +83,7 @@
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import XCircle from '$lib/components/icons/XCircle.svelte';
-	import Pause from '$lib/components/icons/Pause.svelte';
+	import DownloadTransferControls from './DownloadTransferControls.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronUpCompact from '$lib/components/icons/ChevronUpCompact.svelte';
@@ -160,6 +160,8 @@
 	let pausedKeys: string[] = [];
 	let removingKeys: string[] = [];
 	const pausedTasks = new Map<string, string>();
+	let pausedStates: Record<string, NeveDownloadState> = {};
+	let resumeSnapshot: NeveDownloadState | undefined;
 	const settledTasks = new Set<string>();
 	let pendingControl: 'cancel' | 'pause' | null = null;
 	let currentFilename = '';
@@ -276,24 +278,27 @@
 	};
 
 
-	const showDownloadProgressToast = () => {
-		if (!downloading || show || !downloadingModelName) return;
-		progressToastVisible = true;
-	};
-
-	const dismissDownloadProgressToast = () => {
-		if (!progressToastVisible) return;
-		progressToastVisible = false;
-	};
-
-	$: neveDownloadToast.set(progressToastVisible ? {
+	$: pausedToastKey = downloading ? undefined : pausedKeys.at(-1);
+	$: pausedToastState = pausedToastKey ? pausedStates[pausedToastKey] : undefined;
+	$: visibleQueue = [...queuedModelIds, ...pausedKeys.filter(key => key !== pausedToastKey)];
+	$: displayedProgress = pausedToastState?.progress ?? progress;
+	$: progressToastVisible = !show && !interfaceBlockersOpen && !$showArtifacts && !!(pausedToastState || downloading && downloadingModelName);
+	$: neveDownloadToast.set(!progressToastVisible ? null : pausedToastKey && pausedToastState ? {
+		name: downloadFilename(pausedToastState.main_filename ?? pausedToastState.filename ?? pausedToastState.current_file) || downloadLabel(pausedToastKey),
+		progress: pausedToastState.progress ?? 0,
+		label: $i18n.t('Paused'),
+		paused: true,
+		cancelling: removingKeys.includes(pausedToastKey),
+		onCancel: () => cancelQueuedDownload(pausedToastKey),
+		onPause: () => resumePausedDownload(pausedToastKey)
+	} : {
 		name: downloadLabel(activeDownloadKey),
 		progress,
 		label: progressLabel,
 		cancelling,
 		onCancel: handleCancelDownload,
 		onPause: handlePauseDownload
-	} : null);
+	});
 
 	const applyDownloadState = (state: NeveDownloadState) => {
 		currentFilename = state.main_filename ?? state.filename ?? state.current_file ?? currentFilename;
@@ -309,6 +314,8 @@
 
 		downloading = activeStatuses.includes(state.status);
 		cancelling = ['cancelling', 'pausing'].includes(state.status) || pendingControl !== null;
+		if (resumeSnapshot && ['queued', 'resolving'].includes(state.status)) return;
+		resumeSnapshot = undefined;
 		progress = typeof state.progress === 'number' ? state.progress : progress;
 
 		if (state.status === 'resolving') {
@@ -348,12 +355,10 @@
 		activeDownloadKey = null;
 		currentFilename = '';
 		pendingControl = null;
+		resumeSnapshot = undefined;
 		downloadingModelId = null;
 		downloadingModelName = '';
 		currentEs = null;
-		if (!queueContinues) {
-			dismissDownloadProgressToast();
-		}
 	};
 
 	const startNextQueuedDownload = async () => {
@@ -376,6 +381,7 @@
 			if (state.status === 'paused') {
 				pausedKeys = [...new Set([...pausedKeys, activeDownloadKey])];
 				pausedTasks.set(activeDownloadKey, taskId);
+				pausedStates = { ...pausedStates, [activeDownloadKey]: { ...state, progress: state.progress ?? progress } };
 			} else downloadRequests.delete(activeDownloadKey);
 		}
 		clearDownloadState();
@@ -397,6 +403,7 @@
 				if (key === activeDownloadKey || queuedModelIds.includes(key) || removingKeys.includes(key)) continue;
 				downloadRequests.set(key, request);
 				pausedTasks.set(key, state.task_id);
+				pausedStates = { ...pausedStates, [key]: state };
 				pausedKeys = [...new Set([...pausedKeys, key])];
 			}
 		} catch { /* Paused downloads do not block catalog loading. */ }
@@ -498,8 +505,6 @@
 			const activeDownload = await getActiveNeveDownload(localStorage.token);
 			if (activeDownload?.task_id) {
 				attachToDownload(activeDownload.task_id, activeDownload);
-			} else {
-				progressToastVisible = false;
 			}
 		} catch {
 			// The visible modal load path will surface backend/catalog failures when the user opens it.
@@ -519,12 +524,6 @@
 		showDownloadDetails = false;
 	}
 
-	$: if (downloading && !show && !interfaceBlockersOpen && !$showArtifacts && downloadingModelName) {
-		showDownloadProgressToast();
-	} else {
-		dismissDownloadProgressToast();
-	}
-
 	async function startSingleDownload(modelId: string) {
 		const entry = downloadRequests.get(modelId);
 		if (!entry) return;
@@ -534,12 +533,16 @@
 		activeDownloadKey = modelId;
 		downloadingModelId = modelId;
 		downloadingModelName = entry.name;
-		progress = 0;
+		const paused = pausedStates[modelId];
+		resumeSnapshot = paused;
+		progress = paused?.progress ?? 0;
 		progressLabel = $i18n.t('Connecting...');
 
 		try {
 			const activeDownload = await getActiveNeveDownload(localStorage.token);
 			if (activeDownload?.task_id) {
+				resumeSnapshot = undefined;
+				progress = 0;
 				attachToDownload(activeDownload.task_id, activeDownload);
 				if (activeDownload.model_id !== modelId) queuedModelIds = [modelId, ...queuedModelIds.filter(id => id !== modelId)];
 				activeDownloadKey = activeDownload.model_id ?? null;
@@ -553,8 +556,11 @@
 				const taskId = await startNeveDownload(localStorage.token, entry.modelId);
 				attachToDownload(taskId, { task_id: taskId, model_id: modelId, name: entry.name, status: 'queued', progress: 0 });
 			}
+			pausedTasks.delete(modelId);
+			delete pausedStates[modelId];
 		} catch (e: any) {
-			downloadRequests.delete(modelId);
+			if (paused) pausedKeys = [...new Set([...pausedKeys, modelId])];
+			else downloadRequests.delete(modelId);
 			clearDownloadState();
 			toast.error(normalizeLlamaCppErrorMessage(e, 'Falha ao iniciar download'));
 			await startNextQueuedDownload();
@@ -565,14 +571,18 @@
 		const key = modelDownloadKey(request);
 		if (cancelling || removingKeys.includes(key) || key === activeDownloadKey || queuedModelIds.includes(key)) return;
 		if (request.source === 'neve' && catalog.find(model => model.id === request.modelId)?.installed) return;
-		preserveDownloadControlFocus();
+		if (key !== pausedToastKey) preserveDownloadControlFocus();
 		downloadRequests.set(key, request);
 		queueRevision++;
 		pausedKeys = pausedKeys.filter(id => id !== key);
-		pausedTasks.delete(key);
 		if (request.source === 'neve') { const item = catalog.find(item => item.id === request.modelId); if (item) void loadInfoSize(item); }
 		if (downloading || currentTaskId) queuedModelIds = [...queuedModelIds, key];
 		else void startSingleDownload(key);
+	}
+
+	function resumePausedDownload(key: string) {
+		const request = downloadRequests.get(key);
+		if (request) queueDownload(request);
 	}
 
 	const handleCancelDownload = async () => {
@@ -582,7 +592,6 @@
 
 	async function controlActiveDownload(action: 'cancel' | 'pause') {
 		if (!downloading || cancelling) return;
-		preserveDownloadControlFocus();
 		cancelling = true;
 		if (!currentTaskId) { pendingControl = action; return; }
 		const taskId = currentTaskId;
@@ -601,7 +610,7 @@
 
 	async function cancelQueuedDownload(key: string) {
 		if (removingKeys.includes(key)) return;
-		preserveDownloadControlFocus();
+		if (key !== pausedToastKey) preserveDownloadControlFocus();
 		queueRevision++;
 		removingKeys = [...removingKeys, key];
 		const pausedTask = pausedTasks.get(key);
@@ -612,6 +621,7 @@
 		queuedModelIds = queuedModelIds.filter(id => id !== key);
 		pausedKeys = pausedKeys.filter(id => id !== key);
 		pausedTasks.delete(key);
+		delete pausedStates[key];
 		downloadRequests.delete(key);
 		removingKeys = removingKeys.filter(id => id !== key);
 	}
@@ -707,7 +717,7 @@
 									stroke-linecap="round"
 									pathLength="100"
 									stroke-dasharray="100"
-									stroke-dashoffset={100 - Math.min(100, Math.max(0, progress * 100))}
+									stroke-dashoffset={100 - Math.min(100, Math.max(0, displayedProgress * 100))}
 									class="text-white transition-[stroke-dashoffset]"
 								/>
 							</svg>
@@ -721,7 +731,7 @@
 								data-download-progress-menu
 								bind:el={downloadMenuElement}
 								tabindex={-1}
-								class="z-[10002] w-[19rem] rounded-lg border border-gray-200 bg-white {downloading ? 'px-3 pt-3 pb-2' : 'p-3'} shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white"
+								class="z-[10002] w-[19rem] rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2 shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white"
 								side="bottom"
 								align="end"
 								sideOffset={7}
@@ -729,27 +739,29 @@
 							>
 								<!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions (Focus enters the download group, not Pause; Tab reaches its controls.) -->
 								<div tabindex="0" role="group" aria-label={$i18n.t('Downloads')} class="outline-none" on:keydown={(event) => { if (event.key === 'Tab') event.stopPropagation(); }}>
-								{#if downloading}
+								{#if downloading || pausedToastState}
 								<div class="mb-2 flex min-w-0 items-center gap-1">
-									<div data-current-download class="min-w-0 flex-1 truncate text-sm font-medium">{downloadLabel(activeDownloadKey)}</div>
-									<button data-pause-download type="button" title={$i18n.t('Pause')} aria-label={$i18n.t('Pause')} disabled={cancelling} class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 disabled:opacity-40" on:click={() => controlActiveDownload('pause')}><Pause /></button>
-									<button data-cancel-download type="button" title={$i18n.t('Cancel')} aria-label={$i18n.t('Cancel')} disabled={cancelling} class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 disabled:opacity-40" on:click={handleCancelDownload}>{#if cancelling}<Spinner className="size-4" />{:else}<XCircle />{/if}</button>
+									<div data-current-download class="min-w-0 flex-1 truncate text-sm font-medium">{downloadLabel(pausedToastKey ?? activeDownloadKey)}</div>
+									<DownloadTransferControls paused={!!pausedToastState}
+										busy={pausedToastKey ? removingKeys.includes(pausedToastKey) : cancelling}
+										onToggle={() => pausedToastKey ? resumePausedDownload(pausedToastKey) : handlePauseDownload()}
+										onCancel={() => pausedToastKey ? cancelQueuedDownload(pausedToastKey) : handleCancelDownload()} />
 								</div>
 								<div data-download-progress-bar class="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800">
 									<div
 										class="h-full bg-black transition-all dark:bg-white"
-										style="width: {Math.min(100, Math.max(0, progress * 100))}%"
+										style="width: {Math.min(100, Math.max(0, displayedProgress * 100))}%"
 									></div>
 								</div>
 								<div data-download-progress-label class="mt-2 flex justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
-									<span class="min-w-0 truncate">{progressLabel}</span>
-									<span class="shrink-0">{Math.round(progress * 100)}%</span>
+									<span class="min-w-0 truncate">{pausedToastState ? $i18n.t('Paused') : progressLabel}</span>
+									<span class="shrink-0">{Math.round(displayedProgress * 100)}%</span>
 								</div>
 								{/if}
-								{#if queuedModelIds.length || pausedKeys.length}
-									<div data-download-queue-section class={downloading ? 'mt-3 border-t border-gray-100 pt-2 dark:border-gray-800' : ''}>
-									<div data-download-queue data-model-grid use:modelGridWheel class="[overflow-anchor:none] max-h-36 overflow-y-auto overscroll-contain {queuedModelIds.length + pausedKeys.length > 3 ? 'pr-1 [scrollbar-gutter:stable]' : ''}">
-										{#each [...queuedModelIds, ...pausedKeys] as key (key)}
+								{#if visibleQueue.length}
+									<div data-download-queue-section class="mt-3 border-t border-gray-100 pt-2 dark:border-gray-800">
+									<div data-download-queue data-model-grid use:modelGridWheel class="[overflow-anchor:none] max-h-36 overflow-y-auto overscroll-contain {visibleQueue.length > 3 ? 'pr-1 [scrollbar-gutter:stable]' : ''}">
+										{#each visibleQueue as key (key)}
 											<div data-queued-download={key} class="flex min-w-0 items-center gap-1 { !downloading && queuedModelIds.length + pausedKeys.length === 1 ? 'h-7' : 'h-9' } text-xs text-gray-500 dark:text-gray-400"><span class="min-w-0 flex-1 truncate">{downloadLabel(key)}</span>{#if pausedKeys.includes(key)}<button data-resume-download type="button" aria-label={$i18n.t('Resume')} title={$i18n.t('Resume')} class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => { const request = downloadRequests.get(key); if (request) queueDownload(request); }}><svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path stroke-linejoin="round" d="m8 5 11 7-11 7Z" /></svg></button>{/if}<button data-cancel-queued type="button" aria-label={$i18n.t('Cancel')} title={$i18n.t('Cancel')} class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => cancelQueuedDownload(key)}><XCircle /></button></div>
 										{/each}
 									</div>

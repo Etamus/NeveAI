@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 
 const pkg = process.argv[2] ?? fileURLToPath(new URL('../backend/project_agent/', import.meta.url));
 const source = '{\n  "title": Draft,\n  "unchanged": true\n}\n';
-const start = {type:'start', model:'fixture', lang:'en', diagnostic:'SyntaxError: Unexpected token D in JSON',
+const start = {type:'start', model:'local/fixture', lang:'en', mode:'edit', instruction:'Quote the title value.',
   filename:'note.json', language:'json', source, contextWindow:32768, maxTokens:65536};
 async function replay(frame, expectEdit) {
   const child = spawn(process.execPath, ['--no-global-search-paths', resolve(pkg,'run.mjs')], {
@@ -32,12 +32,11 @@ async function replay(frame, expectEdit) {
         continue;
       }
       assert.equal(event.type,'inference');
-      assert.ok(expectEdit && ++calls<=2, 'Unexpected inference request');
-      assert.equal(event.body.tools,undefined);
-      const packet=JSON.parse(event.body.messages[1].content);
-      assert.equal(packet.error,start.diagnostic);
+      assert.ok(expectEdit && ++calls===1, 'Unexpected inference request');
+      assert.ok(event.body.tools.some(t=>t.function.name==='patch'));
       send({type:'completion',id:event.id,body:{usage:{total_tokens:100},choices:[{
-        finish_reason:'stop',message:{content:JSON.stringify(packet.passages ? {fixed:true,before:': Draft',after:': "Draft"'} : {edits:[['Draft','"Draft"']]})}
+        finish_reason:'tool_calls',message:{tool_calls:[{id:'patch1',type:'function',function:{name:'patch',
+          arguments:JSON.stringify({edits:[{old:'Draft',replacement:'"Draft"'}]})}}]}
       }]}});
     }
     assert.equal((await closed)[0],0);

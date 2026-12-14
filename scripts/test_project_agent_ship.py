@@ -90,7 +90,7 @@ def replay(root, archive, previous=None):
         invoke(bundle=archive, keep_node=True)
         check(runtime.read_marker(package) == runtime.identity(package), "Migration did not publish new marker")
 
-    for name in ("@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "playwright",
+    for name in ("playwright",
                  "quickjs-emscripten", "@jitl", "isomorphic-git", "memfs", ".neve-runtime/browsers"):
         check(not (mods / name).exists(), f"Obsolete runtime payload: {name}")
     (mods / "parse5").rename(root / "held-back-parser")

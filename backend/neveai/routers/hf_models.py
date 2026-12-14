@@ -1,5 +1,6 @@
 """Public Hugging Face GGUF browser using Neve's existing download task protocol."""
 import asyncio
+import contextlib
 import hashlib
 import os
 import shutil
@@ -115,7 +116,9 @@ async def transfer(rt, task_id, repo, item, stage, index, count):
         except ValueError:
             stage.unlink(missing_ok=True)
     if not stage.exists():
-        used_xet = False if partial.exists() else await rt._xet_download_file(task_id, repo, path, stage, index, count, size)
+        # Interactive downloads need a contiguous partial file that can be resumed byte-for-byte.
+        task = rt._get_task(task_id) if hasattr(rt, '_get_task') else getattr(rt, 'tasks', {}).get(task_id, {})
+        used_xet = not (task.get('resumable_http') or partial.exists()) and await rt._xet_download_file(task_id, repo, path, stage, index, count, size)
         if not used_xet:
             partial = stage.with_suffix(stage.suffix + '.part')
             offset = partial.stat().st_size if partial.exists() else 0
@@ -138,15 +141,21 @@ async def transfer(rt, task_id, repo, item, stage, index, count):
                         if response.status_code == 206:
                             if not response.headers.get('content-range', '').startswith(f'bytes {offset}-'):
                                 raise ValueError('Resposta de retomada invalida.')
-                        else:
+                        elif offset:
                             offset = 0
+                            rt._set_task(task_id, downloaded=0, progress=0.0)
                         updated = time.monotonic()
                         with partial.open('ab' if offset else 'wb') as target:
                             async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                                 rt._raise_if_download_cancelled(task_id)
                                 if offset + len(chunk) > size:
                                     raise ValueError('O arquivo remoto excedeu o tamanho informado.')
-                                await asyncio.to_thread(target.write, chunk)
+                                writing = asyncio.create_task(asyncio.to_thread(target.write, chunk))
+                                try:
+                                    await asyncio.shield(writing)
+                                except asyncio.CancelledError:
+                                    await writing
+                                    raise
                                 offset += len(chunk)
                                 if time.monotonic() - updated > 0.25:
                                     rt._set_task(task_id, downloaded=offset, progress=offset / size)
@@ -230,7 +239,14 @@ async def run_download(task_id, repo, selected, app, identity=None, catalog_mode
                     if not stage.exists():
                         os.link(path, stage)
                     path.unlink()
-            rt._set_task(task_id, status='paused' if paused else 'error', resume_available=True,
+            progress_fields = {}
+            partial_path = next((stage.with_suffix(stage.suffix + '.part') for item, _, stage in stages
+                                 if str(stage.with_suffix(stage.suffix + '.part')) == state.get('current_tmp_path')), None)
+            if partial_path is not None and state.get('total', 0) > 0:
+                with contextlib.suppress(OSError):
+                    downloaded = min(partial_path.stat().st_size, state['total'])
+                    progress_fields = {'downloaded': downloaded, 'progress': downloaded / state['total']}
+            rt._set_task(task_id, status='paused' if paused else 'error', resume_available=True, **progress_fields,
                          error=None if paused else 'Download interrompido. Selecione o mesmo arquivo para continuar.')
             if interrupted:
                 raise
@@ -327,7 +343,7 @@ async def start_download(body: HFDownloadRequest, request: Request, user=Depends
             rt._retire_paused_downloads(model_id)
         rt._set_task(task_id, status='queued' if selected else 'completed', model_id=model_id, name=body.repo,
                      repo_id=body.repo, source='huggingface', filename=body.filename, encoder=body.encoder,
-                     progress=0.0 if selected else 1.0)
+                     progress=0.0 if selected else 1.0, resumable_http=True)
         if selected:
             launch = getattr(rt, '_launch_download', lambda task_id, coroutine: asyncio.create_task(coroutine))
             catalog_model = (entry, model['local_filename']) if entry and any(dest.parent == rt.MODELS_DIR for _, dest in selected) else None

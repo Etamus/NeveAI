@@ -3,8 +3,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { applyChatReceipt, pendingChatWrite, saveChatSnapshot } from './snapshot';
-import { editPreviewContext } from '../../utils/artifactResults';
-import { artifactEditTarget, ownedArtifactEdit, projectAgentLocalOnly, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures } from '../../utils/chatIntegration';
+import { replaySelection, snapshotRequestFeatures } from '../../utils/chatIntegration';
 
 vi.mock('$lib/constants', () => ({ NEVEAI_API_BASE_URL: '/api/v1' }));
 vi.mock('$lib/utils', () => ({ getTimeRange: () => 'Today' }));
@@ -13,7 +12,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 // Exercise the production Svelte handlers with controllable I/O, without mounting the composer.
 const source = readFileSync('src/lib/components/chat/Chat.svelte', 'utf8').match(/<script lang="ts">([\s\S]*?)<\/script>/)![1];
 const ast = ts.createSourceFile('chat.ts', source, ts.ScriptTarget.Latest, true);
-const names = new Set(['sendMessage', 'checkProjectTargets', 'leavingChatPage', 'persistSnapshot', 'initChatHandler', 'creatingChats',
+const names = new Set(['sendMessage', 'leavingChatPage', 'persistSnapshot', 'initChatHandler', 'creatingChats',
 	'saveChatHandler', 'getMessageTextForTitle', 'getPastedTextTitle', 'getInitialChatTitle']);
 const handlers = ts.transpile(ast.statements.filter(s => ts.isVariableStatement(s) &&
 	s.declarationList.declarations.some(d => names.has(d.name.getText(ast)))).map(s => s.getText(ast)).join('\n'),
@@ -42,7 +41,7 @@ function setup(id: string, temporary = false) {
 		getChatEventEmitter: async () => null, sendMessageSocket: infer,
 		toast: { error }, $i18n: { t: (s: string) => s }, console: { log() {}, warn() {}, error() {} },
 		normalizeExclusiveFeatureToggles() {}, snapshotRequestFeatures, getFeatures: () => ({}), standaloneMedia: () => null,
-		replaySelection, ownedArtifactEdit, projectAgentLocalOnly, projectAgentTargetsAllowed, composerSelection: {native:null, tools:[]},
+		replaySelection, composerSelection: {native:null, tools:[]},
 		saveSessionSelectedModels() {}, recordIntegrationUse() {}, primeGeneratingMessageAnchor() {},
 		anchorGeneratingMessageTop: async () => {}, USER_MESSAGE_ANCHOR_TOP_OFFSET_PX: 0,
 		releaseGeneratingMessageAnchor() {},
@@ -92,69 +91,6 @@ it('refuses a mixed historical Terminal batch before persistence or inference', 
 	expect(h.c.history.currentId).toBe('u');
 });
 
-it('persists the normal branch but sends only the explicit edit parent to inference', async () => {
-	const h=setup('existing'), c=h.c;
-	const target={message_id:'game',name:'game.html',source:'<p>Game</p>'};
-	c.history.messages.game={id:'game',role:'assistant',content:'old game transcript',parentId:null,childrenIds:['u']};
-	Object.assign(c.history.messages.u,{parentId:'game',artifact_edit_owner:'u',artifact_edit:target});
-	c.selectedModels=['local/one'];c.$models=[{id:'local/one',owned_by:'llamacpp'}];
-	c.composerSelection={native:'web_search',tools:[]};
-	const sent=h.send(), body=await h.posted();
-	expect(body.chat.history.messages.game.content).toBe('old game transcript');
-	expect(body.chat.history.messages.u.artifact_edit).toEqual(target);
-	h.finish(receipt('existing'));await sent;
-	expect(h.infer.mock.calls[0][1].map(m=>m.id)).toEqual(['u']);
-	expect(h.infer.mock.calls[0][5]).toEqual({artifact_edit:true});
-});
-
-it.each(['existing','local:socket'])('accepts an explicit edit only from the current branch and never queues it: %s', id => {
-	const {c}=setup(id);
-	const submit=vi.fn();
-	Object.assign(c,{artifactEditTarget,submitPrompt:submit,hasPendingPeer:()=>false,leavingChatPage:()=>false,
-		loading:false,installingHistory:false,submittingPrompt:false,taskIds:null,messageQueue:[],$activeChatIds:new Set()});
-	const decl=ast.statements.find(s=>ts.isVariableStatement(s) && s.declarationList.declarations[0].name.getText(ast)==='onArtifactEdit')!;
-	const fire=runInNewContext(ts.transpile(decl.getText(ast),{target:ts.ScriptTarget.ES2022})+'; onArtifactEdit',c);
-	const target={name:'demo.html',message_id:'other',source:'<p>Ready</p>'};
-	const event={detail:{prompt:'Fix the preview.',target}};
-	fire(event);expect(submit).not.toHaveBeenCalled(); // A sibling exists but is not the displayed branch.
-	c.history.currentId='other';c.taskIds=['running'];fire(event);expect(submit).not.toHaveBeenCalled();
-	c.taskIds=null;fire(event);expect(submit).toHaveBeenCalledTimes(1);
-	const [visible,options]=submit.mock.calls[0];
-	expect(visible).toBe(event.detail.prompt);expect(options.artifactEdit).toEqual(target);
-	expect(options.selection).toEqual({native:null,tools:[]});expect(options.onAccepted()).toBe(true);
-	c.history.currentId='u';expect(options.onAccepted()).toBe(false);
-});
-
-it.each([false,true])('serializes only the exact instruction and selected source, even on replay (explicit: %s)', async explicit => {
-	const {c}=setup('existing');
-	const target={message_id:'game',name:'demo.html',source:'<!doctype html><title>Chosen file</title>',
-		...(explicit ? {mode:'edit',instruction:'Fix <$literal> in the label.'} : {})};
-	const user={id:'u',role:'user',content:'Fix <$literal> in the label.',artifact_edit_owner:'u',artifact_edit:target};
-	const model={id:'local/one',owned_by:'llamacpp'};
-	const post=vi.fn(async (_token:string, _body:object)=>null);
-	Object.assign(c,{editPreviewContext,resolveLocalModelSelection:()=>null,getUsageContextWindow:()=>null,
-		checkProjectTargets:()=>true,waitForChatSocketReady:async()=>'socket',uniqueChatAttachments:(v:any)=>v,
-		anchoredGeneratingMessageId:'r',eventTarget:{dispatchEvent(){}},CustomEvent,
-		awaitingTaskId:new Map(),scheduleScrollStateUpdate(){},localChatProfile:()=>({}),NEVEAI_BASE_URL:'',
-		$settings:{system:'secret-system',params:{system:'secret-system'}},params:{system:'secret-preset'},
-		$selectedTerminalId:'external-terminal',chatFiles:[{id:'secret-file'}],$models:[model],
-		$toolServers:[],$terminalServers:[{url:'secret-url'}],$i18n:{language:'en',t:(s:string)=>s},
-		standaloneMedia:()=>null,generateOpenAIChatCompletion:post,composerSelection:{native:null,tools:['external']},
-		$user:{},selectedModels:[model.id],getFeatures:()=>({web_search:true}),$mobile:false});
-	c.history.messages.u=user;c.history.messages.r={id:'r',parentId:'u',done:false};
-	const decl=ast.statements.find(s=>ts.isVariableStatement(s) && s.declarationList.declarations[0].name.getText(ast)==='sendMessageSocket')!;
-	const send=runInNewContext(ts.transpile(decl.getText(ast),{target:ts.ScriptTarget.ES2022})+'; sendMessageSocket',c);
-	await send(model,[{role:'assistant',content:'secret-old-game',files:[{id:'secret-file'}]},user],
-		c.history,'r','existing',{web_search:true,project_agent:true},true);
-	expect(post).toHaveBeenCalledTimes(1);
-	const body=JSON.parse(JSON.stringify(post.mock.calls[0][1]));
-	expect(body.messages).toEqual([{role:'user',content:user.content}]);
-	expect(body.features).toEqual({artifact_edit:true});expect(body.artifact_edit).toEqual(target);
-	expect(body.parent_id).toBe('u');expect(body.parent_message).toEqual({role:'user',id:'u',content:user.content});
-	for(const key of ['files','terminal_id','tool_ids','skill_ids','continue_response','continuation_content']) expect(body).not.toHaveProperty(key);
-	expect(body.tool_servers).toEqual([]);expect(JSON.stringify(body)).not.toContain('secret-');
-	expect(JSON.stringify(body).split(target.source)).toHaveLength(2);
-});
 
 it.each(['', 'existing'])('persists both placeholders once, before inference, without a list GET (id=%s)', async id => {
 	const h = setup(id);

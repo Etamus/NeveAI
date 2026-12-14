@@ -683,25 +683,7 @@
 			openingActionRefreshInProgress = false;
 		}
 	};
-	const getSpeculativeChipLabel = (speculativeDecoding?: string | null) => {
-		if (speculativeDecoding === 'low') return 'Baixo';
-		if (speculativeDecoding === 'high') return 'Alto';
-		return 'Desligado';
-	};
 
-	const getTokenPredictionChipLabel = (tokenPrediction?: string | null) => {
-		if (
-			tokenPrediction === 'on' ||
-			tokenPrediction === 'stable' ||
-			tokenPrediction === 'aggressive'
-		)
-			return 'Ligado';
-		return 'Desligado';
-	};
-	const isTokenPredictionActive = (tokenPrediction?: string | null) =>
-		tokenPrediction === 'on' || tokenPrediction === 'stable' || tokenPrediction === 'aggressive';
-	const isSpeculativeDecodingActive = (speculativeDecoding?: string | null) =>
-		speculativeDecoding === 'low' || speculativeDecoding === 'high';
 	const getModelImageVersion = (model: any) =>
 		model?.updated_at ?? model?.info?.updated_at ?? model?.meta?.updated_at ?? '';
 	const getModelProfileImageUrl = (model: any) => {
@@ -948,8 +930,7 @@
 						speculative_decoding:
 							result?.speculative_decoding ?? getSpeculativeDecodingForLoad(),
 						token_prediction: result?.token_prediction ?? getTokenPredictionForLoad(),
-						speculative_method: result?.speculative_method ?? null,
-						prioritize_gpu: result?.prioritize_gpu ?? getLocalModelLoadPreferences().prioritizeGpu
+						speculative_method: result?.speculative_method ?? null
 					}
 				: {
 						...localModel,
@@ -963,8 +944,7 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
-						speculative_method: null,
-						prioritize_gpu: false
+						speculative_method: null
 					}
 		);
 	};
@@ -984,8 +964,7 @@
 						cache_type: null,
 						speculative_decoding: null,
 						token_prediction: null,
-						speculative_method: null,
-						prioritize_gpu: false
+						speculative_method: null
 					}
 				: localModel
 		);
@@ -1119,7 +1098,6 @@
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
 				localModelDisplayName(model),
-				getLocalModelLoadPreferences().prioritizeGpu,
 				model.has_engram ? getEngramMode() : undefined
 			);
 			markLocalModelLoaded(model, result);
@@ -1184,7 +1162,6 @@
 				getSpeculativeDecodingForLoad(),
 				getTokenPredictionForLoad(),
 				localModelDisplayName(model),
-				getLocalModelLoadPreferences().prioritizeGpu,
 				model.has_engram ? getEngramMode() : undefined
 			);
 			markLocalModelLoaded(model, result, mmprojFile);
@@ -1333,8 +1310,7 @@
 				cache_type: model.cache_type,
 				speculative_decoding: model.speculative_decoding,
 				token_prediction: model.token_prediction,
-				speculative_method: model.speculative_method,
-				prioritize_gpu: model.prioritize_gpu
+				speculative_method: model.speculative_method
 			}))
 		);
 	const getLocalModelsCatalogSignature = (models: LocalModel[]) =>

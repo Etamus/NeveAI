@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { build } from 'esbuild';
 import { createServer } from 'vite';
@@ -108,8 +109,8 @@ try {
 	browser = await chromium.launch({ executablePath: process.env.TEST_BROWSER, chromiumSandbox: true,
 		args: stored ? ['--enable-unsafe-swiftshader'] : [] });
 	for (const [locale, width, label] of [
-		['en-US', 1440, 'Send error'],
-		['pt-BR', 390, 'Enviar erro']
+		['en-US', 1440, 'Copy'],
+		['pt-BR', 390, 'Copiar']
 	]) {
 		const page = await browser.newPage({ locale, viewport: { width, height: 850 }, serviceWorkers: 'block' });
 		page.setDefaultTimeout(30000);
@@ -125,14 +126,8 @@ try {
 		await page.addInitScript(lang => {
 			if (self === top) {
 				localStorage.setItem('neveai.language', lang);
-				window.editRequests = [];
-				window.staged = [];
-				window.addEventListener('neve:stage-artifact-edit', e => window.staged.push(e.detail));
-				window.addEventListener('neve:artifact-edit', e => {
-					// Isolate these producers from the separately owned chat consumer.
-					e.stopImmediatePropagation();
-					window.editRequests.push(e.detail);
-				}, true);
+				localStorage.setItem('neveai.code-workbench','false');
+				Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => { window.copiedError = text; }}});
 			}
 		}, locale);
 		page.on('request', req => {
@@ -151,6 +146,7 @@ try {
 		const open = () => page.locator('[data-artifact-results] [data-artifact-open]').first().click();
 		const preview = page.locator('[data-artifact-preview]'), frame = preview.frameLocator('iframe');
 		const action = preview.getByRole('button', {name: label, exact: true}), status = preview.getByRole('status');
+		const copiedLabel = locale === 'pt-BR' ? 'Copiado' : 'Copied';
 		const painted = () => preview.locator('iframe[style*="opacity: 1"]').waitFor();
 		if (stored && width > 1024) {
 			// Fetch only the pinned public dependency, with no browser cookies or chat referrer.
@@ -212,10 +208,7 @@ try {
 		assert.match(await status.innerText(), /Unexpected/);
 		await action.waitFor();
 		await action.click();
-		const broken = await page.evaluate(() => window.editRequests.at(-1));
-		assert.equal(broken.target.source, chats[1].chat.history.messages['syntax-reply'].content.split('\n').slice(1,-1).join('\n'));
-		assert.equal(broken.target.name, 'artifact.html');
-		assert.match(broken.prompt, /Unexpected/);
+		assert.match(await page.evaluate(() => window.copiedError), /Unexpected/);
 		await page.goto(base + '/c/sensor');
 		await open();
 		await painted();
@@ -224,7 +217,7 @@ try {
 		assert.equal(await status.count(), 0, 'successful previews retain their existing UI');
 		await frame.locator('#long').click();
 		await status.waitFor();
-		assert.equal((await status.innerText()).split('\n')[0].trim().length, 500);
+		assert.equal((await status.locator('p').textContent()).trim(), 'Uncaught Error: ' + 'x'.repeat(501));
 		await action.waitFor();
 		await frame.locator('#fail').click();
 		await action.waitFor();
@@ -263,38 +256,54 @@ try {
 			await action.waitFor();
 		}
 		assert.equal(snapshots.length, 0, 'opening the panel or receiving a runtime error cannot submit');
-		const readEvents = () => page.evaluate(() => window.editRequests);
+		const copyWidth = (await action.boundingBox()).width;
 		await action.click();
-		const [errorEdit] = await readEvents();
+		const successfulCopy = preview.getByRole('button', {name: copiedLabel, exact:true});
+		await successfulCopy.waitFor();
+		assert.equal((await successfulCopy.boundingBox()).width, copyWidth);
+		assert.equal(await successfulCopy.locator('svg.lucide-check').count(), 1);
+		assert.equal(await page.evaluate(() => window.copiedError), 'Uncaught Error: ' + diagnostic);
+		await action.waitFor();
 		if (width > 1024) assert.equal(await page.locator('#chat-input').innerText(), 'Keep this draft');
-		assert.equal(errorEdit.prompt, 'Uncaught Error: ' + diagnostic);
-		assert(errorEdit.target.stack_symbols.includes('updateSensor'), 'repair receives the failing local function, not a blob URL');
-		assert.equal(errorEdit.target.message_id, 'sensor-reply');
-		assert(errorEdit.target.source.includes(example));
 		assert.equal(await page.locator('[data-artifact-edit-editor]').count(), 0);
 		const menu = page.locator('[data-artifact-menu]');
-		const editLabel = locale === 'pt-BR' ? 'Código' : 'Code';
-		const viewLabel = locale === 'pt-BR' ? 'Visualização' : 'Preview';
-		const refreshLabel = locale === 'pt-BR' ? 'Atualizar' : 'Refresh';
 		const switchToCode = async () => {
-			await menu.click();
-			const items = page.getByRole('menuitem');
-			await items.first().waitFor();
-			assert.deepEqual((await items.allTextContents()).map(t => t.trim()), [editLabel, refreshLabel]);
-			await page.getByRole('menuitem', {name:editLabel, exact:true}).click();
+			const tab = page.locator('[data-artifact-tab-kind="code"] [role="tab"]');
+			if (await tab.count()) await tab.click();
+			else if (!await menu.count()) {
+				await page.locator('[data-artifact-overflow]').click();
+				await page.locator('[data-artifact-menu-kind="code"]').click();
+			} else {
+				await menu.click();
+				await page.locator('[data-artifact-menu-kind="code"]').click();
+			}
 			await page.locator('#artifacts-container .cm-content').waitFor();
 		};
 		const switchToPreview = async () => {
-			await menu.click();
-			await page.getByRole('menuitem', {name:viewLabel, exact:true}).waitFor();
-			assert.equal(await page.getByRole('menuitem').count(), 1);
-			await page.getByRole('menuitem', {name:viewLabel, exact:true}).click();
+			const tab = page.locator('[data-artifact-tab-kind="preview"] [role="tab"]');
+			if (await tab.count()) await tab.click();
+			else {
+				await page.locator('[data-artifact-overflow]').click();
+				await page.getByRole('menuitem').first().click();
+			}
 			await painted();
 		};
 		await switchToCode();
+		const codeCopy = page.locator('#artifacts-container [data-copy-state]');
+		await codeCopy.hover();
+		const tooltip = page.getByRole('tooltip');
+		if (width > 1024) await tooltip.getByText(label, {exact:true}).waitFor();
+		await codeCopy.click();
+		assert.equal(await codeCopy.getAttribute('aria-label'), copiedLabel);
+		assert.equal(await codeCopy.innerText(), '');
+		await codeCopy.locator('svg.lucide-check').waitFor();
+		if (width > 1024) {
+			await tooltip.getByText(copiedLabel, {exact:true}).waitFor();
+			await tooltip.getByText(label, {exact:true}).waitFor();
+		}
+		assert.equal((await page.evaluate(() => window.copiedError)).includes('#fail'), true);
 		await switchToPreview();
-		assert.deepEqual(await page.evaluate(() => window.staged), []);
-		assert.equal((await readEvents()).length, 1);
+
 		await page.route('**' + revisedFile.url, r => r.fulfill({contentType:'text/x-python', body:'print("revised")\n'}));
 		await page.goto(base + '/c/file-edit');
 		const card = page.locator('.result').filter({hasText:'report.py'});
@@ -304,7 +313,6 @@ try {
 		assert.equal(await page.locator('[data-generated-text-preview]').textContent(), 'print("revised")\n');
 		await page.keyboard.press('Escape');
 		assert.equal(await page.locator('.result').filter({hasText:'report.pdf'}).locator('[data-artifact-edit]').count(), 0);
-		assert.equal((await readEvents()).length, 0);
 		await page.route('**' + revisedHtml.url, r => r.fulfill({contentType:'text/html', body:revisedEntry}));
 		await page.goto(base + '/c/multi-edit');
 		const returned = page.locator('#message-revision-result .result');
@@ -319,9 +327,7 @@ try {
 		assert(!(await preview.locator('iframe').getAttribute('sandbox')).includes('allow-same-origin'));
 		await revisionButton.click();
 		await action.click();
-		const second = (await readEvents()).at(-1);
-		assert.match(second.prompt, /revised diagnostic/);
-		assert.deepEqual(second.target, {name:revisedHtml.name,source:revisedEntry,language:'html',message_id:'revision-result'});
+		assert.match(await page.evaluate(() => window.copiedError), /revised diagnostic/);
 		const download = page.waitForEvent('download');
 		await page.locator('#artifacts-container').getByRole('button', {name:/^(Download|Baixar)$/}).click();
 		const saved = await download;
@@ -333,75 +339,32 @@ try {
 		await switchToCode();
 		assert.equal(await page.locator('#artifacts-container .cm-content').innerText(), revisedEntry);
 		await switchToPreview();
-		assert.deepEqual(await page.evaluate(() => window.staged), []);
-		assert.equal((await readEvents()).length, 1);
+
 		assert.deepEqual(snapshots, []);
 		assert.deepEqual(inference, []);
 		const closePanel = page.locator('#artifacts-container').getByRole('button', {name:/^(Close|Fechar)$/});
 		if (await closePanel.isVisible()) await closePanel.click();
-		const inlineCard = page.locator('[data-artifact-results] .result').first();
-		await returned.hover();
-		await returned.locator('[data-artifact-edit]').click();
-		const stagedTile=page.locator('[data-artifact-edit-target] .composer-file-tile');
-		await stagedTile.waitFor();
-		assert.equal(await returned.locator('[data-artifact-edit]').count(),0);
-		await inlineCard.hover();
-		await inlineCard.locator('[data-artifact-edit]').click();
-		assert.equal(await inlineCard.locator('[data-artifact-edit]').count(),0);
-		assert.equal(await returned.locator('[data-artifact-edit]').count(),1);
-		await page.locator('#chat-input').evaluate(el=>{
-			const data=new DataTransfer();data.items.add(new File(['text'],'blocked.txt',{type:'text/plain'}));
-			el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
-			el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
-		});
-		assert.equal(await page.locator('.composer-file-tile').count(),1);
-		await stagedTile.hover();
-		await stagedTile.locator('[data-attachment-remove]').click();
-		assert.equal(await inlineCard.locator('[data-artifact-edit]').count(),1);
+		assert.equal(await page.locator('[data-artifact-edit],[data-artifact-edit-target]').count(),0);
 		await page.goto(base + '/c/legacy');
 		await page.locator('.chat-user-content').waitFor();
 		assert.equal((await page.locator('.chat-user-content').innerText()).trim(), legacyJSON);
-		await page.goto(base + '/c/healthy');
-		const editCard = page.locator('[data-artifact-results] [data-artifact-edit]').first();
-		const chip = page.locator('[data-artifact-edit-target]');
-		const composer = page.locator('#chat-input');
-		const instruction = 'Change the button to <Run again>.';
-		await composer.fill(instruction);
-		const closePreview = page.locator('#artifacts-container').getByRole('button', {name:/^(Close|Fechar)$/});
-		if (await closePreview.isVisible()) await closePreview.click();
-		await page.locator('[data-artifact-results] .result').first().hover();
-		await editCard.click();
-		await chip.waitFor();
-		assert.equal(await editCard.count(),0);
-		assert.equal(await page.locator('#input-menu-button').count(),0);
-		assert.equal(await chip.locator('.composer-file-tile svg[fill="currentColor"]').first().isVisible(),true);
-		assert.equal(await page.locator('input[type=file]:disabled').count()>0,true);
-		assert.equal(await composer.innerText(), instruction);
-		assert.deepEqual(snapshots, []);
-		assert.equal(await preview.isVisible(), false);
-		await chip.locator('.composer-file-tile').hover();
-		await chip.locator('[data-attachment-remove]').click();
-		await chip.waitFor({state:'detached'});
-		await page.locator('#input-menu-button').waitFor();
-		assert.equal(await composer.innerText(), instruction);
-		await page.locator('[data-artifact-results] .result').first().hover();
-		await editCard.click();
-		await chip.waitFor();
-		const [request] = await Promise.all([page.waitForRequest('**/chats/healthy/snapshot'), composer.press('Enter')]);
-		const turn = Object.values(request.postDataJSON().chat.history.messages).find(m => m.artifact_edit);
-		await chip.waitFor({state:'detached'});
-		await page.locator('#input-menu-button').waitFor();
-		assert.equal(turn.content, instruction);
-		assert.deepEqual(turn.artifact_edit, {name:'artifact.html', language:'html', message_id:'healthy-reply',
-			source:chats[2].chat.history.messages['healthy-reply'].content.split('\n').slice(1,-1).join('\n'), mode:'edit', instruction});
-		assert.deepEqual(turn.composerIntegration, {native:null,tools:[]});
-		await chip.waitFor({state:'detached'});
+		assert.equal(await page.locator('[data-artifact-edit],[data-artifact-edit-target]').count(),0);
+		if (width > 1024) {
+			await page.locator('#chat-context-menu-button').click();
+			const copyConversation = page.locator('#chat-copy-button');
+			await copyConversation.click();
+			await copyConversation.getByText(copiedLabel, {exact:true}).waitFor();
+			await copyConversation.locator('svg.lucide-check').waitFor();
+			assert.match(await page.evaluate(() => window.copiedError), /### USER/);
+			await copyConversation.getByText(label, {exact:true}).waitFor();
+		}
 		await page.close();
-		console.log('PASS regular artifact runtime repair:', locale, width);
+		console.log('PASS copy runtime and build errors without sending:', locale, width);
 	}
 	// A first turn changes the URL with replaceState, without mounting the /c/[id] route.
 	const page = await browser.newPage({locale:'en-US', viewport:{width:1440,height:850}, serviceWorkers:'block'});
 	await installMobileOfflineApi(page);
+	await page.addInitScript(()=>localStorage.setItem('neveai.code-workbench','true'));
 	const freshId = 'fresh-sensor';
 	const receipt = {id:freshId, title:'Fresh sensor', updated_at:1700000000, created_at:1700000000};
 	await page.route('**/api/config', r => r.fulfill({json:{name:'Neve AI', default_models:model,
@@ -417,60 +380,309 @@ try {
 	await page.route('**/api/v1/chats/*/snapshot', r => r.fulfill({json:receipt}));
 	await page.route('**/api/tasks/chat/**', r => r.fulfill({json:{task_ids:[]}}));
 	await page.route('**/api/chat/completions', r => r.fulfill({json:{task_id:'fixture-task'}}));
+	let finishLoad;
+	const modelLoading = new Promise(resolve => { finishLoad = resolve; });
+	let loadRequests = 0;
+	await page.route('**/api/chat/prepare-local', async r => {
+		if (++loadRequests === 1) return r.fulfill({json:{ready:false,deferred:true}});
+		await modelLoading;
+		await r.fulfill({json:{ready:true}});
+	});
 	await page.goto(base+'/?model='+encodeURIComponent(model));
 	const input = page.locator('#chat-input');
 	await input.fill('Create a sensor');
-	const [first] = await Promise.all([page.waitForResponse('**/api/chat/completions'), input.press('Enter')]);
+	await input.press('Enter');
+	await page.getByText('The model did not finish loading.', {exact:true}).waitFor();
+	assert.equal(new URL(page.url()).pathname, '/');
+	assert.equal(await input.innerText(), 'Create a sensor');
+	const [prepare] = await Promise.all([page.waitForRequest('**/api/chat/prepare-local'), input.press('Enter')]);
+	assert(!prepare.postDataJSON().defer_if_queued);
+	assert.equal(new URL(page.url()).pathname, '/');
+	assert.equal(await input.innerText(), 'Create a sensor');
+	assert.equal(await page.locator('.chat-user-content').count(), 0);
+	const firstResponse = page.waitForResponse('**/api/chat/completions');
+	finishLoad();
+	const first = await firstResponse;
 	const messageId = first.request().postDataJSON().id;
+	assert.equal(first.request().postDataJSON().coding_agent.language,'en-US');
+	assert(!first.request().postDataJSON().artifact_edit, 'The first draft must use normal chat');
 	await page.waitForURL(base+'/c/'+freshId);
 	const html = chats[0].chat.history.messages['sensor-reply'].content.split('\n').slice(1,-1).join('\n')
 		.replace('</head>', '<link rel="stylesheet" href="theme.css"></head>');
-	const content = ['```html index.html',html,'```','```css theme.css','body{color:black}','```'].join('\n');
-	(await socket).send('42'+JSON.stringify(['events',{chat_id:freshId,message_id:messageId,
-		data:{type:'chat:completion',data:{content,done:true}}}]));
+	const generationTitle = 'Here is the complete sensor.';
+	const content = [generationTitle,'','```html index.html',html,'```','```css theme.css','body{color:black}','```'].join('\n');
+	const sendEvent = async (id, type, data, chatId = freshId) => (await socket).send('42'+JSON.stringify(['events',{
+		chat_id:chatId,message_id:id,data:{type,data}}]));
+	await sendEvent(messageId, 'status', {action:'context_compaction', done:false, hidden:false});
+	const progress = page.locator('#message-'+messageId+' [data-context-compacting]');
+	await progress.waitFor();
+	assert.equal(await progress.innerText(),'Compacting context');
+	const fileText = progress.locator('svg');
+	assert.equal(await fileText.getAttribute('viewBox'), '0 0 24 24');
+	assert.equal(await fileText.locator('line').count(), 3);
+	assert(await fileText.evaluate(svg=>{
+		const style=getComputedStyle(svg);
+		const icon=svg.getBoundingClientRect(), label=svg.closest('[data-context-compacting]').querySelector('span').getBoundingClientRect();
+		const rem=parseFloat(getComputedStyle(document.documentElement).fontSize);
+		const offset=icon.top+icon.height/2-label.top-label.height/2;
+		return style.animationName==='none' && style.maskImage==='none' && style.stroke===style.color &&
+			icon.width<rem*0.9375 && Math.abs(offset+1)<0.5;
+	}), 'The original inline SVG must use a static, visible stroke and sit 1 px above center');
+	assert((await progress.locator('span').evaluate(label=>getComputedStyle(label).animationName)).includes('shimmer'),
+		'Only the label must shimmer');
+	await page.evaluate(async() => (await import('/src/lib/i18n/index.ts')).changeLanguage('pt-BR'));
+	await progress.getByText('Compactando contexto',{exact:true}).waitFor();
+	await mkdir('logs/compactando-contexto',{recursive:true});
+	for (const [colorScheme, file] of [['light','claro'],['dark','escuro']]) {
+		await page.emulateMedia({colorScheme});
+		await page.waitForFunction(theme=>document.documentElement.classList.contains(theme),colorScheme);
+		const clip = await progress.evaluate(row=>{
+			const r=row.getBoundingClientRect(), text=row.querySelector('span').getBoundingClientRect();
+			return {x:Math.floor(r.left)-12,y:Math.floor(r.top)-12,width:Math.ceil(text.right-r.left)+24,height:Math.ceil(r.height)+24};
+		});
+		await page.screenshot({path:`logs/compactando-contexto/${file}.png`, clip});
+		const bitmap = await fileText.screenshot({scale:'css'});
+		assert(await page.evaluate(async({image,dark})=>{
+			const blob = await (await fetch(`data:image/png;base64,${image}`)).blob();
+			const pixels = await createImageBitmap(blob);
+			const canvas = new OffscreenCanvas(pixels.width,pixels.height);
+			const ctx = canvas.getContext('2d');
+			ctx.drawImage(pixels,0,0);
+			const gray=(x,y)=>ctx.getImageData(x,y,1,1).data[0];
+			const bg=gray(0,0), x=Math.floor(pixels.width*.46);
+			return [9.5,13.5,17.5].every(line=>{
+				const y=Math.round(line*pixels.height/24);
+				return [y-1,y,y+1].some(py=>(dark ? gray(x,py)-bg : bg-gray(x,py))>25);
+			});
+		},{image:bitmap.toString('base64'),dark:colorScheme==='dark'}), `${colorScheme}: all three marks must be painted in the screenshot`);
+	}
+	await page.emulateMedia({colorScheme:'light'});
+	await page.evaluate(async() => (await import('/src/lib/i18n/index.ts')).changeLanguage('en-US'));
+	await progress.getByText('Compacting context',{exact:true}).waitFor();
+	await sendEvent(messageId, 'status', {action:'context_compaction', done:true, hidden:true});
+	await progress.waitFor({state:'hidden'});
+	const reasoning = (seconds) => `<details type="reasoning" done="true" duration="${seconds}">\n<summary>Thought</summary>\n> Test reasoning\n</details>\n\n`;
+	const thinkingHeader = page.locator('#message-'+messageId+' .reasoning-header');
+	await sendEvent(messageId, 'chat:completion', {content:reasoning(61)+generationTitle,done:false});
+	await thinkingHeader.waitFor();
+	const fixedLabel = await thinkingHeader.innerText();
+	for (const duration of [59,3600,61]) {
+		await sendEvent(messageId, 'chat:completion', {content:reasoning(duration)+generationTitle,done:false});
+		await page.waitForTimeout(180);
+		assert.equal(await thinkingHeader.innerText(), fixedLabel, 'A completed reasoning header must not alternate across snapshots');
+	}
+	await sendEvent(messageId, 'chat:completion', {content,done:false});
+	await sendEvent(messageId, 'status', {action:'artifact_edit', step:1, placement:'after_content', description:'Reviewing the generated code.', done:false});
+	const reviewSteps = page.locator('#message-'+messageId+' [data-project-agent-steps]');
+	await reviewSteps.waitFor();
+	const prose = await page.locator('#message-'+messageId).getByText(generationTitle, {exact:true}).elementHandle();
+	assert(await reviewSteps.evaluate((el, text) => !!(text.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING), prose));
+	{
+	const reportReviewUsage = (call, input, speed) => sendEvent(messageId, 'chat:completion', {
+		model, usage: {coding_inference_call: call, input_tokens: input, output_tokens: 10, context_window: 8192,
+			...(speed !== undefined ? { tokens_per_second: speed } : {})}
+	});
+	await reportReviewUsage(1, 120, 52);
+	await page.locator('[data-token-usage-trigger]').click();
+	const meter = page.locator('[data-token-usage-popup]');
+	await meter.getByText('52', {exact:true}).waitFor();
+	await page.waitForTimeout(210);
+	const labels = ['Remaining usage', 'Context', 'Input', 'Tokens/s'];
+	const meterY = () => Promise.all(labels.map(async label => (await meter.getByText(label, {exact:true}).boundingBox()).y));
+	const oldY = await meterY();
+	await reportReviewUsage(2, 175, 0);
+	await meter.getByText('175', {exact:true}).waitFor();
+	assert(await meter.getByText('52', {exact:true}).isVisible(), 'The next inference must not hide a measured speed');
+	await reportReviewUsage(2, 180);
+	await meter.getByText('180', {exact:true}).waitFor();
+	assert(await meter.getByText('52', {exact:true}).isVisible());
+	await reportReviewUsage(3, 865, 39);
+	await meter.getByText('39', {exact:true}).waitFor();
+	assert.deepEqual(await meterY(), oldY, 'Meter labels must not change their vertical positions between agent calls');
+	await page.keyboard.press('Escape');
+	}
+	const selectReasoning = async key => {
+		await page.locator('#thinking-dropdown-container > button').click();
+		await page.locator('#reasoning-dropdown input[type=range]').press(key);
+		await page.locator('#thinking-dropdown-container > button').click();
+	};
+	await selectReasoning('Home');
+	const fileId = '45a34474-a7bb-49d7-95ad-765ba1519a5a';
+	const image = await page.evaluate(() => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 960; canvas.height = 640;
+		return canvas.toDataURL('image/webp').split(',')[1];
+	});
+	await page.route('**/api/v1/files/'+fileId+'/content', r => r.fulfill({contentType:'image/webp',body:Buffer.from(image,'base64')}));
+	await sendEvent(messageId, 'status', {action:'artifact_edit', step:2, placement:'after_content', description:'Screenshot of the revision accepted by the browser checks.', done:true, screenshot:{file_id:fileId}});
+	await sendEvent(messageId, 'status', {action:'artifact_edit', step:3, placement:'after_content', description:'No errors in the checks that ran.', done:true});
+	await sendEvent(messageId, 'status', {action:'artifact_edit', step:4, placement:'after_content', description:'The code passed the checks that ran.', done:true});
+	await sendEvent(messageId, 'chat:completion', {content,done:true});
+	const screenshot = reviewSteps.locator('[data-coding-check-screenshot]');
+	await screenshot.scrollIntoViewIfNeeded();
+	await screenshot.locator('img').waitFor();
+	assert(await screenshot.evaluate(el=>{
+		const img=el.querySelector('img').getBoundingClientRect(), card=el.getBoundingClientRect();
+		return Math.abs(img.top-card.top-el.clientTop)<0.1 && Math.abs(img.height-el.clientHeight)<0.1;
+	}), 'The image must cover the inside of the thumbnail, including its top edge');
+	await screenshot.click();
+	assert.equal(await screenshot.getAttribute('aria-expanded'),'true');
+	assert.equal(await screenshot.locator('img').evaluate(el=>el.naturalWidth),960);
+	const noErrors = reviewSteps.getByText('No errors in the checks that ran.');
+	const lastCheck = reviewSteps.getByText('The code passed the checks that ran.');
+	await lastCheck.waitFor();
+	const result = await page.locator('#message-'+messageId+' [data-artifact-results]').elementHandle();
+	assert(await reviewSteps.evaluate((el, card) => !!(el.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING), result));
+	const actions = page.locator('#message-'+messageId+' .buttons');
+	await actions.waitFor();
+	{
+		const meter = page.locator('[data-token-usage-popup]');
+		await page.locator('[data-token-usage-trigger]').click();
+		await meter.getByText(/\/ 8\.2K/).waitFor();
+		const runtime = (phase, details = {}) => page.evaluate(detail => window.dispatchEvent(new CustomEvent('neveai:local-model-runtime',{detail})),
+			{operationId:'load-context',action:'load',modelId:model,phase,...details});
+		await runtime('start',{contextWindow:32768});
+		await meter.getByText(/\/ 32\.8K/).waitFor();
+		await runtime('success',{result:{n_ctx:16384}});
+		await meter.getByText(/\/ 16\.4K/).waitFor();
+		await runtime('start',{contextWindow:0});
+		await meter.getByText(/\/ 8\.2K/).waitFor();
+		await runtime('error');
+		await page.keyboard.press('Escape');
+	}
+	await page.locator('#messages-container').evaluate(async el => {
+		el.scrollTo({top:el.scrollHeight,behavior:'instant'});
+		await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+	});
+	const resultLines = async () => [(await noErrors.boundingBox()).y, (await lastCheck.boundingBox()).y];
+	const lineY = await resultLines();
+	const captureBounds = await screenshot.boundingBox();
+	const chatBounds = await page.locator('#messages-container').boundingBox();
+	await page.mouse.click(captureBounds.x + 30, (Math.max(captureBounds.y, chatBounds.y + 75) + captureBounds.y + captureBounds.height) / 2);
+	assert.equal(await screenshot.getAttribute('aria-expanded'),'false');
+	for (const delay of [0, 16, 32, 220]) {
+		if (delay) await page.waitForTimeout(delay);
+		const after = await resultLines();
+		assert(after.every((y, index) => Math.abs(y - lineY[index]) <= 2), 'Both result lines must stay in place');
+		assert.equal(after[1] - after[0], lineY[1] - lineY[0], 'The gap between the two result lines must remain identical');
+	}
+	const [stepsBox, actionsBox] = await Promise.all([reviewSteps.boundingBox(),actions.boundingBox()]);
+	assert(actionsBox.y - (stepsBox.y + stepsBox.height) >= 12, 'Review must leave room above the response actions');
 	await page.locator('[data-artifact-results] [data-artifact-open]').first().click();
 	const preview = page.locator('[data-artifact-preview]');
 	await preview.frameLocator('iframe').locator('#fail').click();
-	const repair = preview.getByRole('button',{name:/^(Send error|Enviar erro)$/});
-	await repair.waitFor();
-	// Exercise the real consumer; its first local save must contain this exact edit.
-	const [saved, completion] = await Promise.all([page.waitForRequest(req => {
-		if (!req.url().endsWith('/chats/'+freshId+'/snapshot')) return false;
-		return Object.values(req.postDataJSON().chat.history.messages).some(m => m.artifact_edit);
-	}), page.waitForResponse('**/api/chat/completions'), repair.click()]);
-	const turn = Object.values(saved.postDataJSON().chat.history.messages).find(m => m.artifact_edit);
-	assert.equal(turn.artifact_edit.message_id, messageId);
-	assert.equal(turn.artifact_edit.source, html);
-	assert.equal(turn.artifact_edit_preview_id, messageId + ':html');
-	assert(!('preview_files' in turn.artifact_edit));
-	assert.equal(completion.status(), 200);
-	const repairBody = completion.request().postDataJSON();
-	const sent = repairBody.artifact_edit;
-	assert(!('mode' in sent));
-	assert.deepEqual(sent.preview_files, [{path:'index.html',content:html},{path:'theme.css',content:'body{color:black}'}]);
-	assert.equal(sent.preview_entry, 'index.html');
-	assert.equal(sent.preview_target, 'index.html');
-	assert.equal(turn.content, 'Uncaught Error: '+diagnostic);
-	(await socket).send('42'+JSON.stringify(['events',{chat_id:freshId,message_id:repairBody.id,
-		data:{type:'chat:completion',data:{content:'Done.',done:true}}}]));
-	await page.locator('#message-'+repairBody.id).getByText('Done.',{exact:true}).waitFor();
+	await preview.getByRole('button',{name:'Copy',exact:true}).waitFor();
 	const close = page.locator('#artifacts-container').getByRole('button',{name:/^(Close|Fechar)$/});
 	if (await close.isVisible()) await close.click();
-	const card = page.locator('[data-artifact-results] .result').first();
-	await card.hover();
-	await card.locator('[data-artifact-edit]').click();
-	await page.locator('[data-artifact-edit-target]').waitFor();
+	await selectReasoning('End');
 	const instruction = 'Change only the primary button.';
 	await input.fill(instruction);
 	const [edited] = await Promise.all([page.waitForResponse('**/api/chat/completions'), input.press('Enter')]);
 	assert.equal(edited.status(), 200);
 	const body = edited.request().postDataJSON();
-	assert.deepEqual(body.features, {artifact_edit:true});
-	assert.deepEqual(body.messages, [{role:'user',content:instruction}]);
-	assert.deepEqual(body.artifact_edit, {name:sent.name,source:html,message_id:messageId,language:'html',mode:'edit',instruction,
-		preview_entry:sent.preview_entry,preview_target:sent.preview_target,preview_files:sent.preview_files});
+	assert.equal(body.messages.at(-1).content,instruction);
+	assert(!body.artifact_edit);
+	assert.deepEqual(body.coding_agent.target.preview_files,[{path:'index.html',content:html},{path:'theme.css',content:'body{color:black}'}]);
+	assert.equal(body.coding_agent.target.source,html);
+	assert(!JSON.stringify(body.messages).includes(fileId));
+	const sendUsage = (input_tokens, output_tokens, coding_inference_call) => flush.send('42'+JSON.stringify(['events',{
+		chat_id:freshId,message_id:body.id,
+		data:{type:'chat:completion',data:{model,usage:{input_tokens,output_tokens,total_tokens:input_tokens+output_tokens,
+			tokens_per_second:56,context_window:4096,coding_inference_call}}}
+	}]));
+	const flush = await socket;
+	sendUsage(300,50,1);
+	await page.locator('[data-token-usage-trigger]').click();
+	const meter = page.locator('[data-token-usage-popup]');
+	await meter.getByText(/350 \/ 4\.1K/).waitFor();
+	await meter.getByText('56',{exact:true}).waitFor();
+	await sendEvent('peer-reply', 'chat:completion', {model, usage:{input_tokens:200,output_tokens:50,total_tokens:250,context_window:4096}}, 'peer-chat');
+	await meter.getByText('Shared',{exact:true}).waitFor();
+	await sendEvent('peer-reply', 'chat:completion', {done:true}, 'peer-chat');
+	await meter.getByText('Shared',{exact:true}).waitFor({state:'hidden'});
+	sendUsage(300,120,1);
+	await meter.getByText(/420 \/ 4\.1K/).waitFor();
+	sendUsage(100,25,2);
+	await meter.getByText(/125 \/ 4\.1K/).waitFor();
+	await page.keyboard.press('Escape');
+	const fallbackLabel = 'The edit did not complete. The model will generate a new version for review.';
+	await sendEvent(body.id, 'status', {action:'artifact_edit', step:2, placement:'before_content', description:fallbackLabel, done:true, coding_phase:'fallback'});
+	const reply = page.locator('#message-'+body.id);
+	const fallbackSpinner = reply.locator('#response-content-container .orbiting-spheres');
+	await fallbackSpinner.waitFor();
+	const fallbackContent = reply.locator('#response-content-container');
+	const fallbackGap = await fallbackContent.evaluate(node => parseFloat(getComputedStyle(node).paddingTop));
+	assert(fallbackGap >= 8, 'The fallback spinner needs breathing room below the status');
+	await sendEvent(body.id,'chat:completion',{content:'<details type="reasoning" done="false">\n<summary>Thinking</summary>\n> Check the file\n</details>\n\n',done:false});
+	await fallbackSpinner.waitFor({state:'hidden'});
+	assert.equal(await fallbackContent.evaluate(node => parseFloat(getComputedStyle(node).paddingTop)),fallbackGap);
+	await sendEvent(body.id, 'chat:completion', {content:'Recovered.',done:false});
+	await fallbackSpinner.waitFor({state:'hidden'});
+	await sendEvent(body.id, 'status', {action:'artifact_edit', step:3, placement:'after_content', description:'Reviewing the generated code.', done:true});
+	await sendEvent(body.id, 'chat:completion', {content:'Recovered.',done:true});
+	await reply.getByText('Recovered.',{exact:true}).waitFor();
+	const groups = reply.locator('[data-project-agent-steps]');
+	assert.equal((await groups.first().innerText()).trim(),fallbackLabel);
+	assert.equal((await groups.last().innerText()).trim(),'Reviewing the generated code.');
+	await selectReasoning('Home');
+	await input.fill('Create a new sensor game.');
+	const [quick] = await Promise.all([page.waitForResponse('**/api/chat/completions'), input.press('Enter')]);
+	assert.equal(quick.request().postDataJSON().params.reasoning_mode, 'quick');
+	assert(!quick.request().postDataJSON().coding_agent);
+	await page.evaluate(async()=>(await import('/src/lib/i18n/index.ts')).changeLanguage('pt-BR'));
+	await page.route('**/api/tasks/stop/**', r=>r.fulfill({json:{status:true}}));
+	const stop = async () => {
+		await Promise.all([page.waitForResponse('**/api/tasks/stop/**'), page.getByRole('button',{name:'Parar',exact:true}).click()]);
+	};
+	const quickId=quick.request().postDataJSON().id;
+	await stop();
+	await page.locator('#message-'+quickId).getByText('Resposta interrompida.',{exact:true}).waitFor();
+	await input.fill('Verifique o contexto antes de responder.');
+	const [secondStop] = await Promise.all([page.waitForResponse('**/api/chat/completions'),input.press('Enter')]);
+	const compactId=secondStop.request().postDataJSON().id;
+	const stoppedCompaction=page.locator('#message-'+compactId);
+	await sendEvent(compactId,'status',{action:'context_compaction',done:false,hidden:false});
+	await stoppedCompaction.getByText('Compactando contexto',{exact:true}).waitFor();
+	await stop();
+	await stoppedCompaction.getByText('Compactação interrompida.',{exact:true}).waitFor();
+	await sendEvent(compactId,'status',{action:'context_compaction',done:true,hidden:true,interrupted:true});
+	await sendEvent(compactId,'chat:tasks:cancel',{interrupted:true});
+	assert.equal(await stoppedCompaction.getByText('Resposta interrompida.',{exact:true}).count(),0);
+	await stoppedCompaction.getByText('Compactação interrompida.',{exact:true}).waitFor();
+	console.log('PASS Stop before the first token and during context compaction');
+	await input.fill('Continue com o contexto compactado.');
+	const [transition] = await Promise.all([page.waitForResponse('**/api/chat/completions'),input.press('Enter')]);
+	const transitionId = transition.request().postDataJSON().id;
+	const compacting = page.locator('#message-'+transitionId).getByText('Compactando contexto',{exact:true});
+	await sendEvent(transitionId,'status',{action:'context_compaction',done:false,hidden:false});
+	await compacting.waitFor();
+	await page.locator('[data-token-usage-trigger]').click();
+	const speedLabel = meter.getByText('Tokens/s',{exact:true});
+	const inputRow = meter.getByText('Entrada',{exact:true}).locator('..');
+	await speedLabel.waitFor();
+	await meter.getByText('56',{exact:true}).waitFor();
+	const speedRow = await speedLabel.elementHandle();
+	await sendEvent(transitionId,'status',{action:'context_compaction',done:true,hidden:true});
+	await compacting.waitFor({state:'hidden'});
+	const speedValue = speedLabel.locator('..').locator('span').last();
+	for (const [input_tokens, timing, shown] of [
+		[73,{predicted_n:1,predicted_ms:0.001,predicted_per_second:0,tokens_per_second:0},'56'],
+		[86,{tokens_per_second:1_000_000},'56'],[90,{tokens_per_second:68},'68'],
+		[103,{output_tokens:1,eval_duration:1_000},'68']
+	]) {
+		await sendEvent(transitionId,'chat:completion',{model,usage:{input_tokens,...timing,context_window:4096}});
+		await inputRow.getByText(String(input_tokens),{exact:true}).waitFor();
+		assert(await speedRow.isVisible());
+		assert.equal(await speedValue.innerText(),shown);
+	}
+	await sendEvent(transitionId,'chat:completion',{content:'Resposta concluída.',done:true,usage:{input_tokens:104,output_tokens:40,context_window:4096}});
+	await page.locator('#message-'+transitionId).getByText('Resposta concluída.',{exact:true}).waitFor();
+	await inputRow.getByText('104',{exact:true}).waitFor();
+	assert(await speedRow.isVisible());
+	await meter.getByText('68',{exact:true}).waitFor();
+	console.log('PASS Tokens/s stays mounted through context compaction, partial usage and completion');
 	await page.close();
-	console.log('PASS repair and explicit edit of the first multi-file artifact without reopening the chat');
+	console.log('PASS review screenshots, shared token usage and automatic follow-up without reopening the chat');
 } finally {
 	await browser?.close();
 	await server.close();

@@ -22,7 +22,7 @@ try{
  });
  await page.route('**/llamacpp/models/load',route=>{
   const request=route.request().postDataJSON();
-  assert.equal(request.n_ctx,16384);assert.equal(request.cache_type,'q8_0');assert.equal(request.prioritize_gpu,true);assert(!request.mmproj_filename);
+  assert.equal(request.n_ctx,16384);assert.equal(request.cache_type,'q8_0');assert(!('prioritize_gpu' in request));assert(!request.mmproj_filename);
   return route.continue();
  });
  page.on('pageerror',error=>errors.push(error.message));
@@ -78,7 +78,7 @@ try{
  assert.deepEqual(errors,[]);
  const chatsAfter=await(await fetch(base+'/api/v1/chats/')).json();assert.deepEqual(chatsAfter,chatsBefore,'No saved chats may be changed');
  const loaded=await(await fetch(base+'/llamacpp/models/loaded')).json();
- const model=loaded.models.find(item=>item.id===data.model);assert.equal(model.n_ctx,16384);assert.equal(model.cache_type,'q8_0');assert.equal(model.prioritize_gpu,true);assert(!model.mmproj_filename);
+ const model=loaded.models.find(item=>item.id===data.model);assert.equal(model.n_ctx,16384);assert.equal(model.cache_type,'q8_0');assert(!('prioritize_gpu' in model));assert(!model.mmproj_filename);
  await fs.writeFile('logs/context-cache-live-results.json',JSON.stringify(records.map(({content,...value})=>({...value,characters:content?.length})),null,2));
 }catch(error){console.log('STATE',records.map(({content,...value})=>value));await page?.screenshot({path:'logs/context-cache-live-failed.png'});throw error}
 finally{

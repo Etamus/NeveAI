@@ -2,15 +2,12 @@
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import fileSaver from 'file-saver';
-	const { saveAs } = fileSaver;
 
 	import { toast } from 'svelte-sonner';
 
 	import { selectedFolder } from '$lib/stores';
 
 	import { deleteFolderById, getFolderById, updateFolderById } from '$lib/apis/folders';
-	import { getChatsByFolderId } from '$lib/apis/chats';
 
 	import FolderModal from '$lib/components/layout/Sidebar/Folders/FolderModal.svelte';
 
@@ -82,21 +79,6 @@
 		}
 	};
 
-	const exportHandler = async () => {
-		const chats = await getChatsByFolderId(localStorage.token, folder.id).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-		if (!chats) {
-			return;
-		}
-
-		const blob = new Blob([JSON.stringify(chats)], {
-			type: 'application/json'
-		});
-
-		saveAs(blob, `folder-${folder.name}-export-${Date.now()}.json`);
-	};
 </script>
 
 {#if folder}

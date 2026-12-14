@@ -65,6 +65,10 @@
 		<script>
 			// On page load or when changing themes, best to add inline in `head` to avoid FOUC
 			(() => {
+				try {
+					const scale = Number(localStorage.getItem('neveai.text-scale'));
+					if (scale >= 0.5 && scale <= 3) document.documentElement.style.setProperty('--app-text-scale', String(scale));
+				} catch {}
 				const metaThemeColorTag = document.querySelector('meta[name="theme-color"]');
 				const prefersDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches;
 

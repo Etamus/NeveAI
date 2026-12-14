@@ -1,3 +1,5 @@
+import { carryUsageSpeed } from './chatUsage';
+
 // Socket completions contain cumulative text, whereas the DB normally only saves
 // the finished reply. Keep one checkpoint per in-flight reply across SPA navigation.
 type Reply = {
@@ -37,7 +39,7 @@ export function captureLiveReply(event: any) {
 	if (type !== 'chat:completion' && type !== 'chat:tasks:cancel') return;
 	const old = replies.get(id);
 	const done = data.done === true || type === 'chat:tasks:cancel';
-	if (typeof data.content !== 'string' && !done && old?.chatId !== chatId) return;
+	if (typeof data.content !== 'string' && !data.usage && !done && old?.chatId !== chatId) return;
 	let next = {chatId} as Reply;
 	if (old?.chatId === chatId) {
 		if (!old.done) next = old;
@@ -47,7 +49,7 @@ export function captureLiveReply(event: any) {
 	next.done = done;
 	if (typeof data.content === 'string') next.content = data.content;
 	if (data.output) next.output = data.output;
-	if (data.usage) next.usage = data.usage;
+	if (data.usage) next.usage = carryUsageSpeed(next.usage, data.usage);
 	if (data.finish_reason) next.finish_reason = data.finish_reason;
 	if (type === 'chat:tasks:cancel' && data.interrupted) next.generationInterrupted = true;
 	replies.delete(id);
@@ -75,6 +77,7 @@ export function restoreLiveReply(chatId: string, message: any, readStarted: numb
 	if (!reply.done && reply.content !== undefined && message.content?.length > reply.content.length && message.content.startsWith(reply.content) &&
 		reply.updated < readStarted) return;
 	const {chatId: _, updated, ...patch} = reply;
+	if (patch.usage) patch.usage = carryUsageSpeed(message.usage, patch.usage);
 	Object.assign(message, patch);
 }
 

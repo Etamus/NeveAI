@@ -31,7 +31,6 @@
 
 	export let setInputText: Function = () => {};
 	export let updateChat: Function;
-	export let editMessage: Function;
 	export let saveMessage: Function;
 	export let rateMessage: Function;
 	export let actionMessage: Function;
@@ -306,7 +305,6 @@
 									showNextMessage={() => showNextMessage(selectedModelIdx)}
 									{setInputText}
 									{updateChat}
-									{editMessage}
 									{saveMessage}
 									{rateMessage}
 									{deleteMessage}
@@ -362,7 +360,6 @@
 										showNextMessage={() => showNextMessage(modelIdx)}
 										{setInputText}
 										{updateChat}
-										{editMessage}
 										{saveMessage}
 										{rateMessage}
 										{deleteMessage}

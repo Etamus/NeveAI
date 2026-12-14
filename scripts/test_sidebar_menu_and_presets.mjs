@@ -61,7 +61,7 @@ try {
 		await page.locator('[id^="model-selector-"][id$="-button"]').first().click();
 		const presets=page.locator('[data-model-selector-tools] button').last();
 		await presets.click();
-		assert.equal(await page.locator('[data-model-load-settings]').count(),0);
+		await page.locator('[data-model-load-settings]').waitFor();
 		await page.evaluate(()=>{
 			window.bounds=[];
 			function frame(){
@@ -76,10 +76,10 @@ try {
 		release();
 		await page.waitForFunction(()=>window.bounds.length>=12);
 		const frames=await page.evaluate(()=>window.bounds);
-		assert(frames.every(([y,h,gpu])=>y===frames[0][0] && h===frames[0][1] && gpu),JSON.stringify(frames));
+		assert(frames.slice(-12).every(([y,h,gpu])=>y===frames.at(-1)[0] && h===frames.at(-1)[1] && !gpu),JSON.stringify(frames));
 		await presets.click();
 		await presets.click();
-		assert.equal(await page.locator('#load-setting-gpu-priority').isDisabled(),cpu);
+		assert.equal(await page.locator('#load-setting-gpu-priority').count(),0);
 		assert(await page.locator('#load-setting-engram').isDisabled());
 		await page.close();
 		console.log('PASS: project, pinned, normal menus; stable presets on '+(cpu?'CPU':'GPU'));

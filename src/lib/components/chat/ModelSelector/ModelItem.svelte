@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
 
 	import { getContext } from 'svelte';
 
@@ -7,7 +6,6 @@
 	import { NEVEAI_API_BASE_URL } from '$lib/constants';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import { copyToClipboard } from '$lib/utils';
 	import CheckCircle from '$lib/components/icons/CheckCircle.svelte';
 	import UnloadModel from '$lib/components/icons/UnloadModel.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -50,16 +48,6 @@
 		return `${NEVEAI_API_BASE_URL}/models/model/profile/image?${params.toString()}`;
 	};
 
-	const copyLinkHandler = async (model) => {
-		const baseUrl = window.location.origin;
-		const res = await copyToClipboard(`${baseUrl}/?model=${encodeURIComponent(model.id)}`);
-
-		if (res) {
-			toast.success($i18n.t('Copied link to clipboard'));
-		} else {
-			toast.error($i18n.t('Failed to copy link'));
-		}
-	};
 </script>
 
 <button

@@ -172,6 +172,8 @@ class StreamingBatchTests(ReasoningStreamTests):
             add_message_files_by_id_and_message_id=lambda *args: args[-1],
         )
         self.scope["normalize_usage"] = lambda usage: usage
+        from neveai.utils.response import carry_usage_speed
+        self.scope["carry_usage_speed"] = carry_usage_speed
         load_nodes("backend/neveai/utils/guided_learning.py", {"finish_guided_learning"}, self.scope)
         self.scope["_split_tool_calls"] = lambda calls: calls
         load_nodes("backend/neveai/utils/middleware.py", {

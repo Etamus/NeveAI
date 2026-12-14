@@ -1,7 +1,7 @@
 import { getCodeBlockContents, createMessagesList } from '$lib/utils';
 import { isProjectAgentTurn, ownedArtifactEdit } from './chatIntegration';
-import { previewEditTarget, type ArtifactEditTarget } from './artifactEditRequest';
-import { artifactFiles, artifactEntry, visibleArtifactSource, type ArtifactFile } from './artifacts/project';
+import { explicitEditFilename, maxEditFileBytes, previewEditTarget, type ArtifactEditTarget } from './artifactEditRequest';
+import { artifactFiles, artifactEntry, normalizeArtifactPath, visibleArtifactSource, type ArtifactFile } from './artifacts/project';
 
 export type ArtifactResult = {
 	id: string;
@@ -14,6 +14,7 @@ export type ArtifactResult = {
 	files?: ArtifactFile[];
 	entry?: string;
 	live?: boolean;
+	projectDownloadName?: string;
 	generatedFile?: { message_id: string; id: string; path?: string; mime?: string; displayName?: string };
 };
 
@@ -57,8 +58,35 @@ export function revisionDisplayName(history: any, reply: any, file: any): string
 		? sourceTitle(target.source) || file.name : file.name;
 }
 
+export function projectRevisionDownloadName(file: any): string | undefined {
+	const project = file?.coding_project;
+	if (file?.source !== 'artifact-edit' || project?.bundled !== true || !/\.html?$/i.test(project.entry ?? '')) return;
+	try {
+		const entry = normalizeArtifactPath(project.entry);
+		return /\.html?$/i.test(file.name) ? file.name : entry.split('/').at(-1);
+	} catch { return undefined; }
+}
+
 export function generatedPreviewPlan(history: any, reply: any, file: any) {
 	if (!file?.generated || file.source !== 'artifact-edit' || !file.id || !file.name) return;
+	const savedProject = file.coding_project;
+	if (savedProject && Array.isArray(savedProject.siblings) && savedProject.siblings.length <= 64) {
+		try {
+			const entry = normalizeArtifactPath(savedProject.entry);
+			const target = normalizeArtifactPath(savedProject.target);
+			const files: ArtifactFile[] = savedProject.siblings.map(({path,content}: {path:string;content:string}) => {
+				const normalized=normalizeArtifactPath(path);
+				return {path:normalized, language:normalized.split('.').at(-1)!.replace(/^htm$/,'html'), content};
+			});
+			if (target === entry || files.some(part=>part.path===entry)) return (source: string): ArtifactResult => ({
+				id:reply.id + ':file:' + file.id, type:'iframe', filename:file.name, entry,
+				projectDownloadName:projectRevisionDownloadName(file),
+				content:target === entry ? source : files.find(part=>part.path===entry)!.content,
+				files:[...files,{path:target, language:target.split('.').at(-1)!.replace(/^htm$/,'html'),content:source}],
+				generatedFile:{message_id:reply.id,id:file.id,path:target,mime:file.content_type,displayName:revisionDisplayName(history,reply,file)}
+			});
+		} catch { /* Malformed old file metadata cannot supply a preview. */ }
+	}
 	const project = revisionProject(history, reply, file);
 	const svg = /\.svg$/i.test(file.name) || file.content_type === 'image/svg+xml';
 	if (!project && !svg && !/\.html?$/i.test(file.name) && file.content_type?.split(';')[0] !== 'text/html') return;
@@ -79,7 +107,58 @@ export function artifactDisplayName(item: ArtifactResult) {
 	return title || item.entry || item.filename;
 }
 
+export function savedArtifactChoices(history: any, loaded: ReadonlySet<string>) {
+	const choices: { id: string; name: string; fileId: string; filename: string; read: (source: string) => ArtifactResult }[] = [];
+	for (const reply of createMessagesList(history, history.currentId)) {
+		if (reply.role !== 'assistant' || !reply.files?.length || isProjectAgentTurn(history.messages[reply.parentId], reply)) continue;
+		for (const file of reply.files) {
+			const id = reply.id + ':file:' + file.id;
+			if (loaded.has(id)) continue;
+			const read = generatedPreviewPlan(history, reply, file);
+			if (read) choices.push({ id, name: revisionDisplayName(history, reply, file) ?? file.name, fileId: file.id, filename: file.name, read });
+		}
+	}
+	return choices;
+}
+
 export const artifactFormat = (item: ArtifactResult) => item.type === 'svg' ? 'SVG' : 'HTML';
+
+function incompleteCodingRecovery(reply: any) {
+	return reply.statusHistory?.some((status: any) => status.action === 'artifact_edit' && (
+		status.coding_phase === 'incomplete_recovery' ||
+		// Older conversations only stored a localized description.
+		status.description === 'A resposta n\u00e3o trouxe uma vers\u00e3o completa do arquivo para verificar.' ||
+		status.description === 'The answer did not include a complete version of the file to verify.'
+	));
+}
+
+export function latestCodingRevision(history: any, parentId: string | null) {
+	if (!parentId) return null;
+	const branch = createMessagesList(history, parentId);
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const reply = branch[i];
+		if (reply.role !== 'assistant' || reply.done === false || reply.error) continue;
+		const saved = reply.files?.findLast((file: any) => file.generated && file.source === 'artifact-edit' &&
+			typeof file.id === 'string' && explicitEditFilename(file.name) && !(file.size > maxEditFileBytes));
+		if (saved) return {name:saved.name, file_id:saved.id, message_id:reply.id};
+		if (incompleteCodingRecovery(reply)) continue;
+		const item = messageArtifacts(history, reply).findLast(a => explicitEditFilename(previewEditTarget(a, reply.id).name));
+		if (item) {
+			const target = previewEditTarget(item, reply.id);
+			if (new Blob([target.source]).size <= maxEditFileBytes) return {
+				...target,
+				...editPreviewContext(history, { parentId, artifact_edit_preview_id:item.id }, target)
+			};
+		}
+		const code = getCodeBlockContents(String(reply.content || '')).codeBlocks.findLast(b =>
+			/^(?:javascript|js|mjs|cjs|jsx|typescript|ts|tsx|css|svg)$/i.test(b.lang) && b.code.trim());
+		if (code && new Blob([code.code]).size <= maxEditFileBytes) {
+			const language = ({javascript:'js',typescript:'ts'} as Record<string,string>)[code.lang] ?? code.lang;
+			return {name:'code.'+language, source:code.code, language, message_id:reply.id};
+		}
+	}
+	return null;
+}
 
 // Rebuild the selected preview for this request only. History stores its ID, not its sibling files.
 export function editPreviewContext(history: any, turn: any, target: ArtifactEditTarget) {

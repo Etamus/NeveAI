@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import fnmatch
-import hashlib
 import io
 import json
 import logging
@@ -264,19 +263,6 @@ async def _prepare_reference_images(
         raise
 
 
-def _fit_init_image_dimensions(init_image: _InitImage, max_width: int, max_height: int, max_size: int = MAX_IMAGE_WIDTH) -> tuple[int, int]:
-    max_width = _align_image_dim(max_width, max_size, max_size)
-    max_height = _align_image_dim(max_height, max_size, max_size)
-
-    if init_image.width <= 0 or init_image.height <= 0:
-        return max_width, max_height
-
-    scale = min(max_width / init_image.width, max_height / init_image.height)
-    width = int(init_image.width * scale)
-    height = int(init_image.height * scale)
-    width = max(256, min(max_width, (width // 16) * 16))
-    height = max(256, min(max_height, (height // 16) * 16))
-    return width, height
 
 
 
@@ -390,12 +376,6 @@ class _NativeImageResources:
     llm_vision: Optional[Path] = None
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(4 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 

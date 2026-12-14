@@ -7,9 +7,7 @@
 	import { v4 as uuidv4 } from 'uuid';
 
 	import { onMount, tick, getContext } from 'svelte';
-	import { artifactContents, showControls, showCallOverlay, showArtifacts, showEmbeds, showFileNavPath, selectedTerminalId } from '$lib/stores';
-	import { artifactOwnerId, ownsGeneratedPreview, type ArtifactResult } from '$lib/utils/artifactResults';
-	import { requestArtifactEdit, type ArtifactEditTarget } from '$lib/utils/artifactEditRequest';
+	import { showControls, showCallOverlay, showArtifacts, showEmbeds, showFileNavPath, selectedTerminalId } from '$lib/stores';
 
 	import { uploadFile } from '$lib/apis/files';
 	import { toast } from 'svelte-sonner';
@@ -31,7 +29,6 @@
 
 	export let eventTarget: EventTarget;
 	export let submitPrompt: Function;
-	export let artifactRepairReady = false;
 	export let stopResponse: Function;
 	export let showMessage: Function;
 	export let files;
@@ -55,19 +52,6 @@
 	}
 
 	$: hasMessages = history?.messages && Object.keys(history.messages).length > 0;
-
-	$: tip = history?.messages?.[history.currentId];
-	$: canSendRepair = artifactRepairReady && chatId && tip?.role === 'assistant' && tip.done !== false;
-	const sendArtifactRepair = (source: ArtifactResult, diagnostic: string, target: ArtifactEditTarget) => {
-		const owner = history?.messages?.[artifactOwnerId(source)];
-		if (
-			!canSendRepair || owner?.role !== 'assistant' || owner.done === false ||
-			(source.generatedFile ? !ownsGeneratedPreview(owner, source) : source.id !== `${owner.id}:html`) ||
-			!$artifactContents?.some(item => item.id === source.id)
-		) return;
-
-		if (target.message_id === owner.id) requestArtifactEdit(diagnostic, target, source.id);
-	};
 
 	const getPaneBounds = (containerWidth: number) => {
 		const min = Math.floor((CONTROLS_MIN_WIDTH_PX / containerWidth) * 100);
@@ -318,7 +302,7 @@
 				{:else if $showEmbeds}
 					<Embeds />
 				{:else if $showArtifacts}
-					{#key chatId}<Artifacts sendRepair={sendArtifactRepair} repairEnabled={!!canSendRepair} />{/key}
+					{#key chatId}<Artifacts {history} />{/key}
 				{:else if showFilesTab}
 					<!-- Files panel -->
 					<div class="flex flex-col h-full min-h-0">
@@ -413,7 +397,7 @@
 					{:else if $showEmbeds}
 						<Embeds overlay={dragged} />
 					{:else if $showArtifacts}
-						{#key chatId}<Artifacts overlay={dragged} sendRepair={sendArtifactRepair} repairEnabled={!!canSendRepair} />{/key}
+						{#key chatId}<Artifacts {history} overlay={dragged} />{/key}
 					{:else if showFilesTab}
 						<!-- Files panel -->
 						<div class="flex flex-col h-full min-h-0">

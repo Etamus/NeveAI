@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { getConversationArtifacts } from './artifactResults';
-import { ownedArtifactEdit, validSelection, integrationSelection, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures } from './chatIntegration';
+import { artifactEditTarget, ownedArtifactEdit, validSelection, integrationSelection, projectAgentTargetsAllowed, replaySelection, snapshotRequestFeatures } from './chatIntegration';
 import { interruptedIntegrationStatus } from './chatInterruption';
 import { getIntegrationSuggestions } from './integrationSuggestions';
 import { projectAgentOutput } from './projectAgentOutput';
-import { mergeProjectSteps, visibleProjectSteps } from './projectAgentSteps';
+import { mergeProjectSteps, splitCodingReviewStatuses, visibleProjectSteps } from './projectAgentSteps';
 
 const local = { id: 'local/one', owned_by: 'llamacpp', connection_type: 'local' };
 const preset = { ...local, id: 'preset', info: { base_model_id: local.id } };
 const remote = { id: 'local/remote', owned_by: 'openai', info: { base_model_id: local.id } };
 const terminal = { native: 'project_agent', tools: [] };
 const none = integrationSelection({});
+
+it('keeps a failed first edit above the new answer and its review after the answer', () => {
+	const failed = {action:'artifact_edit', step:3, description:'Initial edit failed.', placement:'before_content'};
+	const review = {action:'artifact_edit', step:4, description:'Reviewing the generated code.', placement:'after_content'};
+	const checked = {...review, step:5, description:'The browser check passed.'};
+	expect(splitCodingReviewStatuses(mergeProjectSteps([failed], [review, checked]))).toEqual({before:[failed], after:[review, checked]});
+	expect(splitCodingReviewStatuses([{...review, placement:undefined}, {...checked, placement:undefined}]).after).toHaveLength(2);
+});
 
 describe('Terminal', () => {
 	it('collapses historical edit retry suffixes without modifying stored events', () => {
@@ -47,6 +55,20 @@ describe('Terminal', () => {
 		expect(ownedArtifactEdit(parent)).toEqual(target);
 		for (const other of [{...parent,id:'branch'},{...parent,role:'assistant'},{...parent,artifact_edit_owner:null},
 			{parentId:'edit'}, {role:'user',artifact_edit:true}]) expect(ownedArtifactEdit(other)).toBeUndefined();
+	});
+
+	it('reads legacy creation metadata without restoring browser telemetry', () => {
+		const create = {name:'index.html', source:'', message_id:'new', workbench:true, mode:'create', instruction:'Make a web game'};
+		expect(artifactEditTarget(create)).toMatchObject(create);
+		expect(artifactEditTarget({...create,workbench:false})).toBeUndefined();
+		expect(artifactEditTarget({...create,source:'<p>Overwrite</p>'})).toBeUndefined();
+		const repair = {name:'index.html',source:'<p>Test</p>',message_id:'existing',replay:[
+			{action:'click',selector:'#play',value:'do not save'},
+			{action:'escape',selector:'body'}
+		]};
+		expect(artifactEditTarget(repair)).not.toHaveProperty('replay');
+		expect(artifactEditTarget({...repair,workbench:true})).not.toHaveProperty('replay');
+		expect(artifactEditTarget({...repair,workbench:true,replay:[{action:'fill',selector:'input'}]})).not.toHaveProperty('replay');
 	});
 
 	it('retains distinct steps with repeated text across snapshots and interruptions', () => {

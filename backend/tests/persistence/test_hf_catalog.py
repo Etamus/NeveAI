@@ -302,6 +302,9 @@ def test_cancel_during_stalled_transfer_does_not_wait_for_network(tmp_path, monk
 
 def test_pause_keeps_bytes_and_resume_uses_range(tmp_path, monkeypatch):
     rt = fake_runtime(tmp_path); monkeypatch.setattr(api, 'runtime', lambda: rt)
+    async def reject_xet(*args):
+        pytest.fail('Pauseable downloads must use a contiguous HTTP partial.')
+    rt._xet_download_file = reject_xet
     data = DATA + bytes(2 * 1024 * 1024)
     item = file(data=data)
     client = httpx.AsyncClient
@@ -320,7 +323,7 @@ def test_pause_keeps_bytes_and_resume_uses_range(tmp_path, monkeypatch):
     destination = rt.MODELS_DIR / 'Model.gguf'
     app = SimpleNamespace(state=SimpleNamespace(BASE_MODELS=None))
     async def run():
-        rt._set_task('pause', status='queued')
+        rt._set_task('pause', status='queued', resumable_http=True)
         task = asyncio.create_task(api.run_download('pause','Team/Repo',[(item,destination)],app,'selection'))
         await started.wait()
         rt._set_task('pause', pause_requested=True, cancel_requested=True)
@@ -328,7 +331,9 @@ def test_pause_keeps_bytes_and_resume_uses_range(tmp_path, monkeypatch):
         await asyncio.wait_for(task, 2)
         assert rt.tasks['pause']['status'] == 'paused' and not destination.exists()
         assert next((rt.MODELS_DIR / '.hf-downloads').rglob('*.part')).stat().st_size == 1048576
-        rt._set_task('resume', status='queued')
+        assert rt.tasks['pause']['downloaded'] == 1048576
+        assert rt.tasks['pause']['progress'] == 1048576 / len(data)
+        rt._set_task('resume', status='queued', resumable_http=True)
         await api.run_download('resume','Team/Repo',[(item,destination)],app,'selection')
         assert rt.tasks['resume']['status'] == 'completed' and destination.read_bytes() == data
     asyncio.run(run())

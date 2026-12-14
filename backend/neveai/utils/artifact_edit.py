@@ -1,8 +1,11 @@
-"""Single-file corrections, isolated from regular chat and from the original file."""
+"""Code revisions, isolated from regular chat and from the original files."""
 import asyncio
+import base64
 import contextlib
 import hashlib
+import io
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -14,17 +17,22 @@ from pathlib import Path
 from uuid import uuid4
 
 from neveai.utils.project_agent_usage import project_call_usage
-from neveai.utils.project_agent_stream import TaskClock, completion_stream
+from neveai.utils.project_agent_stream import AgentContextLimit, TaskClock, completion_stream
+from neveai.utils.response import carry_usage_speed
+from neveai.utils.shared_context import SharedContextReading
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / "backend" / "project_agent"
 MAX_SOURCE = 4 * 1024 * 1024
+MAX_SCREENSHOT = 3 * 1024 * 1024
 MAX_PACKET = 32 * 1024 * 1024
-TOKEN_LIMIT = 65536
+MIN_TASK_TOKENS = 131072
+MAX_TASK_TOKENS = 524288
 IDLE_LIMIT = 480
 TASK_LIMIT = 45 * 60
 SANDBOX_CPU_SECONDS = 480
 RESERVED_BASENAMES = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}
+log = logging.getLogger(__name__)
 
 
 class EditError(ValueError):
@@ -72,6 +80,8 @@ def revision_identity(name, source):
 
 
 def edit_target(target):
+    if isinstance(target, dict) and target.get("mode") == "create":
+        raise EditError("Para criar um artefato novo, envie o pedido no chat.")
     if not isinstance(target, dict):
         raise EditError("Arquivo para edição ausente.")
     name, source = target.get("name"), target.get("source")
@@ -84,31 +94,14 @@ def edit_target(target):
     return name, source
 
 
-def repair_evidence(target, content):
-    if target.get("mode") == "edit":
-        instruction = target.get("instruction", content)
-        if not isinstance(instruction, str) or not instruction.strip() or len(instruction.encode()) > 16384:
-            raise EditError("Descreva a alteração em até 16 KiB.")
-        if Path(target.get("name", "")).suffix.lower() not in {
-                ".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svg", ".json"}:
-            raise EditError("Selecione um arquivo de código compatível para editar.")
-        return {"mode": "edit", "instruction": instruction}
-    raw = target.get("diagnostic", content)
-    if "diagnostic" not in target and isinstance(raw, list):
-        raw = "\n".join(item["text"] for item in raw if isinstance(item, dict)
-                        and item.get("type") in {"text", "input_text"} and isinstance(item.get("text"), str))
-    if not isinstance(raw, str) or not raw.strip() or len(raw.encode("utf-8")) > 16384:
-        raise EditError("Diagnóstico da prévia ausente ou longo demais.")
-
-    symbols = []
-    frames = target.get("stack_symbols")
-    if isinstance(frames, list):
-        for name in frames[:4]:
-            if (isinstance(name, str) and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]{0,79}", name)
-                    and name not in symbols and re.search(r"(?<![A-Za-z0-9_$])" + re.escape(name)
-                                                         + r"(?![A-Za-z0-9_$])", target["source"])):
-                symbols.append(name)
-    return {"diagnostic": raw, **({"stack_symbols": symbols} if symbols else {})}
+def edit_instruction(target):
+    instruction = target.get("instruction")
+    if target.get("mode") != "edit" or not isinstance(instruction, str) or not instruction.strip() or len(instruction.encode()) > 16384:
+        raise EditError("Descreva a alteração em até 16 KiB.")
+    if Path(target["name"]).suffix.lower() not in {
+            ".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svg", ".json"}:
+        raise EditError("Selecione um arquivo de código compatível para editar.")
+    return {"mode": "edit", "instruction": instruction}
 
 
 def preview_context(target):
@@ -170,6 +163,29 @@ def save_output(data, name, mime, source, user_id, chat_id, **extra):
             "content_type": mime, "generated": True, "url": f"/api/v1/files/{fid}/content"}
 
 
+def screenshot_reference(value, user_id, chat_id):
+    from PIL import Image
+
+    if not isinstance(value, dict) or value.get("mimeType") != "image/png":
+        return None
+    encoded = value.get("base64")
+    if not isinstance(encoded, str) or len(encoded) > MAX_SCREENSHOT * 4 // 3:
+        return None
+    png = base64.b64decode(encoded, validate=True)
+    if len(png) < 33 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[16:24] != b"\x00\x00\x03\xc0\x00\x00\x02\x80":
+        return None
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as frame:
+        out = io.BytesIO()
+        frame.convert("RGB").save(out, format="WEBP", quality=80)
+    image = out.getvalue()
+    if not image or len(image) > 512 * 1024:
+        return None
+    if chat_id.startswith("local:"):
+        return {"inline": base64.b64encode(image).decode("ascii")}
+    file = save_output(image, "browser-check.webp", "image/webp", "coding-check-screenshot", user_id, chat_id)
+    return {"file_id": file["id"]}
+
+
 def _job(pid):
     import win32api
     import win32job
@@ -225,7 +241,10 @@ async def _worker(start, infer, step, node, scratch):
                 raise EditError("O processo de edição parou antes de concluir.")
             event = json.loads(line)
             if event.get("type") == "step":
-                await step(str(event["text"])[:320])
+                if event.get("screenshot") is not None:
+                    await step(str(event["text"])[:320], screenshot=event["screenshot"])
+                else:
+                    await step(str(event["text"])[:320])
             elif event.get("type") == "inference":
                 calls += 1
                 import httpx
@@ -264,7 +283,94 @@ def edit_language(variables, accept_language):
     return "pt-BR"
 
 
-async def edit_completion(request, form, metadata, model_id, user_id, background):
+def coding_language(request, metadata):
+    return edit_language({"{{USER_LANGUAGE}}": metadata["coding_language"]} if metadata.get("coding_language")
+                         else metadata.get("variables"), request.headers.get("accept-language", ""))
+
+
+async def emit_coding_step(metadata, description, done=True, *, reviewing=False, screenshot=None, emitter=None, coding_phase=None):
+    if not metadata.get("chat_id") or not metadata.get("message_id"):
+        return
+    if emitter is None:
+        from neveai.socket.main import get_event_emitter
+        emitter = get_event_emitter(metadata)
+    if not emitter:
+        return
+    seq = metadata["coding_step"] = metadata.get("coding_step", 0) + 1
+    data = {"action": "artifact_edit", "step": seq, "description": description, "done": done,
+            "placement": "after_content" if reviewing else "before_content"}
+    if coding_phase:
+        data["coding_phase"] = coding_phase
+    if screenshot:
+        data["screenshot"] = screenshot
+    try:
+        await emitter({"type": "status", "data": data})
+    except Exception:
+        log.warning("Could not report coding agent status", exc_info=True)
+
+
+def coding_task_budget(context_window):
+    return max(MIN_TASK_TOKENS, min(context_window * 8, MAX_TASK_TOKENS))
+
+
+def coding_limit_kind(cap, context_room, budget_room):
+    if cap == context_room or context_room <= 0:
+        return "context"
+    if cap == budget_room or budget_room <= 0:
+        return "budget"
+    return None
+
+
+def coding_budget_charge(data, prompt_tokens, output_cap):
+    usage = data.get("usage") or {}
+    prompt = usage.get("prompt_tokens")
+    prompt = max(prompt_tokens, prompt) if type(prompt) is int else prompt_tokens
+    details = usage.get("prompt_tokens_details") or {}
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    timings = data.get("timings") or {}
+    if cached is None:
+        fresh, cache_count = timings.get("prompt_n"), timings.get("cache_n")
+        if type(fresh) is type(cache_count) is int and fresh >= 0 and fresh + cache_count == prompt:
+            cached = cache_count
+    cached = cached if type(cached) is int and 0 <= cached <= prompt else 0
+    output = usage.get("completion_tokens", timings.get("predicted_n"))
+    output = output if type(output) is int and output >= 0 else output_cap
+    return prompt - cached + output
+
+
+def revision_parts(start, result, source):
+    """Only accept changed siblings already admitted to this workspace."""
+    files = start.get("preview_files", {})
+    selected = start.get("preview_target")
+    changes = result.get("files", {})
+    if not isinstance(changes, dict) or not all(path in files and path != selected and isinstance(text, str)
+            and text != files[path] and "\x00" not in text and text.strip() for path, text in changes.items()):
+        raise EditError("A edição retornou arquivos inválidos.")
+    size = len(source.encode("utf-8"))
+    parts = []
+    for path, previous in files.items():
+        if path != selected:
+            text = changes.get(path, previous)
+            size += len(text.encode("utf-8"))
+            parts.append({"path": path, "content": text})
+    if size > MAX_SOURCE:
+        raise EditError("A prévia excede 4 MiB.")
+    return parts, bool(changes)
+
+
+def saved_browser_checks(value):
+    if not isinstance(value, list):
+        return []
+    result = []
+    for entry in value[-3:]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("checks"), list) or not 1 <= len(entry["checks"]) <= 16:
+            continue
+        if all(isinstance(check, dict) for check in entry["checks"]) and len(json.dumps(entry, ensure_ascii=True)) <= 8192:
+            result.append(entry)
+    return result
+
+
+async def edit_completion(request, form, metadata, model_id, user_id, background, *, reviewing=False):
     import httpx
     from neveai.routers.llamacpp import model_manager
     from neveai.socket.main import get_event_emitter
@@ -272,31 +378,59 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
     port = model_manager._ports.get(model_id)
     if not info or not port or not model_manager.is_model_loaded(model_id):
         raise EditError("Selecione e carregue uma LLM local para usar o editor.")
-    messages = form.get("messages") or []
-    last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
-    lang = edit_language(metadata.get("variables"), request.headers.get("accept-language", ""))
+    lang = coding_language(request, metadata)
     pt = lang == "pt-BR"
     name, source = edit_target(form.get("artifact_edit"))
-    evidence = repair_evidence(form["artifact_edit"], last.get("content", ""))
+    target = form["artifact_edit"]
+    applying_guidance = reviewing and bool(target.get("apply_guidance"))
+    evidence = ({"mode":"edit" if applying_guidance else "review", "instruction":target["instruction"]}
+                if reviewing else edit_instruction(target))
     chat_id = metadata.get("chat_id")
     emitter = get_event_emitter(metadata) if chat_id and metadata.get("message_id") else None
-    seq = 0
-    async def step(text, done=False):
-        nonlocal seq
-        seq += 1
+    async def step(text, done=False, *, screenshot=None):
         if emitter:
-            await emitter({"type":"status","data":{"action":"artifact_edit","step":seq,"description":text,"done":done}})
+            reference = None
+            if screenshot is not None and metadata.get("coding_screenshots", 0) < 2:
+                try:
+                    reference = await asyncio.to_thread(screenshot_reference, screenshot, user_id, chat_id)
+                    if reference:
+                        metadata["coding_screenshots"] = metadata.get("coding_screenshots", 0) + 1
+                except Exception:
+                    log.warning("Could not attach the browser check screenshot", exc_info=True)
+            await emit_coding_step(metadata, text, done or bool(reference), reviewing=reviewing,
+                                   screenshot=reference, emitter=emitter)
+
+    limit_kind = None
+    context_notice = ("A resposta atingiu o limite de tokens antes de terminar." if pt
+                      else "The response reached the token limit before finishing.")
+
+    async def report_limit():
+        kind = (result or {}).get("limit") or limit_kind
+        if kind == "context":
+            await step(context_notice, True)
+        elif kind == "budget":
+            await step(("A revisão atingiu o limite de tokens." if pt else "The review reached its token limit.") if reviewing
+                       else ("A edição atingiu o limite de tokens." if pt else "The edit reached its token limit."), True)
+
+    async def report_failure():
+        await step(("O código original foi preservado." if pt else "The original code was preserved.") if reviewing
+                   else ("A edição não foi concluída. O arquivo original foi preservado." if pt
+                         else "The edit did not complete. The original file was preserved."), True)
+        await report_limit()
+
     result = None
     # Aggregate usage across turns, not the capacity of one prompt or a generation target.
-    task_budget = max(TOKEN_LIMIT, min(info.n_ctx * 4, 262144))
+    task_budget = coding_task_budget(info.n_ctx)
     remaining = task_budget
     last_usage = None
+    inference_call = metadata.get("coding_inference_call", 0)
     control = await model_manager.get_reasoning_control(model_id)
     clock = TaskClock(IDLE_LIMIT, TASK_LIMIT)
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False,
                                  timeout=httpx.Timeout(IDLE_LIMIT, connect=5)) as client:
         async def infer(body):
-            nonlocal remaining, last_usage
+            nonlocal remaining, last_usage, inference_call, limit_kind
+            limit_kind = None
             if not model_manager.is_model_loaded(model_id) or model_manager._ports.get(model_id) != port:
                 raise EditError("O modelo selecionado foi alterado." if pt else "The selected model changed.")
             payload = {k:body[k] for k in ("messages","tools","tool_choice","temperature","response_format") if k in body}
@@ -304,7 +438,8 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             if any(not isinstance(m.get("content"), (str,type(None))) for m in payload["messages"]):
                 raise EditError("Esta tarefa requer entrada de texto." if pt else "This task requires text input.")
             effort = max(0,min(2048,int(body.get("thinking_budget_tokens",256))))
-            opts = ({"reasoning_effort": "low"} if control in {"effort","glm_effort","qwen4_effort","bonsai_effort","inkling_effort"}
+            opts = ({"reasoning_effort": "high" if effort >= 1024 else "low"} if control in {"effort","glm_effort","qwen4_effort","inkling_effort"}
+                    else {"reasoning_effort":"medium" if effort >= 1024 else "low"} if control == "bonsai_effort"
                     else {"reasoning_effort":"high" if effort >= 1024 else "none"} if control == "mistral_effort"
                     else {"enable_thinking":effort > 0} if control == "toggle" else {})
             template = {k:v for k,v in payload.items() if k in {"messages","tools","tool_choice"}}
@@ -315,25 +450,78 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             tokens.raise_for_status()
             count = len(tokens.json()["tokens"])
             ceiling = 8192 if payload.get("tools") else 24576
-            cap = min(ceiling, remaining-count-32, info.n_ctx-count-32, int(body.get("max_tokens",4096)))
+            budget_room = remaining - count - 32
+            context_room = info.n_ctx - count - 32
+            cap = min(ceiling, budget_room, context_room, int(body.get("max_tokens",4096)))
             if cap <= 0:
-                raise EditError("A tarefa atingiu o limite de contexto ou de tokens." if pt else "Context or task token limit reached.")
+                limit_kind = coding_limit_kind(cap, context_room, budget_room)
+                if limit_kind == "context":
+                    raise EditError("A entrada da edição excede a janela de contexto." if pt else "Coding prompt exceeds the context window.")
+                raise EditError("O orçamento de tokens da edição acabou." if pt else "Coding task token budget exhausted.")
+            inference_call += 1
+            metadata["coding_inference_call"] = inference_call
             payload.update(model=model_id,cache_prompt=True,max_tokens=cap,thinking_budget_tokens=min(cap,effort),chat_template_kwargs=opts)
+            sent_at = 0
+            meter = SharedContextReading()
+
+            async def emit_usage(data, *, final=False):
+                nonlocal last_usage, sent_at
+                snapshot = carry_usage_speed(project_call_usage(data, count, info.n_ctx), metadata.get("coding_last_usage"))
+                snapshot["coding_inference_call"] = inference_call
+                now = asyncio.get_running_loop().time()
+                if not final and (not snapshot.get("output_tokens") or now - sent_at < 0.2):
+                    return
+                meter.update(user_id, chat_id, model_id, snapshot)
+                if meter.peak:
+                    snapshot["peak_context_tokens"] = meter.peak
+                # Report the live window, not cumulative tokens from previous calls.
+                if snapshot != last_usage:
+                    last_usage = snapshot
+                    metadata["coding_last_usage"] = snapshot
+                    sent_at = now
+                    if emitter:
+                        await emitter({"type":"chat:completion", "data":{"model":model_id, "usage":snapshot}})
+
             try:
-                data = await completion_stream(client, payload, clock.progress, pt)
+                data = await completion_stream(client, payload, clock.progress, pt, emit_usage)
+                await emit_usage(data, final=True)
+                if data["choices"][0].get("finish_reason") == "length":
+                    limit_kind = coding_limit_kind(cap, context_room, budget_room)
+            except AgentContextLimit as exc:
+                limit_kind = "context"
+                raise EditError(context_notice) from exc
             except ValueError as exc:
                 raise EditError("Resposta incompleta ou inválida do modelo local." if pt else "Incomplete or invalid local model response.") from exc
-            usage = data.get("usage") or {}
-            remaining -= max(count,int(usage.get("prompt_tokens",count))) + int(usage.get("completion_tokens",cap))
-            last_usage = project_call_usage(data, count, info.n_ctx)
-            if emitter:
-                await emitter({"type": "chat:completion", "data": {"model": model_id, "usage": last_usage}})
+            finally:
+                meter.close()
+            remaining -= (charge := coding_budget_charge(data, count, cap))
+            data["neve_budget_charge"] = charge
             return data
         start = {"type":"start", **evidence, **preview_context(form["artifact_edit"]), "model":model_id, "source":source, "filename":name,
+                 "workbench":True,
                  "language":str(form["artifact_edit"].get("language", ""))[:64], "lang":lang,
                  "contextWindow":info.n_ctx, "maxTokens":task_budget}
+        if isinstance(form["artifact_edit"].get("project_context"), list):
+            start["project_context"] = [
+                {"role":m["role"], "text":m["text"][:350]}
+                for m in form["artifact_edit"]["project_context"][:6]
+                if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("text"), str)
+            ]
+        if isinstance(target.get("revision_guidance"), str) and target["revision_guidance"]:
+            start["revision_guidance"] = target["revision_guidance"][:12000]
+        if not reviewing and (checks := saved_browser_checks(target.get("regression_checks"))):
+            start["regression_checks"] = checks
+        if applying_guidance:
+            start["apply_guidance"] = True
+        if reviewing and form["artifact_edit"].get("recovery_review"):
+            start["recovery_review"] = True
+            if verification := form["artifact_edit"].get("verification"):
+                start["verification"] = verification
         try:
-            await step("Abrindo uma cópia do arquivo para edição local." if pt else "Opening a separate copy of the file for editing.")
+            if reviewing:
+                await step("Revisando o código gerado." if pt else "Reviewing the generated code.")
+            else:
+                await step("Abrindo uma cópia do arquivo para edição local." if pt else "Opening a separate copy of the file for editing.")
             worker = asyncio.create_task(drive(start, infer, step, node_executable()))
             try:
                 while not worker.done():
@@ -352,14 +540,32 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
                     with contextlib.suppress(asyncio.CancelledError):
                         await worker
         except (EditError, FileNotFoundError, TimeoutError, httpx.HTTPError, OSError, ValueError) as exc:
-            await step("Edição interrompida. O arquivo original foi preservado." if pt else "Editing stopped. The original file was preserved.", True)
+            await report_failure()
+            if reviewing:
+                return source, last_usage
             raise EditError(str(exc)[:320] or ("A tarefa excedeu o tempo disponível." if pt else "Edit timed out.")) from exc
     revised = result.get("source")
-    if result.get("ok") is not True or not isinstance(revised, str) or revised == source:
+    if reviewing:
+        if result.get("ok") is not True or not isinstance(revised, str):
+            await report_failure()
+            return source, last_usage
+        await step(("O código passou pelas verificações executadas." if revised == source else "Correção aplicada à resposta original.")
+                   if pt else ("The code passed the checks that ran." if revised == source else "Applied the correction to the original answer."), True)
+        return revised, last_usage
+    parts, changed_siblings = revision_parts(start, result, revised) if result.get("ok") is True and isinstance(revised, str) else ([], False)
+    if result.get("ok") is not True or not isinstance(revised, str) or (revised == source and not changed_siblings):
+        if isinstance(result.get("verification"), dict):
+            metadata["coding_retry_test"] = result["verification"]
         await step("Nenhuma alteração foi salva." if pt else "No changes were saved.", True)
+        await report_limit()
         raise EditError(str(result.get("reason") or ("Não foi possível aplicar a edição." if pt else "Could not apply the edit."))[:600])
     edit_target({"name":name, "source":revised})
     name, identity = revision_identity(name, revised)
+    if parts:
+        identity["coding_project"] = {"entry":start["preview_entry"], "target":start["preview_target"], "siblings":parts,
+                                      "bundled":True}
+    if checks := saved_browser_checks(result.get("regression_checks")):
+        identity["coding_regressions"] = checks
     mime = mimetypes.guess_type(name)[0] or "text/plain"
     saved = await asyncio.to_thread(save_output, revised.encode("utf-8"), name, mime, "artifact-edit", user_id, chat_id, **identity)
     if emitter:

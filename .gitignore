@@ -76,6 +76,7 @@ docs/
 !/docs/documentos-ocr-rag.md
 !/docs/project-agent-runtime.md
 /.cache/project-agent-ship/
+/.cache/pi-free-*/
 /packages/project-agent-win-x64.zip
 /packages/project-agent-win-x64.zip.sha256
 !/docs/reports/

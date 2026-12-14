@@ -1,8 +1,49 @@
 import { describe, it, expect } from 'vitest';
-import { editPreviewContext, extractArtifactResults, getConversationArtifacts, revisionDisplayName, generatedPreviewPlan } from './artifactResults';
+import { editPreviewContext, extractArtifactResults, getConversationArtifacts, latestCodingRevision, revisionDisplayName, generatedPreviewPlan, projectRevisionDownloadName, savedArtifactChoices } from './artifactResults';
 import { previewEditTarget } from './artifactEditRequest';
 
 describe('completed artifact results', () => {
+	it('offers unopened, previewable saved files only from the current branch', () => {
+		const file = { id:'board', name:'Board.html', generated:true, source:'artifact-edit' };
+		const history = {currentId:'open', messages:{
+			open:{id:'open',parentId:null,role:'assistant',files:[file,{...file,id:'text',name:'note.txt'}]},
+			alternate:{id:'alternate',parentId:null,role:'assistant',files:[{...file,id:'other'}]}
+		}};
+		const [choice, ...rest] = savedArtifactChoices(history, new Set());
+		expect(rest).toEqual([]);
+		expect(choice).toMatchObject({id:'open:file:board',name:'Board.html'});
+		expect(choice.read('<h1>Board</h1>')).toMatchObject({id:choice.id,content:'<h1>Board</h1>'});
+		expect(savedArtifactChoices(history, new Set([choice.id]))).toEqual([]);
+	});
+	it('uses the latest usable code revision on the active branch only', () => {
+		const saved = {id:'f',name:'New.html',source:'artifact-edit',generated:true};
+		const row = (id:string,parentId:string|null,content:string,extra:any={}) =>
+			({id,parentId,content,role:'assistant',done:true,...extra});
+		const history = {messages:{
+			base:row('base',null,'```html\n<h1>First</h1>\n```'),
+			other:row('other','base','```html\n<h1>Other branch</h1>\n```'),
+			saved:row('saved','base','Revised.',{files:[saved]}),
+			fail:row('fail','saved','broken',{error:{content:'error'}}),
+			after:row('after','fail','ordinary answer')
+		}};
+		expect(latestCodingRevision(history,'after')).toEqual({file_id:'f',name:'New.html',message_id:'saved'});
+		expect(latestCodingRevision(history,'other')).toMatchObject({message_id:'other',source:'<h1>Other branch</h1>'});
+	});
+	it.each([
+		{coding_phase:'incomplete_recovery'},
+		{description:'A resposta não trouxe uma versão completa do arquivo para verificar.'}
+	])('does not turn recovery snippets into the latest file: %j', status => {
+		const game = '<html><title>Game</title><canvas></canvas></html>';
+		const history = {messages:{
+			game:{id:'game',parentId:null,role:'assistant',done:true,content:'```html\n'+game+'\n```'},
+			fragments:{id:'fragments',parentId:'game',role:'assistant',done:true,
+				content:'```js\ndocument.addEventListener("click", resume);\n```',
+				statusHistory:[{action:'artifact_edit',...status}]}
+		}};
+		expect(latestCodingRevision(history,'fragments')).toMatchObject({message_id:'game',source:game});
+		history.messages.fragments.statusHistory = [];
+		expect(latestCodingRevision(history,'fragments')).toMatchObject({message_id:'fragments'});
+	});
 	it('rebuilds only the literal target project, not other turns or synthesized previews', () => {
 		const source = '<link href="theme.css"><script src="ui.js"></script>';
 		const reply = {id:'chosen', role:'assistant', content:['```html index.html',source,'```',
@@ -50,6 +91,17 @@ describe('completed artifact results', () => {
 		expect(editPreviewContext({messages}, {parentId:'c',artifact_edit_preview_id:preview!.id},
 			previewEditTarget(preview!, 'c'))).toEqual({preview_entry:'index.html', preview_target:'index.html',
 				preview_files:[{path:'index.html',content:'Second revision'},{path:'theme.css',content:'.box{}'}]});
+	});
+	it('uses the full saved revision for project downloads without changing older single-file downloads', () => {
+		const file = {id:'output', name:'input.js', generated:true, source:'artifact-edit', coding_project:{
+			entry:'pages/dashboard.html',target:'pages/input.js',bundled:true,
+			siblings:[{path:'pages/dashboard.html',content:'<script src="./input.js"></script>'},{path:'pages/rate.js',content:'export const rate=2;'}]
+		}};
+		const preview = generatedPreviewPlan({}, {id:'reply'}, file)?.('import {rate} from "./rate.js";');
+		expect(preview?.projectDownloadName).toBe('dashboard.html');
+		expect(preview?.files?.find(f=>f.path==='pages/rate.js')?.content).toBe('export const rate=2;');
+		expect(projectRevisionDownloadName({...file,coding_project:{...file.coding_project,bundled:false}})).toBeUndefined();
+		expect(projectRevisionDownloadName({...file,coding_project:{...file.coding_project,entry:'../private.html'}})).toBeUndefined();
 	});
 	it('detects raw documents without duplicating their scripts or styles', () => {
 		const html =

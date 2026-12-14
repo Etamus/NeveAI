@@ -52,8 +52,20 @@
 	$: isActivityBlock = isReasoning || isCodeInterpreter;
 	$: reasoningDoneValue = attributes?.done == null ? '' : String(attributes.done);
 	$: isDone = isReasoning && reasoningDoneValue === 'true';
+	let completedDuration: number | null = null;
+	let durationOwner: string | undefined;
+	function rememberCompletedDuration(blockId: string, done: boolean, duration: unknown) {
+		if (durationOwner !== blockId) {
+			durationOwner = blockId;
+			completedDuration = null;
+		}
+		if (!done || completedDuration !== null || duration == null || duration === '') return;
+		const seconds = Number(duration);
+		if (Number.isFinite(seconds) && seconds >= 0) completedDuration = seconds;
+	}
+	$: rememberCompletedDuration(id, isDone, attributes?.duration);
 	$: interruptedLabel = interruptedBlockLabel(attributes, !!$interruption?.cancelled, $lesson);
-	$: isStreaming = isReasoning && !isDone && !interruptedLabel;
+	$: isStreaming = isReasoning && !isDone && completedDuration === null && !interruptedLabel;
 	$: isCodeInterpreterRunning = isCodeInterpreter && attributes?.done !== 'true';
 	$: showReasoningContent = isReasoning && !hide && open;
 	let mountReasoningBody = false;
@@ -196,18 +208,18 @@
 							{$i18n.t(interruptedLabel)}
 						{:else if isStreaming}
 							<span class="shimmer text-sm leading-5">{$i18n.t($lesson ? 'Preparing explanation...' : 'Thinking...')}</span>
-						{:else if $lesson && isDone}
+						{:else if $lesson && (isDone || completedDuration !== null)}
 							{$i18n.t('Explanation complete')}
-						{:else if isDone && attributes?.duration}
-							{#if attributes.duration < 1}
+						{:else if completedDuration !== null}
+							{#if completedDuration < 1}
 								{$i18n.t('Thought for less than a second')}
-							{:else if attributes.duration < 60}
+							{:else if completedDuration < 60}
 								{$i18n.t('Thought for {{DURATION}} seconds', {
-									DURATION: attributes.duration
+									DURATION: completedDuration
 								})}
 							{:else}
 								{$i18n.t('Thought for {{DURATION}}', {
-									DURATION: dayjs.duration(attributes.duration, 'seconds').humanize()
+									DURATION: dayjs.duration(completedDuration, 'seconds').humanize()
 								})}
 							{/if}
 						{:else}

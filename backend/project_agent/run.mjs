@@ -1,4 +1,3 @@
-import { correctDocument } from './correct-document.mjs';
 import { portuguese, visibleReason } from './worker-status.mjs';
 
 const controller = new AbortController();
@@ -51,10 +50,14 @@ function frame(line) {
     const browserCheck=async (html,options)=>{
       const {runBrowserCheck}=await import('./browser-check.mjs');
       const {offlinePreview}=await import('./offline-preview.mjs');
-      const preview=offlinePreview(html,options);
+      const preview=offlinePreview(html,{...options,strictPreviewScripts:true,optionalOfflineFonts:m.workbench===true});
       return runBrowserCheck(preview.html,preview.options);
     };
-    correctDocument(m,{request,browserCheck,step:text => send({type:'step',text}),signal:controller.signal})
+    const execute = async () => {
+      const {runWorkbench} = await import('./pi-workbench.mjs');
+      return runWorkbench(m,{request,browserCheck,step:(text,screenshot) => send({type:'step',text,screenshot}),signal:controller.signal});
+    };
+    execute()
       .then(result=>finish(controller.signal.aborted ? empty(controller.signal.reason.message) : result),
         () => finish(empty('Document correction failed.')));
   } else if (active && m?.type === 'cancel') stop('Task cancelled by parent.');

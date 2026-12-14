@@ -3,6 +3,18 @@ import json
 from time import monotonic
 
 
+class AgentContextLimit(ValueError):
+    pass
+
+
+def is_context_limit(detail):
+    if isinstance(detail, dict) and detail.get("type") == "exceed_context_size_error":
+        return True
+    message = str(detail.get("message", "") if isinstance(detail, dict) else detail).lower()
+    return ("exceed_context_size_error" in message or "context size has been exceeded" in message
+            or "exceeds the available context size" in message)
+
+
 class TaskClock:
     def __init__(self, idle, maximum, now=monotonic):
         self.now = now
@@ -22,12 +34,17 @@ class TaskClock:
         return None
 
 
-async def completion_stream(client, payload, progress, pt):
+async def completion_stream(client, payload, progress, pt, on_usage=None):
     invalid = "A resposta do modelo local foi interrompida ou é inválida." if pt else "Incomplete or invalid local model response."
     text, calls, legacy = [], {}, {}
     result, finished, size = {}, None, 0
     async with client.stream("POST", "/v1/chat/completions",
-                             json={**payload, "stream": True, "stream_options": {"include_usage": True}}) as reply:
+                             json={**payload, "stream": True, "timings_per_token": True,
+                                   "stream_options": {"include_usage": True}}) as reply:
+        if reply.status_code == 400:
+            await reply.aread()
+            if is_context_limit(reply.text):
+                raise AgentContextLimit(invalid)
         reply.raise_for_status()
         async for line in reply.aiter_lines():
             if not line.startswith("data:"):
@@ -37,10 +54,16 @@ async def completion_stream(client, payload, progress, pt):
                 break
             data = json.loads(packet)
             if data.get("error"):
+                if is_context_limit(data["error"]):
+                    raise AgentContextLimit(invalid)
                 raise ValueError(invalid)
+            changed_usage = False
             for key in ("usage", "timings"):
                 if isinstance(data.get(key), dict):
-                    result[key] = data[key]
+                    result.setdefault(key, {}).update(data[key])
+                    changed_usage = True
+            if changed_usage and on_usage:
+                await on_usage(result)
             for choice in data.get("choices") or ():
                 if choice.get("index", 0) != 0:
                     continue
@@ -70,6 +93,8 @@ async def completion_stream(client, payload, progress, pt):
                     progress()
                 if choice.get("finish_reason"):
                     finished = choice["finish_reason"]
+    if finished == "context_limit":
+        raise AgentContextLimit(invalid)
     if finished not in {"stop","tool_calls","function_call","length"}:
         raise ValueError(invalid)
     message = {"role": "assistant", "content": "".join(text)}

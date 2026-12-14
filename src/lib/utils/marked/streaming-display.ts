@@ -34,6 +34,13 @@ export function prepareStreamingMarkdown(source: string): string {
 	return result + repairMarkdown(source.slice(cursor));
 }
 
+export function hasClosedCodeFence(raw: string): boolean {
+	const opening = raw.match(/^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n/);
+	if (!opening) return false;
+	const marker = opening[1];
+	return new RegExp(`(?:^|\\n) {0,3}${marker[0]}{${marker.length},}[ \\t]*(?:\\r?\\n)*$`).test(raw.slice(opening[0].length));
+}
+
 export function stabilizeStreamingBlocks(tokens: TokensList, originalSource?: string): TokensList {
 	const last = tokens.at(-1);
 	if (!last) return tokens;

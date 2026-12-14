@@ -647,6 +647,16 @@ function Test-ReleaseFileContentEqual([string]$sourcePath, [string]$destinationP
             }
         }
 
+function Write-ReleaseCopyDiagnostic([string]$message) {
+            try {
+                if (Get-Command -Name L -CommandType Function -ErrorAction SilentlyContinue) {
+                    L $message 'warn' | Out-Null
+                    return
+                }
+            } catch { }
+            Write-Verbose $message
+        }
+
 function Copy-ReleaseFileRobust([string]$sourcePath, [string]$destinationPath, [int]$maxAttempts = 8) {
             for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
                 try {
@@ -655,7 +665,7 @@ function Copy-ReleaseFileRobust([string]$sourcePath, [string]$destinationPath, [
                 } catch {
                     $copyError = $_.Exception
                     if (Test-ReleaseFileContentEqual $sourcePath $destinationPath) {
-                        Write-UpdateLog "Arquivo em uso, mas já atualizado: $destinationPath"
+                        Write-ReleaseCopyDiagnostic "Arquivo em uso, mas já atualizado: $destinationPath"
                         return $false
                     }
                     if ($attempt -ge $maxAttempts) {
@@ -663,7 +673,7 @@ function Copy-ReleaseFileRobust([string]$sourcePath, [string]$destinationPath, [
                     }
 
                     $delayMs = [Math]::Min(1500, 150 * [Math]::Pow(2, $attempt - 1))
-                    Write-UpdateLog "Arquivo temporariamente indisponível; nova tentativa $($attempt + 1)/$maxAttempts em $delayMs ms: $destinationPath"
+                    Write-ReleaseCopyDiagnostic "Arquivo temporariamente indisponível; nova tentativa $($attempt + 1)/$maxAttempts em $delayMs ms: $destinationPath"
                     Start-Sleep -Milliseconds $delayMs
                 }
             }

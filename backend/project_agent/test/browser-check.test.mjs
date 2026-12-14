@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { runBrowserCheck as check } from '../browser-check.mjs';
+import { stateProbe } from '../state-probe.mjs';
+import { offlinePreview } from '../offline-preview.mjs';
+import { visualChanges } from '../visual-edit.mjs';
 
 const windows = { skip: process.platform !== 'win32' || process.arch !== 'x64' };
 const png = r => {
@@ -13,10 +16,23 @@ const png = r => {
 };
 const passed = r => assert.equal(r.status, 'passed', [r.reason, ...r.errors, ...r.failedChecks].join('\n'));
 
+test('browser inspection reports the control revealed by a click and the exception from the next action',windows,async()=>{
+	const result=await check('<button id="start" onclick="document.querySelector(\'#next\').hidden=false">Start</button>'+
+		'<button id="next" hidden onclick="throw Error(\'after action\')">Next</button>',{observe:true,
+		checks:[{selector:'#start',action:'click'},{selector:'#next',action:'click'}]});
+	assert.equal(result.status,'failed');
+	const [first,second]=result.observations.trace;
+	assert.equal(first.hit_before.hit,'button#start');
+	assert.equal(first.shown[0].selector,'#next');
+	assert.ok(second.errors.includes('after action'));
+});
+
 test('rejects unsafe or oversized input without producing browser evidence', async () => {
 	for (const c of [{ action: 'evaluate', selector: 'body' }, { assert: 'style', property: 'background-image', value: 'none', selector: 'p' },
 		{action:'click',selector:'p',timeoutMs:4001},
-		{ action: 'click', selector: 'body >> nth=0' }, { action: 'press', selector: 'p', value: 'Alt+F4' }]) {
+		{ action: 'click', selector: 'body >> nth=0' }, { action: 'press', selector: 'p', value: 'Alt+F4' },
+		{action:'move_pointer',selector:'body',dx:321,dy:0}, {action:'move_pointer',selector:'button',dx:20,dy:0},
+		{action:'move_pointer',selector:'body',dx:0,dy:0}]) {
 		const r = await check('<p>x', { checks: [c] });
 		assert.equal(r.failedChecks.length, 1);
 		assert.equal(r.screenshot, null);
@@ -55,6 +71,16 @@ test('real Chromium: module and CSS siblings, opaque world, independent before/a
 	assert.notEqual(after.screenshotHash, baseline.screenshotHash);
 });
 
+test('real Chromium measures rendered presentation separately from interaction results',windows,async()=>{
+	const render = color => check(`<style>#btn { color: ${color} }</style><button id="btn"
+		onclick="document.querySelector('#result').textContent='Ready'">Start</button><output id="result">Idle</output>`,
+		{visual:true,checks:[{selector:'#btn',action:'click'},{selector:'#result',assert:'text',value:'Ready'}]});
+	const before=await render('red'), after=await render('green');
+	passed(before); passed(after);
+	assert.deepEqual(visualChanges(before.observations,after.observations),['#btn']);
+	assert.notEqual(after.screenshotHash,before.screenshotHash);
+});
+
 test('real Chromium: denied host capabilities, unsupplied script and external resource', windows, async () => {
 	const r = await check('<script>if(self.origin!=="null"||navigator.onLine||window.RTCPeerConnection||window.Worker)throw Error("isolation");' +
 		'try{parent.document;throw Error("parent exposed")}catch(e){if(e.name!=="SecurityError")throw e}</script>' +
@@ -64,6 +90,99 @@ test('real Chromium: denied host capabilities, unsupplied script and external re
 	assert.ok(r.errors.some(e => e.includes('missing.js')));
 	assert.ok(r.errors.some(e => e.includes('never.invalid')));
 	assert.ok(!r.errors.includes('isolation') && !r.errors.includes('parent exposed'));
+});
+
+test('real Chromium smoke starts with one visible standalone control and captures the next exception', windows, async () => {
+	const page = '<button id="start">Start</button><button id="retry" hidden>Retry</button>'+
+		'<form><button id="send">Send</button></form>\n<script>\n'+
+		'document.querySelector("#start").onclick=()=>new Array(-1);</script>';
+	const result = await check(page,{smokeStart:true});
+	assert.equal(result.status,'failed');
+	assert.equal(result.smokeSelector,'#start');
+	assert.ok(result.errors.includes('Invalid array length'));
+	assert.ok(result.errorLocations.some(s=>/^Invalid array length \(index\.html:3:\d+/.test(s)));
+	const ambiguous = await check('<button id="other">Other</button>'+page,{smokeStart:true});
+	passed(ambiguous);
+	assert.equal(ambiguous.smokeSelector,undefined);
+});
+
+test('real Chromium smoke discovers a custom click control and exercises its canvas keyboard input', windows, async () => {
+	const page='<canvas id="board"></canvas><div id="enter">Enter</div><div id="hidden" hidden>Hidden</div>\n'+
+		'<script>let playing=false; const keys={};\n'+
+		'document.getElementById("enter").addEventListener("click",()=>{playing=true});\n'+
+		'document.querySelector("#hidden").onclick=()=>{throw Error("Wrong control")};\n'+
+		'addEventListener("keydown",e=>{keys[e.code]=true;if(playing&&keys.KeyW) missingMotion()});\n</script>';
+	const preview=offlinePreview(page,{smokeStart:true});
+	const result=await check(preview.html,preview.options);
+	assert.equal(result.status,'failed');
+	assert.equal(result.smokeSelector,'#enter');
+	assert.equal(result.smokeKey,'w');
+	assert.deepEqual(result.interactions,['#1 click #enter','#2 hold body']);
+	assert.deepEqual(result.errors,['missingMotion is not defined']);
+	assert.ok(result.errorLocations.some(x=>x.includes('index.html:5:')));
+});
+
+test('real Chromium reproduces an asynchronous implicit-global failure under preview semantics', windows, async () => {
+	const html = '<button id="go">Run</button><output id="value">Waiting</output>\n<script>\n'+
+		'const go = document.querySelector("#go");\n'+
+		'go.onclick = () => setTimeout(() => { runtimeReading = 42; document.querySelector("#value").textContent = runtimeReading; }, 30);\n</script>';
+	const checks = [{selector:'#go',action:'click'}];
+	const evaluate = async (source,strictPreviewScripts) => {
+		const p = offlinePreview(source,{checks,strictPreviewScripts});
+		return check(p.html,p.options);
+	};
+	passed(await evaluate(html,false));
+	const baseline = await evaluate(html,true);
+	assert.deepEqual(baseline.errors,['runtimeReading is not defined']);
+	assert.ok(baseline.errorLocations.some(s=>s.includes('index.html:4:')),baseline.errorLocations.join());
+	assert.deepEqual(baseline.interactions,['#1 click #go']);
+	const fixed = await evaluate(html.replace('runtimeReading = 42','const runtimeReading = 42'),true);
+	passed(fixed);
+	assert.deepEqual(fixed.interactions,baseline.interactions);
+});
+
+test('preview strictness changes local classic JavaScript, not vendor assets or data scripts', () => {
+	const source = '<script type="application/json">{"valid":true}</script><script type="module">export {};</script>'+
+		'<script src="./app.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>'+
+		'<script>local();</script>';
+	const preview = offlinePreview(source,{strictPreviewScripts:true,entryPath:'views/page.html',
+		assets:[{path:'views/app.js',content:'function local() {}'}]});
+	assert.match(preview.html, /<script>"use strict";local\(\);<\/script>/);
+	assert.match(preview.html, /<script type="application\/json">\{"valid":true\}<\/script>/);
+	assert.match(preview.html, /<script type="module">export \{\};<\/script>/);
+	assert.equal(preview.options.assets.find(a=>a.path==='views/app.js').content,'"use strict";function local() {}');
+	assert.ok(!preview.options.assets.find(a=>a.path.startsWith('neve-verified-vendor-')).content.startsWith('"use strict";'));
+});
+
+test('rendered visibility distinguishes a visible object, an offscreen object and an occluded object', windows, async () => {
+	const source='<canvas id="view"></canvas><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script><script>'+
+		'const renderer=new THREE.WebGLRenderer({canvas:document.querySelector("canvas")});renderer.setSize(160,100);'+
+		'const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(55,1.6,.1,30);camera.position.z=5;'+
+		'const actor=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({color:0xff0000}));scene.add(actor);'+
+		'const wall=new THREE.Mesh(new THREE.BoxGeometry(3,3,.1),new THREE.MeshBasicMaterial({color:0x224488}));wall.position.z=2;'+
+		'/* PLACEHOLDER */renderer.render(scene,camera);</script>';
+	const assertions=[{path:'actor',op:'rendered',view:{renderer:'renderer',scene:'scene',camera:'camera'}}];
+	const checks=[{selector:'#neve-state-check-0',assert:'value',value:'pass',timeoutMs:1300}];
+	for(const placement of ['', 'actor.position.x=12;', 'scene.add(wall);']) {
+		const preview=offlinePreview(stateProbe(source.replace('/* PLACEHOLDER */',placement),[],assertions),{checks});
+		const result=await check(preview.html,preview.options);
+		assert.deepEqual(result.errors,[]);
+		if(placement) {
+			assert.equal(result.status,'failed');
+			assert.ok(result.failedChecks.some(s=>s.includes('visible pixels: 0')));
+		} else passed(result);
+	}
+});
+
+test('finite state assertions accept vectors but distinguish corrupted vectors from unsupported objects', windows, async () => {
+	const page='<script>const state={vec:{x:1,y:2,z:3},notVector:{width:1}};</script>';
+	const probes=['state.vec','state.notVector'].map(path=>({path,op:'finite'}));
+	const checks=probes.map((_,i)=>({selector:'#neve-state-check-'+i,assert:'value',value:'pass',timeoutMs:300}));
+	const actual=await check(stateProbe(page,[],probes),{checks});
+	const corrupt=await check(stateProbe(page.replace('z:3','z:NaN'),[],probes),{checks});
+	assert.equal(actual.failedChecks.length,1);
+	assert.match(actual.failedChecks[0],/#neve-state-check-1.*unavailable field/);
+	assert.ok(corrupt.failedChecks.some(s=>s.includes('#neve-state-check-0')&&!s.includes('unavailable field')));
 });
 
 test('real Chromium: pointer lock with a genuine click, local Three r182 and WebGL pixel', windows, async () => {
@@ -79,4 +198,54 @@ test('real Chromium: pointer lock with a genuine click, local Three r182 and Web
 		{ assert:'text', selector:'#state', value:'182:255,0,0,255' }] });
 	passed(r);
 	png(r);
+});
+
+test('real Chromium replays Escape and a second click via browser input', windows, async () => {
+	const html = '<button id="game">Play</button><output>Ready</output><script>' +
+		'let attempts=0;const button=document.querySelector("button"),out=document.querySelector("output");' +
+		'button.onclick=e=>{if(e.isTrusted)out.textContent="Play "+(++attempts)};' +
+		'window.onkeydown=e=>{if(e.isTrusted&&e.key==="Escape")out.textContent="Paused";};</script>';
+	const r = await check(html,{checks:[{action:'click',selector:'#game'},{action:'escape',selector:'body'},
+		{assert:'text',selector:'output',value:'Paused'},{action:'click',selector:'#game'},
+		{assert:'text',selector:'output',value:'Play 2'}]});
+	passed(r);
+});
+
+test('real Chromium releases pointer lock on replay and can enter again', windows, async () => {
+	const html = '<button id="play">Play</button><canvas></canvas><output>Ready</output><script>' +
+		'const canvas=document.querySelector("canvas"),out=document.querySelector("output");' +
+		'document.getElementById("play").onclick=()=>canvas.requestPointerLock();' +
+		'document.onpointerlockchange=()=>{out.textContent=document.pointerLockElement?"Playing":"Paused";};</script>';
+	const r=await check(html,{checks:[
+		{action:'click',selector:'#play'}, {assert:'text',selector:'output',value:'Playing'},
+		{action:'escape',selector:'body'}, {assert:'text',selector:'output',value:'Paused'},
+		{action:'click',selector:'#play'}, {assert:'text',selector:'output',value:'Playing'}]});
+	passed(r);
+});
+
+test('real Chromium checks live scalar variables and rejects non-finite motion state', windows, async () => {
+	const html='<!doctype html><body><button id="play">Play</button><canvas></canvas><script>'+
+		'let yaw=0;const actor={x:0};const canvas=document.querySelector("canvas");'+
+		'document.querySelector("button").onclick=()=>canvas.requestPointerLock();'+
+		'window.onmousemove=e=>{if(document.pointerLockElement){yaw+=e.movementX;actor.x+=e.movementX;}};</script>';
+	const assertState=[{path:'yaw',op:'neq',value:0},{path:'actor.x',op:'finite'}];
+	const checks=[{selector:'#play',action:'click'},{selector:'body',action:'move_pointer',dx:85,dy:10},
+		...assertState.map((_,i)=>({selector:'#neve-state-check-'+i,assert:'value',value:'pass',timeoutMs:1000}))];
+	passed(await check(stateProbe(html,[],assertState),{checks}));
+	const invalid=await check(stateProbe(html.replace('actor.x+=e.movementX','actor.x=NaN'),[],assertState),{checks});
+	assert.equal(invalid.status,'failed');
+	assert.equal(invalid.failedChecks.length,1);
+	assert.match(invalid.failedChecks[0],/#neve-state-check-1/);
+});
+
+test('real Chromium copies only existing primitive setup fields and reports a bad path', windows, async () => {
+	const html='<!doctype html><body><script>const actor={x:0},target={x:12};</script>';
+	const rules=[{path:'actor.x',op:'near',other:'target.x',tolerance:0}];
+	const checks=[{selector:'#neve-state-setup',assert:'value',value:'pass',timeoutMs:400},
+		{selector:'#neve-state-check-0',assert:'value',value:'pass',timeoutMs:600}];
+	passed(await check(stateProbe(html,[{path:'actor.x',from:'target.x'}],rules),{checks}));
+	const bad=await check(stateProbe(html,[{path:'actor.x',from:'target.missing'}],rules),{checks});
+	assert.equal(bad.status,'failed');
+	assert.match(bad.failedChecks[0],/unavailable field/);
+	assert.throws(()=>stateProbe(html,[{path:'actor.x',from:'target.constructor'}],rules),/Invalid state probe path/);
 });

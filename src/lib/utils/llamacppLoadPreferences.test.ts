@@ -18,8 +18,6 @@ import {
 	setLocalModelContextPreference,
 	setLocalModelVisionPreference,
 	setLocalModelCachePreference,
-	setLocalModelGpuPriorityPreference,
-	RESPONSE_SPEED_CHANGED
 } from './llamacppLoadPreferences';
 
 beforeEach(() => {
@@ -111,23 +109,12 @@ describe('Speculative decoding method and independent activation', () => {
 	});
 });
 
-describe('GPU execution preference', () => {
-	it('is opt-in and survives reopening without changing other preferences', () => {
-		expect(getLocalModelLoadPreferences().prioritizeGpu).toBe(false);
-		setLocalModelContextPreference(16384);setLocalModelCachePreference('q8_0');
-		const before=getLocalModelLoadPreferences();
-		setLocalModelGpuPriorityPreference(true);
-		expect(getLocalModelLoadPreferences()).toEqual({...before,prioritizeGpu:true});
-		expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({type:RESPONSE_SPEED_CHANGED}));
-		setLocalModelGpuPriorityPreference(false);
-		expect(getLocalModelLoadPreferences()).toEqual(before);
-	});
-	it('does not interpret corrupt or legacy values as enabled', () => {
-		for(const value of ['false','on','1','invalid']) {
-			localStorage.setItem('llamacpp_prioritize_gpu',value);
-			expect(getLocalModelLoadPreferences().prioritizeGpu).toBe(false);
-		}
-	});
+it('ignores the removed GPU priority flag without changing the rest of the load profile', () => {
+	setLocalModelContextPreference(16384);setLocalModelCachePreference('q8_0');
+	const before=getLocalModelLoadPreferences();
+	localStorage.setItem('llamacpp_prioritize_gpu','true');
+	expect(getLocalModelLoadPreferences()).toEqual(before);
+	expect(before).not.toHaveProperty('prioritizeGpu');
 });
 
 describe('Independent acceleration controls', () => {

@@ -1,11 +1,12 @@
 import morphdom from 'morphdom';
-import { artifactStackSymbols } from './stackSymbols';
 import type { PreviewPacket } from './types';
 import { isExecutableArtifactScript } from './scriptTypes';
 import { followCursorTarget } from './cursorFollow';
+import { installMediaFocus } from './mediaFocus';
 
 // This module runs only inside the opaque-origin preview, never in the application DOM.
 const frame = window as any;
+const setAudioFocus = frame.__neveManageAudio ? installMediaFocus() : undefined;
 let port: MessagePort;
 let live = false;
 let requestedLive: boolean | undefined;
@@ -504,6 +505,10 @@ window.addEventListener('message', (event) => {
 	connected = true;
 	port = event.ports[0];
 	port.onmessage = ({ data }) => {
+		if (data.type === 'audio-focus') {
+			setAudioFocus?.(data.active === true);
+			return;
+		}
 		if (data.type === 'poster') {
 			requestAnimationFrame(()=>sendPoster(data.stamp));
 			return;
@@ -535,10 +540,10 @@ window.addEventListener('message', (event) => {
 	port.postMessage({ type: 'ready' });
 });
 window.addEventListener('error', (event) =>
-	port?.postMessage({ type: 'error', message: event.message, symbols: artifactStackSymbols(event.error?.stack) })
+	port?.postMessage({ type: 'error', message: event.message })
 );
 window.addEventListener('unhandledrejection', (event) =>
-	port?.postMessage({ type: 'error', message: String(event.reason?.message ?? event.reason), symbols: artifactStackSymbols(event.reason?.stack) })
+	port?.postMessage({ type: 'error', message: String(event.reason?.message ?? event.reason) })
 );
 document.addEventListener(
 	'click',

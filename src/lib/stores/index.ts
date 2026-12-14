@@ -13,6 +13,7 @@ export type NeveDownloadToastState = {
 	progress: number;
 	label: string;
 	cancelling: boolean;
+	paused?: boolean;
 	onCancel: () => void;
 	onPause: () => void;
 };
@@ -56,7 +57,8 @@ export const appInfo = writable(null);
 
 // Frontend
 
-export const mobile = writable(false);
+const initialMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+export const mobile = writable(initialMobile);
 
 export const socket: Writable<null | Socket> = writable(null);
 export const activeChatIds: Writable<Set<string>> = writable(new Set());
@@ -92,9 +94,17 @@ export const settings: Writable<Settings> = writable({});
 
 export const audioQueue = writable<AudioQueue | null>(null);
 
-export const sidebarWidth = writable(276);
+const initialSidebar = (() => {
+	try {
+		const width = Number(localStorage.getItem('sidebarWidth'));
+		return { open: localStorage.sidebar !== 'false', width: width >= 220 && width <= 480 && width !== 260 ? width : 276 };
+	} catch {
+		return { open: true, width: 276 };
+	}
+})();
+export const sidebarWidth = writable(initialSidebar.width);
 
-export const showSidebar = writable(false);
+export const showSidebar = writable(!initialMobile && initialSidebar.open);
 export const showSearch = writable(false);
 export const showSettings = writable(false);
 export const showSettingsTab = writable('');
@@ -111,8 +121,9 @@ export const showFileNavPath: Writable<string | null> = writable(null);
 export const showFileNavDir: Writable<string | null> = writable(null);
 export const selectedTerminalId: Writable<string | null> = writable(null);
 
-export const artifactCode = writable(null);
+export const artifactOpenRequest = writable<{ id: string; code: string | null } | null>(null);
 export const artifactSelection = writable<string | null>(null);
+export const openArtifactIds = writable<ReadonlySet<string>>(new Set());
 export const artifactPanelActive = writable(false);
 export const artifactGenerating = writable(false);
 export const artifactContents = writable(null);

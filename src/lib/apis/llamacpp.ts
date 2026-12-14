@@ -44,6 +44,7 @@ export interface LocalModelRuntimeEventDetail {
 	filename?: string;
 	modelId?: string;
 	displayName?: string;
+	contextWindow?: number;
 	result?: any;
 	error?: string;
 }
@@ -89,7 +90,6 @@ export interface LocalModel {
 	process_rss_bytes?: number | null;
 	n_ctx: number | null;
 	context_auto?: boolean;
-	prioritize_gpu?: boolean;
 	mmproj_filename: string | null;
 	cache_type: string | null;
 	speculative_decoding: string | null;
@@ -125,7 +125,6 @@ export interface LocalVramInfo {
 
 export interface LlamaCppStatus {
 	automatic_context?: boolean;
-	gpu_priority_supported?: boolean;
 	cpu_only_runtime?: boolean;
 	server_binary_exists: boolean;
 	server_binary_path: string;
@@ -309,20 +308,16 @@ export const loadLocalModel = async (
 	speculative_decoding: string = 'default',
 	token_prediction: string = 'off',
 	display_name?: string,
-	prioritize_gpu: boolean = false,
 	engram_mode?: import('$lib/utils/llamacppLoadPreferences').EngramMode
 ): Promise<any> => {
-	if (n_ctx === 0 || prioritize_gpu) {
+	if (n_ctx === 0) {
 		const status = await getLlamaCppStatus(token);
-		if (n_ctx === 0 && !status.automatic_context) {
+		if (!status.automatic_context) {
 			throw new Error('Reinicie a interface para ativar o contexto automático atualizado.');
-		}
-		if (prioritize_gpu && !status.gpu_priority_supported) {
-			throw new Error('Reinicie o backend para ativar Priorizar execução na GPU.');
 		}
 	}
 	const operationId = createLocalModelOperationId();
-	emitLocalModelRuntimeEvent({ operationId, action: 'load', phase: 'start', filename, displayName: display_name });
+	emitLocalModelRuntimeEvent({ operationId, action: 'load', phase: 'start', filename, displayName: display_name, contextWindow: n_ctx });
 
 	try {
 		const res = await fetch(`${NEVEAI_BASE_URL}/llamacpp/models/load`, {
@@ -340,8 +335,7 @@ export const loadLocalModel = async (
 				engram_mode,
 				cache_type,
 				speculative_decoding,
-				token_prediction,
-				prioritize_gpu
+				token_prediction
 			})
 		});
 

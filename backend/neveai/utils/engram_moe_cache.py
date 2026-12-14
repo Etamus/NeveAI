@@ -85,8 +85,8 @@ def _budget(devices, binary, model, table, layers, ctx, projector, kv_type, mtp)
     return min(room, model.stat().st_size >> 20) // 256 * 256
 
 
-def cached_expert_args(binary: Path, model, table, n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, kv_type, mtp):
-    if prioritize_gpu or n_gpu_layers == 0:
+def cached_expert_args(binary: Path, model, table, n_gpu_layers, n_ctx, mmproj_path, kv_type, mtp):
+    if n_gpu_layers == 0:
         raise ValueError('O cache MoE requer GPU com offload dos especialistas na CPU. Desative a prioridade de GPU ou selecione outro modo Engram.')
     budget = _budget(_cuda_memory(binary), binary, model, table, n_gpu_layers, n_ctx, mmproj_path, kv_type, mtp)
     if budget < 1024:
@@ -94,9 +94,9 @@ def cached_expert_args(binary: Path, model, table, n_gpu_layers, prioritize_gpu,
     return ['--cpu-moe', '--moe-cache-mib', str(budget)]
 
 
-def choose_auto_cached_expert_args(binary, model, table, n_gpu_layers, prioritize_gpu, n_ctx, mmproj_path, kv_type, mtp):
+def choose_auto_cached_expert_args(binary, model, table, n_gpu_layers, n_ctx, mmproj_path, kv_type, mtp):
     from neveai.utils.engram import header
-    if n_gpu_layers == 0 or prioritize_gpu:
+    if n_gpu_layers == 0:
         return []
     try:
         meta = header(model)

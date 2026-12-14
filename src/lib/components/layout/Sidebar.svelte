@@ -435,7 +435,6 @@
 		const newSidebarWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + dx));
 
 		sidebarWidth.set(newSidebarWidth);
-		document.documentElement.style.setProperty('--sidebar-width', `${newSidebarWidth}px`);
 	};
 
 	onMount(() => {
@@ -443,31 +442,8 @@
 		// Clear any stale collapsed state for the sidebar-chats folder
 		localStorage.removeItem('sidebar-chats-folder-state');
 
-		try {
-			const width = Number(localStorage.getItem('sidebarWidth'));
-			if (!Number.isNaN(width) && width >= MIN_WIDTH && width <= MAX_WIDTH) {
-				sidebarWidth.set(width === 260 ? 276 : width);
-			}
-		} catch {}
-
-		document.documentElement.style.setProperty('--sidebar-width', `${$sidebarWidth}px`);
-		sidebarWidth.subscribe((w) => {
-			document.documentElement.style.setProperty('--sidebar-width', `${w}px`);
-		});
-
 		let desktopSidebarOpen = localStorage.sidebar !== 'false';
 		let applyingResponsiveState = false;
-		const desktopShell =
-			new URLSearchParams(window.location.search).has('neve-desktop') ||
-			sessionStorage.getItem('neve-desktop-window') === '1';
-		const sidebarStartupFixKey = 'neve-sidebar-startup-fix-v1';
-		if (desktopShell && localStorage.getItem(sidebarStartupFixKey) !== '1') {
-			desktopSidebarOpen = true;
-			localStorage.sidebar = 'true';
-			localStorage.setItem(sidebarStartupFixKey, '1');
-		}
-
-		showSidebar.set($mobile ? false : desktopSidebarOpen);
 
 		const unsubscribers = [
 			mobile.subscribe((value) => {
@@ -610,16 +586,6 @@
 		}, 0);
 	};
 
-	const itemClickHandler = async () => {
-		selectedChatId = null;
-		chatId.set('');
-
-		if ($mobile) {
-			showSidebar.set(false);
-		}
-
-		await tick();
-	};
 
 	const libraryClickHandler = async () => {
 		selectedChatId = null;
