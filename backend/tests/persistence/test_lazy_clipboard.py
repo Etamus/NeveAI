@@ -125,6 +125,24 @@ def test_invalid_avi_and_explicit_type_restriction(routes, app):
     assert record.data["error"] == "File type video/avi is not supported for processing"
 
 
+@pytest.mark.parametrize("mime", ["video/mp4", "application/octet-stream"])
+def test_mp4_normal_chat_prepares_without_stt_mime_configuration(routes, app, mime):
+    import av
+
+    out = io.BytesIO()
+    with av.open(out, "w", format="mp4") as media:
+        video = media.add_stream("mpeg4", rate=24)
+        video.width = video.height = 32
+        frame = av.VideoFrame(32, 32, "yuv420p")
+        for packet in video.encode(frame) + video.encode():
+            media.mux(packet)
+    with patch.object(routes.files, "transcribe") as stt:
+        record = app.upload(out.getvalue(), "clip.mp4", mime, {})
+    stt.assert_not_called()
+    assert record.data["status"] == "completed", record.data
+    assert "mpeg4 32x32" in record.data["content"]
+
+
 def test_upload_status_exact_inline_history_and_regeneration(routes, app):
     text = "  <section>\r\n\tOl\u00e1\u0301<br/>\r\n" * 2200 + "</section>  \n"
     record = app.upload(text.encode(), metadata={"pastedText": True, "clipboard_index": "indexed",

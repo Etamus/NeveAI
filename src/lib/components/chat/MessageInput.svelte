@@ -1355,7 +1355,9 @@
 				const message = e instanceof Error ? e.message : String(e);
 				const unsupported = /^File type (.+?) is not supported for processing\.?$/i.exec(message);
 				toast.error(unsupported
-					? $i18n.t('File type {{type}} is not supported for processing', { type: unsupported[1] })
+					? unsupported[1].toLowerCase().startsWith('video/')
+						? $i18n.t('File type video is not supported for processing')
+						: $i18n.t('File type {{type}} is not supported for processing', { type: unsupported[1] })
 					: $i18n.t(message));
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
@@ -1998,7 +2000,7 @@
 	$: if (dictation && (dictation.chat !== $chatId || !loaded || composerPromptHidden)) dictation = null;
 	$: if (pendingDictation && (pendingDictation.chat !== $chatId || !loaded || composerPromptHidden || showHaruVoice)) pendingDictation = null;
 	onDestroy(() => { pendingDictation = null; });
-	$: offerVoice = !responseInProgress && !prompt.trim() && !files.length && !canSubmitMessage &&
+	$: offerVoice = $config?.features?.enable_haru_voice !== false && !responseInProgress && !prompt.trim() && !files.length && !canSubmitMessage &&
 		!uploadPending && !pendingImageAttachments && !composerPromptHidden;
 
 	async function beginDictation() {

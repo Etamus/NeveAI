@@ -170,18 +170,25 @@ def clipboard_retrieval_records(file_ids, full_context, user, db):
 
 
 AVI_TYPES = {"video/avi", "video/x-msvideo", "video/msvideo", "video/vnd.avi", "application/x-troff-msvideo"}
+VIDEO_CONTAINERS = {
+    "mp4": ("mov", {"video/mp4", "video/x-m4v"}, {".mp4", ".m4v"}),
+    "mov": ("mov", {"video/quicktime"}, {".mov"}),
+    "webm": ("matroska", {"video/webm"}, {".webm"}),
+    "mkv": ("matroska", {"video/x-matroska", "video/matroska"}, {".mkv"}),
+    "avi": ("avi", AVI_TYPES, {".avi"}),
+}
 
 
-def _avi_attachment_content(request, path, metadata, user):
+def _video_attachment_content(request, path, metadata, user, label, container):
     import av
 
     try:
-        with av.open(path, format="avi", options={"protocol_whitelist": "file"}) as media:
+        with av.open(path, format=container, options={"protocol_whitelist": "file"}) as media:
             video = next(iter(media.streams.video), None)
             audio = next(iter(media.streams.audio), None)
             if not video and not audio:
                 raise ValueError("No media streams")
-            parts = ["AVI"]
+            parts = [label.upper()]
             if media.duration:
                 parts.append(f"{media.duration / av.time_base:.2f} s")
             if video:
@@ -189,9 +196,11 @@ def _avi_attachment_content(request, path, metadata, user):
             if audio:
                 parts.append(f"Audio: {audio.codec_context.name} {audio.rate} Hz")
     except (av.FFmpegError, ValueError, EOFError) as exc:
-        raise ValueError("Could not read this AVI file.") from exc
+        if label == "avi":
+            raise ValueError("Could not read this AVI file.") from exc
+        raise ValueError("Could not read this video file.") from exc
     if audio:
-        transcript = transcribe(request, path, metadata, user, container_format="avi")
+        transcript = transcribe(request, path, metadata, user, container_format=container)
         if transcript.get("text"):
             parts.append(transcript["text"])
     return "\n".join(parts)
@@ -210,11 +219,17 @@ def process_uploaded_file(
         try:
             content_type = file.content_type
             mime = (content_type or "").partition(";")[0].strip().lower()
-            if mime in AVI_TYPES or (mime in {"", "application/octet-stream"} and file_item.filename.lower().endswith(".avi")):
+            suffix = os.path.splitext(file_item.filename)[1].lower()
+            for label, (container, aliases, suffixes) in VIDEO_CONTAINERS.items():
+                if mime not in aliases and not (mime in {"", "application/octet-stream"} and suffix in suffixes):
+                    continue
                 supported = getattr(request.app.state.config, "STT_SUPPORTED_CONTENT_TYPES", [])
-                if supported and not any(strict_match_mime_type(supported, alias) for alias in AVI_TYPES):
-                    raise ValueError(f"File type {mime or 'video/avi'} is not supported for processing")
-                content = _avi_attachment_content(request, Storage.get_file(file_path), file_metadata, user)
+                if supported and not any(strict_match_mime_type(supported, alias) for alias in aliases):
+                    reported_mime = mime if mime.startswith("video/") else sorted(aliases)[0]
+                    raise ValueError(f"File type {reported_mime} is not supported for processing")
+                content = _video_attachment_content(
+                    request, Storage.get_file(file_path), file_metadata, user, label, container
+                )
                 process_file(request, ProcessFileForm(file_id=file_item.id, content=content), user=user, db=db_session)
                 return
 

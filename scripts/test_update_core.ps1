@@ -57,7 +57,7 @@ try {
   $latestTag='v1.1.0';$currentVersion='v1.0.0';$zipUrl='fixture';$updateLlama=$false;$script:FailValidation=$fail
   $failed=$false
   $script:AgentSetupCalls=0
-  try{[void](Update-NeveAI)}catch{$failed=$true}
+  try{[void](Update-NeveAI -PreparedPackage)}catch{$failed=$true}
   Assert ($failed -eq $fail) "Unexpected update result: $fail"
   Assert ($script:AgentSetupCalls -eq [int](-not $fail)) 'Optional setup ran before commit or was omitted'
   Assert ((Test-Path -LiteralPath $agentMarker) -eq $fail) 'Optional failure did not revoke readiness, or rollback lost it'

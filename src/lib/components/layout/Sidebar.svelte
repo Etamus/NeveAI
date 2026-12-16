@@ -649,7 +649,7 @@
 
 {#if !$mobile && !$showSidebar}
 	<div
-		class=" pt-[7px] pb-2 px-2 flex flex-col justify-between text-black dark:text-white bg-gray-50 dark:bg-gray-850 hover:bg-gray-50/30 dark:hover:bg-gray-800/30 h-full z-10 transition-all border-e-[0.5px] border-gray-50 dark:border-gray-850/30"
+		class="sidebar-compact pt-2 pb-2 px-2 flex flex-col justify-between text-black dark:text-white bg-gray-50 dark:bg-gray-850 hover:bg-gray-50/30 dark:hover:bg-gray-800/30 h-full z-10 transition-all border-e-[0.5px] border-gray-50 dark:border-gray-850/30"
 		id="sidebar"
 	>
 		<button
@@ -658,25 +658,26 @@
 				showSidebar.set(!$showSidebar);
 			}}
 		>
-			<div class="pb-1.5">
+			<div class="pb-[0.9375rem]">
 				<Tooltip
-					content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
+					content={$i18n.t('Open Sidebar')}
 					placement="right"
+					tippyOptions={{ onShow: ({ reference }) => reference.matches(':hover') || !!reference.querySelector(':focus-visible') }}
 				>
 					<button
 						class="flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition group {isWindows
 							? 'cursor-pointer'
 							: 'cursor-[e-resize]'}"
-						aria-label={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
+						aria-label={$i18n.t('Open Sidebar')}
 					>
-						<div class=" self-center flex items-center justify-center size-9">
+						<div class="self-center flex items-center justify-center w-9 h-8.5">
 							<Sidebar className="size-5" />
 						</div>
 					</button>
 				</Tooltip>
 			</div>
 
-			<div class="-mt-[0.5px]">
+			<div class="sidebar-compact-actions flex flex-col gap-1">
 				<div class="">
 					<Tooltip content={$i18n.t('New Chat')} placement="right">
 						<a
@@ -693,7 +694,7 @@
 							aria-label={$i18n.t('New Chat')}
 						>
 							<div class=" self-center flex items-center justify-center size-9">
-								<PencilSquare className="size-4.5" />
+								<PencilSquare className="size-4.5" strokeWidth="2" />
 							</div>
 						</a>
 					</Tooltip>
@@ -713,7 +714,7 @@
 							aria-label={$i18n.t('Sidebar Search')}
 						>
 							<div class=" self-center flex items-center justify-center size-9">
-								<Search className="size-4.5" />
+								<Search className="relative -top-px size-4.5" strokeWidth="2" />
 							</div>
 						</button>
 					</Tooltip>
@@ -745,7 +746,7 @@
 
 		<div>
 			<div>
-				<div class=" py-2 flex justify-center items-center">
+				<div class="flex items-center pl-1">
 					{#if $user !== undefined && $user !== null}
 						<UserMenu
 							let:open={userMenuOpen}
@@ -754,14 +755,14 @@
 							}}
 						>
 							<div
-								class=" cursor-pointer flex rounded-md hover:bg-gray-100 dark:hover:bg-gray-700/50 transition group {userMenuOpen ? 'bg-gray-100 dark:bg-gray-700/50' : ''}"
+								class="cursor-pointer flex min-h-11 items-center group"
 							>
 								<div class="self-center relative">
 									<img
 										src={($user?.profile_image_url ?? '').startsWith('data:')
 											? $user?.profile_image_url
 											: `${NEVEAI_API_BASE_URL}/users/${$user?.id}/profile/image`}
-										class=" size-6.5 object-cover rounded-full"
+										class="size-6.5 object-cover rounded-full transition-[filter] group-hover:brightness-110 {userMenuOpen ? 'brightness-110' : ''}"
 										alt={$i18n.t('Open User Profile Menu')}
 										aria-label={$i18n.t('Open User Profile Menu')}
 										on:error={(e) => { (e.currentTarget as HTMLImageElement).src = generateInitialsImage($user?.name ?? '?'); }}
@@ -807,7 +808,7 @@
 					</div>
 				</a>
 				<Tooltip
-					content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
+					content={$showSidebar ? $i18n.t('Close Sidebar') : ''}
 					placement="bottom"
 				>
 					<button
@@ -817,7 +818,7 @@
 						on:click={() => {
 							showSidebar.set(!$showSidebar);
 						}}
-						aria-label={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
+						aria-label={$i18n.t('Close Sidebar')}
 					>
 						<div class=" self-center p-1.5">
 							<Sidebar />
@@ -1207,6 +1208,9 @@
 	{/if}
 
 <style>
+	.sidebar-compact-actions :global(a),
+	.sidebar-compact-actions :global(button),
+	.sidebar-compact-actions :global(.size-9) { height: 1.875rem; }
 	.sidebar-desktop {
 		--sidebar-list-surface: color-mix(in srgb, var(--color-gray-50) 70%, white);
 		background-color: var(--sidebar-list-surface);

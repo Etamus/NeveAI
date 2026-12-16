@@ -1454,6 +1454,8 @@ async def get_app_config(request: Request):
                     "enable_code_interpreter": app.state.config.ENABLE_CODE_INTERPRETER,
                     "enable_stable_diffusion": app.state.config.ENABLE_STABLE_DIFFUSION,
                     "enable_model3d_generation": os.name == "nt" and app.state.config.ENABLE_STABLE_DIFFUSION,
+                    "enable_code_workbench": sys.platform == "win32",
+                    "enable_haru_voice": haru_voice.runtime_supported(),
                     "enable_music_generation": app.state.config.ENABLE_MUSIC_GENERATION,
                     "enable_video_generation": app.state.config.ENABLE_VIDEO_GENERATION,
                     "enable_autocomplete_generation": app.state.config.ENABLE_AUTOCOMPLETE_GENERATION,

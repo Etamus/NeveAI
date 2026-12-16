@@ -827,7 +827,7 @@
 			? $i18n.t('Run the installer to download llama.cpp before loading local models.')
 			: searchValue
 				? $i18n.t('Adjust your search to find the model you are looking for.')
-				: $i18n.t('Click "Download models" to install one, or place .gguf files in the models folder.');
+				: $i18n.t('Install or import a .gguf model.');
 	let modelLayout: 'grid' | 'list' = 'grid';
 	let modelSort: 'name' | 'size' = 'name';
 	let sortMenuOpen = false;
@@ -1780,7 +1780,7 @@
 						</div>
 					</div>
 					<div class="model-rows-space">
-					<div bind:this={modelList} use:modelGridWheel use:spaceForScrollbar={[gridModels.length, modelLayout, localLoading]} class="unified-model-list overflow-y-auto overscroll-contain">
+					<div bind:this={modelList} use:modelGridWheel use:spaceForScrollbar={[gridModels.length, modelLayout, localLoading]} class="unified-model-list overflow-y-auto overscroll-contain" class:model-list-empty={!localLoading && gridModels.length === 0}>
 						{#if localLoading && !hasCachedModelRows}
 							<div class="h-24"></div>
 						{:else if gridModels.length === 0}
@@ -1851,6 +1851,12 @@
 		.unified-model-list {
 			height: calc(round(down, 100cqh + var(--model-row-gap), var(--model-row-height) + var(--model-row-gap)) - var(--model-row-gap));
 		}
+	}
+	.unified-model-list.model-list-empty {
+		display: grid;
+		place-items: center;
+		height: 100%;
+		padding-bottom: 3rem;
 	}
 	@media (max-width: 767px) {
 		.unified-download-view { height: 100%; }

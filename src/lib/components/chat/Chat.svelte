@@ -4772,7 +4772,7 @@
 			enabled: thinkingEnabled, extended: thinkingExtendedEnabled,
 			unlimited: thinkingUnlimitedEnabled, maximum: thinkingMaximumEnabled
 		};
-		const codingAllowed = $codeWorkbench && reasoning.enabled;
+		const codingAllowed = $config?.features?.enable_code_workbench !== false && $codeWorkbench && reasoning.enabled;
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
 		const requestContextWindow = getUsageContextWindow({

@@ -1,15 +1,16 @@
 <script lang="ts">
 	export let className = 'size-4';
 	export let strokeWidth = '1.5';
+	export let filled = false;
 </script>
 
 <svg
 	aria-hidden="true"
 	xmlns="http://www.w3.org/2000/svg"
-	fill="none"
+	fill={filled ? 'currentColor' : 'none'}
 	viewBox="0 0 24 24"
 	stroke-width={strokeWidth}
-	stroke="currentColor"
+	stroke={filled ? 'none' : 'currentColor'}
 	class={className}
 >
 	<path

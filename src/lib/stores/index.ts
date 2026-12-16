@@ -272,6 +272,8 @@ type Config = {
 		enable_music_generation?: boolean;
 		enable_video_generation?: boolean;
 		enable_model3d_generation?: boolean;
+		enable_code_workbench?: boolean;
+		enable_haru_voice?: boolean;
 		enable_admin_export: boolean;
 		enable_admin_chat_access: boolean;
 		enable_admin_analytics: boolean;

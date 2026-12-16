@@ -1,4 +1,4 @@
-param([switch]$Automatic,[switch]$InvalidAutomatic,[switch]$StaleAutomatic)
+param([switch]$Automatic,[switch]$InvalidAutomatic,[switch]$StaleAutomatic,[switch]$Both)
 $ErrorActionPreference='Stop'
 $repository=Split-Path -Parent $PSScriptRoot
 $root=Join-Path ([IO.Path]::GetTempPath()) ('neve-update-window-'+[guid]::NewGuid().ToString('N'))
@@ -23,6 +23,26 @@ try {
  $url='https://github.com/ggml-org/llama.cpp/releases/download/b2/llama-b2-bin-win-cpu-x64.zip'
  $manifest=@{id=$job;root=$root;owner='fixture';targets=@('llama');status='ready';progress=100;phase='Ready';versions=@{llama='b2'};packages=@(@{file='llama.zip';url=$url;sha256=(Get-FileHash $package).Hash.ToLowerInvariant()});llama=@{backend='cpu';release=@{tag_name='b2';assets=@(@{name='llama-b2-bin-win-cpu-x64.zip';browser_download_url=$url})}}}
  $manifestPath=Join-Path $jobRoot 'manifest.json'
+ if($Both){
+  $release=Join-Path $root 'neve-release'
+  $parts=@('instalar.bat','launchers/instalar.ps1','launchers/instalar.vbs','launchers/iniciar.ps1','launchers/iniciar.vbs',
+   'launchers/update-core.ps1','launchers/apply-update.ps1','launchers/runtime-validation.ps1','launchers/process-ownership.ps1',
+   'launchers/installer-release-cache.ps1','backend/neveai/__init__.py','backend/neveai/main.py',
+   'backend/neveai/routers/music_generation.py','backend/neveai/routers/video_generation.py',
+   'backend/neveai/models/users.py','backend/neveai/models/models.py','backend/neveai/models/auths.py',
+   'backend/neveai/routers/auths.py','backend/neveai/utils/auth.py','desktop/runtime.json','desktop/setup_runtime.py',
+   'desktop/NeveWindow.cs','desktop/app.manifest','desktop/verify-runtime.ps1','desktop/profile_migration.py')
+  foreach($part in $parts){Put (Join-Path $release $part) 'fixture'}
+  foreach($part in @('instalar.bat','launchers/instalar.ps1','launchers/instalar.vbs','launchers/iniciar.vbs')){
+   Put (Join-Path $root $part) 'installed fixture'
+  }
+  $manifest.targets=@('llama','neve')
+  $manifest.neve=@{tag='v1.1.0';url='https://api.github.com/fixture'}
+  $manifest.versions.neve='v1.1.0'
+  $neveZip=Join-Path $jobRoot 'neve.zip'
+  Compress-Archive -Path $release -DestinationPath $neveZip
+  $manifest.packages+=@{file='neve.zip';url=$manifest.neve.url;sha256=(Get-FileHash $neveZip).Hash.ToLowerInvariant()}
+ }
  Put $manifestPath ($manifest | ConvertTo-Json -Depth 24)
  $shell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
  $args=@('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$(Join-Path $root 'launchers/apply-update.ps1')`"",'-Root',"`"$root`"",'-Job',$job,'-ValidateOnly')
@@ -61,6 +81,12 @@ try {
  if([IO.File]::ReadAllText((Join-Path $root 'backend/data/neve.db')) -ne 'preserved'){throw 'Database changed'}
  $expectedTag=if($InvalidAutomatic){'b1'}elseif($StaleAutomatic){'b3'}else{'b2'}
  if((Get-Content (Join-Path $root 'llamacpp-server/version.txt') -First 1) -ne $expectedTag){throw 'Llama version mismatch'}
+ if($Both){
+  if((Get-Content (Join-Path $root 'version.txt') -First 1) -ne 'v1.1.0'){throw 'Neve version mismatch'}
+  $log=Get-Content -LiteralPath (Join-Path $root 'logs/update.log') -Raw
+  if($log.IndexOf('NeveAI atualizado para') -lt 0 -or $log.IndexOf('NeveAI atualizado para') -ge $log.IndexOf('Alvo llama.cpp:')){throw 'Neve must finish before llama.cpp'}
+  if($state.components.neve.progress -ne 100 -or $state.components.llama.progress -ne 100){throw 'Each component must reach 100%'}
+ }
  Write-Output 'Branded native update window, staged llama application, tamper detection and data preservation passed'
 }finally{
  if($process -and -not $process.HasExited){$process | Stop-Process -Force}

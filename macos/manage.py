@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 
 from adapt import adapt_snapshot
-from native_updates import LLAMA_RELEASES, native_llama_release
+from native_updates import LLAMA_RELEASES, native_llama_plan
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
@@ -32,6 +32,13 @@ PYTHON = RUNTIME / "venv/bin/python"
 NODE_VERSION = "v22.23.3"
 STATE = RUNTIME / "installation.json"
 LOGS = RUNTIME / "logs"
+MEDIA_TAG = "b6.1.1"
+MEDIA_SHA256 = {
+    "ffmpeg-darwin-arm64.gz": "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa",
+    "ffmpeg-darwin-x64.gz": "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106",
+    "ffprobe-darwin-arm64.gz": "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be",
+    "ffprobe-darwin-x64.gz": "d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186",
+}
 
 
 def checked_path(path):
@@ -76,6 +83,10 @@ def download(url, destination, sha256=None):
         raise ValueError("Download sem HTTPS recusado")
     destination = checked_path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if sha256 and destination.is_file():
+        with destination.open("rb") as cached:
+            if hashlib.file_digest(cached, "sha256").hexdigest() == sha256:
+                return
     temporary = destination.with_suffix(destination.suffix + ".part")
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "Neve-macOS"})
@@ -84,8 +95,10 @@ def download(url, destination, sha256=None):
             temporary.open("wb") as output,
         ):
             shutil.copyfileobj(response, output)
-        if sha256 and hashlib.sha256(temporary.read_bytes()).hexdigest() != sha256:
-            raise RuntimeError(f"Checksum incorreto: {destination.name}")
+        if sha256:
+            with temporary.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
+                    raise RuntimeError(f"Checksum incorreto: {destination.name}")
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -320,126 +333,119 @@ def install_node(arch):
 
 
 def install_media(arch, emit):
-    release = get_json(
-        "https://api.github.com/repos/eugeneware/ffmpeg-static/releases/tags/b6.1.1"
-    )
     architecture = "arm64" if arch == "arm64" else "x64"
     target = checked_path(RUNTIME / "tools/media")
     target.mkdir(parents=True, exist_ok=True)
     for command in ("ffmpeg", "ffprobe"):
         name = f"{command}-darwin-{architecture}.gz"
-        asset = next(
-            (
-                item
-                for item in release["assets"]
-                if item["name"] == name and item.get("digest")
-            ),
-            None,
-        )
-        if not asset:
-            raise RuntimeError(f"Binario nativo com checksum ausente: {name}")
         archive = RUNTIME / "downloads" / name
         download(
-            asset["browser_download_url"],
+            f"https://github.com/eugeneware/ffmpeg-static/releases/download/{MEDIA_TAG}/{name}",
             archive,
-            asset["digest"].removeprefix("sha256:"),
+            MEDIA_SHA256[name],
         )
-        with (
-            gzip.open(archive, "rb") as source,
-            (target / command).open("wb") as output,
-        ):
-            shutil.copyfileobj(source, output)
-        (target / command).chmod(0o755)
-        run([target / command, "-version"], emit=emit)
-    return release["tag_name"]
+        with tempfile.TemporaryDirectory(dir=target, prefix="media-") as folder:
+            candidate = Path(folder) / command
+            with gzip.open(archive, "rb") as source, candidate.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            candidate.chmod(0o755)
+            run([candidate, "-version"], emit=emit)
+            candidate.replace(target / command)
+    return MEDIA_TAG
 
 
-def install_llama(arch, emit):
-    tag, asset = native_llama_release(get_json(LLAMA_RELEASES), arch)
+def install_llama(arch, emit, plan=None):
+    tag, asset = plan or native_llama_plan(get_json(LLAMA_RELEASES), arch)
     emit(f"llama.cpp {tag}: {arch}")
-    archive = RUNTIME / "downloads" / asset["name"]
-    download(
-        asset["browser_download_url"], archive, asset["digest"].removeprefix("sha256:")
-    )
-    stage = RUNTIME / "llama-stage"
-    if stage.exists():
-        shutil.rmtree(checked_path(stage))
-    unpack(archive, stage)
-    server = next(stage.rglob("llama-server"), None)
-    if not server:
-        raise RuntimeError("llama-server ausente no arquivo oficial.")
-    destination = APP / "llamacpp-server/bin"
-    for item in server.parent.iterdir():
-        if item.is_file():
-            shutil.copy2(item, destination / item.name)
-            (destination / item.name).chmod(0o755)
-    backend = "macOS native"
-    try:
-        run([destination / "llama-server", "--version"], emit=emit)
-    except (OSError, RuntimeError):
-        emit(
-            "Binario oficial incompatível com este macOS; compilando o mesmo release localmente."
-        )
-        run(["/usr/bin/xcrun", "--find", "clang"], emit=emit)
-        run([PYTHON, "-m", "pip", "install", "cmake>=3.25,<5"], emit=emit)
-        repo = RUNTIME / "sources/llama.cpp"
-        if not repo.exists():
-            repo.parent.mkdir(parents=True, exist_ok=True)
-            run(
-                [
-                    "/usr/bin/git",
-                    "clone",
-                    "https://github.com/ggml-org/llama.cpp",
-                    repo,
-                ],
-                emit=emit,
-            )
-        run(["/usr/bin/git", "-C", repo, "fetch", "--tags"], emit=emit)
-        run(
-            ["/usr/bin/git", "-C", repo, "checkout", "--detach", tag],
-            emit=emit,
-        )
-        build = repo / ("build-" + tag)
-        cmake = PYTHON.parent / "cmake"
-        run(
-            [
-                cmake,
-                "-S",
-                repo,
-                "-B",
-                build,
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                f'-DGGML_METAL={ "ON" if arch == "arm64" else "OFF" }',
-                "-DGGML_OPENMP=OFF",
-                "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
-            ],
-            emit=emit,
-        )
-        run(
-            [
-                cmake,
-                "--build",
-                build,
-                "--parallel",
-                str(min(os.cpu_count() or 2, 8)),
-                "--target",
-                "llama-server",
-                "llama-cli",
-                "llama-fit-params",
-            ],
-            emit=emit,
-        )
-        for item in (build / "bin").iterdir():
+    root = APP / "llamacpp-server"
+    root.mkdir(parents=True, exist_ok=True)
+    version = root / "version.txt"
+    destination = root / "bin"
+    if version.is_file() and version.read_text(encoding="utf-8").splitlines()[:1] == [tag]:
+        try:
+            run([destination / "llama-server", "--version"], emit=emit)
+        except (OSError, RuntimeError):
+            pass
+        else:
+            return tag
+    with tempfile.TemporaryDirectory(dir=root, prefix="llama-stage-") as folder:
+        stage = Path(folder)
+        binaries = None
+        origin = "official-source"
+        if asset:
+            archive = RUNTIME / "downloads" / asset["name"]
+            download(asset["browser_download_url"], archive, asset["digest"].removeprefix("sha256:"))
+            unpack(archive, stage / "archive")
+            server = next((stage / "archive").rglob("llama-server"), None)
+            if not server:
+                raise RuntimeError("llama-server ausente no arquivo oficial.")
+            server.chmod(0o755)
+            try:
+                run([server, "--version"], emit=emit)
+                binaries = server.parent
+                origin = asset["name"]
+            except (OSError, RuntimeError):
+                emit("Binario oficial incompativel; tentando compilar a mesma release.")
+        if binaries is None:
+            if not developer_tools_available():
+                raise RuntimeError(
+                    "Este Mac precisa compilar llama.cpp. Instale os Command Line Tools "
+                    "(xcode-select --install) e execute o instalador novamente."
+                )
+            binaries = build_llama(arch, tag, emit)
+
+        candidate = stage / "bin"
+        candidate.mkdir()
+        for item in binaries.iterdir():
             if item.is_file():
-                shutil.copy2(item, destination / item.name)
-                (destination / item.name).chmod(0o755)
-        run([destination / "llama-server", "--version"], emit=emit)
+                output = candidate / item.name
+                shutil.copy2(item, output)
+                output.chmod(0o755)
+        run([candidate / "llama-server", "--version"], emit=emit)
         backend = "metal" if arch == "arm64" else "cpu"
-    (APP / "llamacpp-server/version.txt").write_text(
-        f'{tag}\n{backend}\n{asset["name"]}\n', encoding="utf-8"
-    )
+        next_version = stage / "version.txt"
+        next_version.write_text(f"{tag}\n{backend}\n{origin}\n", encoding="utf-8")
+        backup = root / ("bin-backup-" + uuid.uuid4().hex)
+        if destination.exists():
+            destination.replace(backup)
+        try:
+            candidate.replace(destination)
+            next_version.replace(version)
+        except OSError:
+            if destination.exists():
+                destination.replace(candidate)
+            if backup.exists():
+                backup.replace(destination)
+            raise
+        if backup.exists():
+            shutil.rmtree(checked_path(backup))
     return tag
+
+
+def build_llama(arch, tag, emit):
+    run(["/usr/bin/xcrun", "--find", "clang"], emit=emit)
+    run([PYTHON, "-m", "pip", "install", "cmake>=3.25,<5"], emit=emit)
+    repo = checked_path(RUNTIME / "sources/llama.cpp")
+    origin = "https://github.com/ggml-org/llama.cpp"
+    if not repo.exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        run(["/usr/bin/git", "init", repo], emit=emit)
+    run(["/usr/bin/git", "-C", repo, "fetch", "--depth=1", origin, f"refs/tags/{tag}"], emit=emit)
+    run(["/usr/bin/git", "-C", repo, "checkout", "--detach", "FETCH_HEAD"], emit=emit)
+    build = repo / f"build-{tag}-{arch}"
+    cmake = PYTHON.parent / "cmake"
+    run(
+        [cmake, "-S", repo, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
+         f'-DGGML_METAL={"ON" if arch == "arm64" else "OFF"}', "-DGGML_OPENMP=OFF",
+         f"-DCMAKE_OSX_ARCHITECTURES={arch}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"],
+        emit=emit,
+    )
+    run(
+        [cmake, "--build", build, "--parallel", str(min(os.cpu_count() or 2, 8)),
+         "--target", "llama-server", "llama-cli", "llama-fit-params"],
+        emit=emit,
+    )
+    return build / "bin"
 
 
 def install_images(arch, emit):
@@ -541,27 +547,39 @@ def requirements(arch):
     return path
 
 
-def install(images=True, music=True, emit=print):
+def install(images=True, music=True, emit=print, *, studio_assets=True):
     with runtime_lock():
-        _install(images, music, emit)
+        _install(images, music, emit, studio_assets=studio_assets)
 
 
 def developer_tools_available():
     result = subprocess.run(
         ["/usr/bin/xcode-select", "-p"], capture_output=True, text=True
     )
-    return result.returncode == 0 and (
-        Path(result.stdout.strip()) / "usr/bin/clang"
-    ).is_file()
+    if result.returncode != 0:
+        return False
+    clang = subprocess.run(["/usr/bin/xcrun", "--find", "clang"], capture_output=True, text=True)
+    return clang.returncode == 0 and Path(clang.stdout.strip()).is_file()
 
 
-def _install(images=True, music=True, emit=print):
+def _install(images=True, music=True, emit=print, *, studio_assets=True):
     arch = native_arch()
+    if images and arch != "arm64":
+        emit("Os modelos Neve Image oferecidos pela interface precisam de Apple Silicon. Continuando sem imagens.")
+        images = False
     if images and not developer_tools_available():
         raise RuntimeError(
             "Para preparar imagens, instale os Command Line Tools da Apple "
             "(xcode-select --install), ou desmarque imagens / use --no-images."
         )
+    llama_plan = None
+    if arch == "x86_64":
+        llama_plan = native_llama_plan(get_json(LLAMA_RELEASES), arch)
+        if llama_plan[1] is None and not developer_tools_available():
+            raise RuntimeError(
+                "Nao ha binario oficial recente para este Mac Intel. Instale os "
+                "Command Line Tools (xcode-select --install) antes de iniciar a instalacao."
+            )
     LOGS.mkdir(parents=True, exist_ok=True)
     snapshot()
     STATE.unlink(missing_ok=True)
@@ -578,7 +596,7 @@ def _install(images=True, music=True, emit=print):
     run([node / "npm", "ci", "--no-audit", "--no-fund"], emit=emit)
     run([node / "npm", "run", "build"], emit=emit)
     run([node / "node", APP / "node_modules/@officecli/officecli/officecli.js", "--version"], emit=emit)
-    llama = install_llama(arch, emit)
+    llama = install_llama(arch, emit, llama_plan)
     sd_revision = install_images(arch, emit) if images else None
     config = APP / ".env"
     if not config.exists():
@@ -593,10 +611,12 @@ def _install(images=True, music=True, emit=print):
     env["ENABLE_STABLE_DIFFUSION"] = str(images).lower()
     env["ENABLE_MUSIC_GENERATION"] = str(music).lower()
     maker_setup = APP / "backend/prepare_video_edit.py"
-    if maker_setup.is_file():
+    studio_ready = False
+    if studio_assets and maker_setup.is_file():
         emit("Preparando os modelos locais do Neve Studio...")
         try:
             run([PYTHON, maker_setup], emit=emit, env=env)
+            studio_ready = True
         except RuntimeError:
             emit("Modelos locais do Neve Studio nao preparados. Execute Reparar para concluir.")
     # Import validation discovers missing/transitive dependencies before declaring installation complete.
@@ -629,6 +649,7 @@ def _install(images=True, music=True, emit=print):
             "media": media,
             "images": images,
             "music": music,
+            "studio_assets": studio_ready,
             "sd_revision": sd_revision,
             "installed_at": time.time(),
             "verified_http": False,
@@ -675,6 +696,29 @@ def start(browser=False, smoke=False):
         _start(browser, smoke)
 
 
+def probe_native_dependencies():
+    state = json.loads(STATE.read_text(encoding="utf-8"))
+    env = environment()
+    run([APP / "llamacpp-server/bin/llama-server", "--version"], env=env)
+    for command in ("ffmpeg", "ffprobe"):
+        run([RUNTIME / "tools/media" / command, "-version"], env=env)
+    run([PYTHON, "-m", "pip", "check"], env=env)
+    run(
+        [PYTHON, "-c",
+         'import AppKit, WebKit, webview, av, cv2, ctranslate2, sherpa_onnx, pypandoc; '
+         'import numpy as np, onnxruntime as ort, torch; '
+         'from neveai.retrieval.ocr_runtime import get_ocr_engine; '
+         'assert "CPUExecutionProvider" in ort.get_available_providers(); '
+         'assert ctranslate2.get_supported_compute_types("cpu"); '
+         'print("Pandoc:", pypandoc.get_pandoc_version()); '
+         'get_ocr_engine()(np.full((96, 160, 3), 255, dtype=np.uint8)); '
+         'print("Cocoa/OCR CPU OK; MPS:", torch.backends.mps.is_available())'],
+        env=env,
+    )
+    if state.get("studio_assets"):
+        run([PYTHON, APP / "backend/prepare_video_edit.py", "--check"], env=env)
+
+
 def _start(browser=False, smoke=False):
     native_arch()
     if not STATE.is_file() or not (APP / "build/index.html").is_file():
@@ -696,7 +740,7 @@ def _start(browser=False, smoke=False):
                 "Porta 8080 ocupada. Nenhum processo externo foi encerrado."
             )
     env = environment()
-    env["ENABLE_STABLE_DIFFUSION"] = str(state["images"]).lower()
+    env["ENABLE_STABLE_DIFFUSION"] = str(state["images"] and state["arch"] == "arm64").lower()
     env["ENABLE_MUSIC_GENERATION"] = str(state["music"]).lower()
     instance = uuid.uuid4().hex
     env["NEVE_MACOS_INSTANCE"] = instance
@@ -738,7 +782,9 @@ def _start(browser=False, smoke=False):
                 with urllib.request.urlopen(
                     url + "/api/config", timeout=10
                 ) as response:
-                    json.load(response)
+                    config = json.load(response)
+                if config.get("status") is not True or not config.get("version") or not isinstance(config.get("features"), dict):
+                    raise RuntimeError("A configuracao HTTP do backend nao corresponde a NeveAI.")
                 print(
                     "PASS: backend proprio, frontend e configuracao HTTP; encerramento limpo."
                 )
@@ -772,14 +818,16 @@ class InstallerAPI:
         self.lock = threading.Lock()
 
     def capabilities(self):
-        tools = developer_tools_available()
+        apple_silicon = platform.machine() == "arm64"
+        tools = apple_silicon and developer_tools_available()
         try:
             previous = json.loads(STATE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             previous = {}
         if not isinstance(previous, dict):
             previous = {}
-        return {"images": tools, "select_images": tools and previous.get("images", True),
+        return {"images": tools, "image_arch_supported": apple_silicon,
+                "select_images": tools and previous.get("images", True),
                 "select_music": previous.get("music", True)}
 
     def emit(self, line):
@@ -827,7 +875,9 @@ def main():
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--no-images", action="store_true")
     parser.add_argument("--no-music", action="store_true")
+    parser.add_argument("--no-studio-assets", action="store_true", help="Skip optional model downloads in CLI smoke installations.")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--probe-native", action="store_true", help="Load and check installed native dependencies.")
     args = parser.parse_args()
     native_arch()
     if args.mode == "install" and not args.cli:
@@ -851,7 +901,7 @@ def main():
             print(line, flush=True)
             api.emit(line)
 
-        install(not args.no_images, not args.no_music, emit)
+        install(not args.no_images, not args.no_music, emit, studio_assets=not args.no_studio_assets)
     elif args.mode == "start":
         start(args.browser)
     else:
@@ -871,6 +921,9 @@ def main():
         )
         if args.smoke:
             start(smoke=True)
+        if args.probe_native:
+            with runtime_lock():
+                probe_native_dependencies()
 
 
 if __name__ == "__main__":

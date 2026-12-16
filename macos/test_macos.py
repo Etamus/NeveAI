@@ -75,14 +75,30 @@ class MacIsolationTests(unittest.TestCase):
             snapshot.assert_not_called()
         self.assertTrue(json.loads(state.read_text())["verified_http"])
 
+    def test_intel_without_tools_fails_before_changing_existing_installation(self):
+        manage.write_json(manage.STATE, {"verified_http": True})
+        with (
+            patch.object(manage, "native_arch", return_value="x86_64"),
+            patch.object(manage, "get_json", return_value=[{"tag_name": "b20"}]),
+            patch.object(manage, "developer_tools_available", return_value=False),
+            patch.object(manage, "snapshot") as snapshot,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Command Line Tools"):
+                manage._install(images=False)
+        snapshot.assert_not_called()
+        self.assertTrue(json.loads(manage.STATE.read_text())["verified_http"])
+
     def test_installer_detects_optional_image_tools(self):
-        with patch.object(manage, "developer_tools_available", return_value=False):
-            self.assertEqual(manage.InstallerAPI().capabilities(),
-                             {"images": False, "select_images": False, "select_music": True})
-        manage.write_json(manage.STATE, {"images": False, "music": False})
-        with patch.object(manage, "developer_tools_available", return_value=True):
-            self.assertEqual(manage.InstallerAPI().capabilities(),
-                             {"images": True, "select_images": False, "select_music": False})
+        with patch.object(manage.platform, "machine", return_value="arm64"):
+            with patch.object(manage, "developer_tools_available", return_value=False):
+                self.assertEqual(manage.InstallerAPI().capabilities(),
+                                 {"images": False, "image_arch_supported": True, "select_images": False, "select_music": True})
+            manage.write_json(manage.STATE, {"images": False, "music": False})
+            with patch.object(manage, "developer_tools_available", return_value=True):
+                self.assertEqual(manage.InstallerAPI().capabilities(),
+                                 {"images": True, "image_arch_supported": True, "select_images": False, "select_music": False})
+        with patch.object(manage.platform, "machine", return_value="x86_64"):
+            self.assertFalse(manage.InstallerAPI().capabilities()["image_arch_supported"])
 
     def test_identity_route_precedes_frontend(self):
         from fastapi import FastAPI
@@ -91,6 +107,8 @@ class MacIsolationTests(unittest.TestCase):
 
         backend = types.ModuleType("neveai.main")
         backend.app = FastAPI()
+        backend.app.state.config = types.SimpleNamespace(ENABLE_VIDEO_GENERATION=True,
+            ENABLE_STABLE_DIFFUSION=True, ENABLE_MUSIC_GENERATION=False)
         frontend = FastAPI()
 
         @frontend.get("/{path:path}")
@@ -104,7 +122,8 @@ class MacIsolationTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         with (
             patch.dict(sys.modules, {"neveai.main": backend}),
-            patch.dict(os.environ, {"NEVE_MACOS_INSTANCE": "test-instance"}),
+            patch.dict(os.environ, {"NEVE_MACOS_INSTANCE": "test-instance",
+                                    "ENABLE_STABLE_DIFFUSION": "false", "ENABLE_MUSIC_GENERATION": "true"}),
         ):
             spec.loader.exec_module(module)
             with TestClient(module.app) as client:
@@ -112,6 +131,9 @@ class MacIsolationTests(unittest.TestCase):
                     client.get("/health/macos").json(), {"instance": "test-instance"}
                 )
                 self.assertIn("<html>", client.get("/").text)
+            self.assertFalse(backend.app.state.config.ENABLE_VIDEO_GENERATION)
+            self.assertFalse(backend.app.state.config.ENABLE_STABLE_DIFFUSION)
+            self.assertTrue(backend.app.state.config.ENABLE_MUSIC_GENERATION)
 
     def test_windows_data_is_not_used(self):
         env = manage.environment()
@@ -322,13 +344,13 @@ class MacIsolationTests(unittest.TestCase):
                                          ("POST", "cancel", {"target": "llama", "id": "job"}), ("POST", "restart", None)):
                 self.assertEqual(client.request(method, base + action, json=form).status_code, 403)
             app.dependency_overrides[ns["get_admin_user"]] = lambda: types.SimpleNamespace(id="admin")
-            self.assertEqual(client.get(base + "state").json(), {"status": "idle"})
+            self.assertEqual(client.get(base + "state").json(), {"status": "idle", "mode": "native-installer"})
             for targets in ([], ["other"]):
                 self.assertEqual(client.post(base + "download", json={"targets": targets}).status_code, 409)
             launch.assert_not_called()
             for targets in (["neve", "llama"], ["llama"]):
                 self.assertEqual(client.post(base + "download", json={"targets": targets}).json(),
-                                 {"status": "idle", "installer_opened": True})
+                                 {"status": "idle", "mode": "native-installer", "installer_opened": True})
             launch.assert_called_once_with(
                 [sys.executable, str(self.here.resolve() / "manage.py"), "install"],
                 cwd=self.here.resolve(), stdin=subprocess.DEVNULL, start_new_session=True,
@@ -394,6 +416,48 @@ class MacIsolationTests(unittest.TestCase):
                 download.assert_called_once_with("https://example.com/bin", manage.RUNTIME / "downloads" / archive, digest[7:])
         with self.assertRaises(RuntimeError):
             native_updates.native_llama_release(releases[:3], "arm64")
+
+    def test_intel_compiles_an_official_tag_when_no_binary_is_published(self):
+        releases = [{"tag_name": "b21", "draft": True}, {"tag_name": "b20", "assets": []}]
+        self.assertEqual(native_updates.native_llama_plan(releases, "x86_64"), ("b20", None))
+        with self.assertRaises(RuntimeError):
+            native_updates.native_llama_plan(releases, "arm64")
+        built = self.here / "build"
+        built.mkdir()
+        (built / "llama-server").write_bytes(b"new binary")
+        with (
+            patch.object(manage, "get_json", return_value=releases),
+            patch.object(manage, "developer_tools_available", return_value=True),
+            patch.object(manage, "build_llama", return_value=built) as build,
+            patch.object(manage, "download") as download,
+            patch.object(manage, "run") as run,
+        ):
+            self.assertEqual(manage.install_llama("x86_64", print), "b20")
+            build.assert_called_once_with("x86_64", "b20", print)
+            download.assert_not_called()
+            self.assertEqual(run.call_args.args[0][1], "--version")
+        self.assertEqual((manage.APP / "llamacpp-server/bin/llama-server").read_bytes(), b"new binary")
+        self.assertEqual((manage.APP / "llamacpp-server/version.txt").read_text().splitlines(),
+                         ["b20", "cpu", "official-source"])
+
+    def test_failed_native_probe_preserves_previous_llama_runtime(self):
+        root = manage.APP / "llamacpp-server"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/llama-server").write_bytes(b"old binary")
+        (root / "version.txt").write_text("b19\ncpu\n")
+        built = self.here / "build"
+        built.mkdir()
+        (built / "llama-server").write_bytes(b"new binary")
+        with (
+            patch.object(manage, "get_json", return_value=[{"tag_name": "b20"}]),
+            patch.object(manage, "developer_tools_available", return_value=True),
+            patch.object(manage, "build_llama", return_value=built),
+            patch.object(manage, "run", side_effect=RuntimeError("native probe failed")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "native probe failed"):
+                manage.install_llama("x86_64", print)
+        self.assertEqual((root / "bin/llama-server").read_bytes(), b"old binary")
+        self.assertEqual((root / "version.txt").read_text(), "b19\ncpu\n")
 
     def test_uv_python_and_scripts_parse(self):
         root = Path(__file__).resolve().parent

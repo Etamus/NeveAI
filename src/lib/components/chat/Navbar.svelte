@@ -21,7 +21,6 @@
 	import Sidebar from '../icons/Sidebar.svelte';
 
 	import ChatBubbleDotted from '../icons/ChatBubbleDotted.svelte';
-	import ChatBubbleDottedChecked from '../icons/ChatBubbleDottedChecked.svelte';
 
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import ChatPlus from '../icons/ChatPlus.svelte';
@@ -148,6 +147,8 @@
 								<button
 									class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition"
 									id="temporary-chat-button"
+									aria-label={$i18n.t('Temporary Chat')}
+									aria-pressed={!!$temporaryChatEnabled}
 									on:click={async () => {
 										await dismissChatDropdowns();
 										if (($settings?.temporaryChatByDefault ?? false) && $temporaryChatEnabled) {
@@ -170,11 +171,7 @@
 									}}
 								>
 									<div class=" m-auto self-center">
-										{#if $temporaryChatEnabled}
-											<ChatBubbleDottedChecked className=" size-4.5" strokeWidth="1.5" />
-										{:else}
-											<ChatBubbleDotted className=" size-4.5" strokeWidth="1.5" />
-										{/if}
+										<ChatBubbleDotted className="size-4.5" strokeWidth="1.5" filled={!!$temporaryChatEnabled} />
 									</div>
 								</button>
 							</Tooltip>

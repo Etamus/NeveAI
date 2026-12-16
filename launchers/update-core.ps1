@@ -953,7 +953,7 @@ function Find-CudaRuntimeAsset($assets, [string]$tag, [string[]]$backends) {
             return $null
         }
 
-function Update-NeveAI {
+function Update-NeveAI([switch]$PreparedPackage) {
             Set-Location -LiteralPath $ROOT
             if (-not $latestTag -or -not $zipUrl) { throw 'Release do NeveAI indisponível para atualização.' }
             $installState = Test-NeveInstallState $ROOT
@@ -990,7 +990,13 @@ function Update-NeveAI {
 
                 PN 18 'Extraindo e validando NeveAI'
                 New-Item $tmpExt -ItemType Directory -Force | Out-Null
-                Expand-Archive $tmpZip -DestinationPath $tmpExt -Force -EA Stop
+                if ($PreparedPackage) {
+                    # Prepared packages have already passed integrity and ZIP path checks.
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    [IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $tmpExt)
+                } else {
+                    Expand-Archive $tmpZip -DestinationPath $tmpExt -Force -EA Stop
+                }
                 $inner = Get-ChildItem -LiteralPath $tmpExt -Directory | Select-Object -First 1
                 if (-not $inner) { throw 'Estrutura inesperada do zip da release.' }
                 $sourceRoot = (Resolve-Path -LiteralPath $inner.FullName).ProviderPath
@@ -1168,7 +1174,8 @@ function Update-NeveAI {
             } catch {
                 $updateError = $_
                 if ($mutationStarted) {
-                    L '[!] A atualização não foi concluída; restaurando a instalação anterior...' 'warn'
+                    try { L '[!] A atualização não foi concluída; restaurando a instalação anterior...' 'warn' } catch {}
+                    try { if ($PreparedPackage) { PN 38 'Restaurando a instalação anterior' } } catch {}
                     try {
                         if ($frontendTransaction) {
                             Remove-Item -LiteralPath $frontendTransaction.Destination -Recurse -Force -EA SilentlyContinue
@@ -1185,7 +1192,7 @@ function Update-NeveAI {
                             $venvPython = Join-Path $ROOT 'backend\neveai\venv\Scripts\python.exe'
                             if (Test-Path -LiteralPath $venvPython) {
                                 $restoreRc = Run $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', $rollbackRequirement) 'restauração das dependências do backend' 3600
-                                if ($restoreRc -ne 0) { L '[!] Não foi possível ressincronizar todas as dependências antigas; os arquivos do projeto foram restaurados.' 'warn' }
+                                if ($restoreRc -ne 0) { try { L '[!] Não foi possível ressincronizar todas as dependências antigas; os arquivos do projeto foram restaurados.' 'warn' } catch {} }
                             }
                         }
                         if ($envBackup -and (Test-Path -LiteralPath $envBackup)) {
@@ -1196,7 +1203,7 @@ function Update-NeveAI {
                         } else {
                             Remove-Item -LiteralPath $VERSION_FILE -Force -EA SilentlyContinue
                         }
-                        L '[OK] Instalação anterior restaurada.'
+                        try { L '[OK] Instalação anterior restaurada.' } catch {}
                     } catch {
                         $preserveRollback = $true
                         [IO.File]::WriteAllText((Join-Path $ROOT 'logs\install-state.txt'), 'failed', [Text.UTF8Encoding]::new($false))

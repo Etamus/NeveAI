@@ -338,7 +338,7 @@ function Set-SplashProgress {
 		[string]$Text,
 		[int]$Value
 	)
-	$statusText.Text = if ($UpdateJob) { 'Atualizando' } else { $Text }
+	$statusText.Text = $Text
 	if ($UpdateJob) { $Value = [Math]::Max($Value, $progressBar.Value) }
 	$progressBar.Value = [Math]::Max(0, [Math]::Min(100, $Value))
 	if ($UpdateJob) { $updatePercentText.Text = "$([int]$progressBar.Value)%" }
@@ -350,7 +350,7 @@ function Sync-UpdateManifestProgress($State) {
 	if ($State.status -eq 'applying') {
 		Set-SplashProgress ([string]$State.phase) ([Math]::Min(99, [int]$State.progress))
 	} elseif ($State.status -eq 'completed') {
-		Set-SplashProgress 'Atualizando' 100
+		Set-SplashProgress 'Atualização concluída' 100
 	}
 }
 
@@ -360,7 +360,7 @@ try {
 	$normalStatusFontSize = $statusText.FontSize
 	if ($UpdateJob) {
 		$versionText.Visibility = 'Collapsed'
-		$statusText.Text = 'Atualizando'
+		$statusText.Text = 'Validando pacotes da atualização...'
 		$statusText.FontSize = 12.5
 		$statusText.Foreground = [Windows.Media.Brushes]::WhiteSmoke
 		$updatePercentText.Visibility = 'Visible'
@@ -374,7 +374,14 @@ try {
 		$powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 		$arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',"`"$applyScript`"",'-Root',"`"$Root`"",'-Job',$UpdateJob)
 		$validation = Start-Process -FilePath $powerShell -ArgumentList ($arguments + @('-ValidateOnly')) -WindowStyle Hidden -PassThru
-		while (-not $validation.HasExited) { Pump-Ui; Start-Sleep -Milliseconds 40 }
+		$validationDeadline = [DateTime]::UtcNow.AddMinutes(10)
+		while (-not $validation.HasExited) {
+			if ([DateTime]::UtcNow -ge $validationDeadline) {
+				Stop-Process -Id $validation.Id -Force -ErrorAction SilentlyContinue
+				throw 'A validação dos pacotes excedeu o tempo disponível. A instalação não foi alterada.'
+			}
+			Pump-Ui; Start-Sleep -Milliseconds 40
+		}
 		if ($validation.ExitCode -ne 0) {
 			if (-not $automaticUpdate) { throw 'Nao foi possivel validar os pacotes da atualizacao. A aplicacao atual foi preservada.' }
 			Write-StartLog 'Pacote automatico invalido ou obsoleto; preservando a instalacao atual.'
@@ -398,6 +405,7 @@ try {
 			Stop-Process -Id $owned -Force -ErrorAction SilentlyContinue
 		}
 		$manifestPath = Join-Path $Root "backend\data\updates\$UpdateJob\manifest.json"
+		Set-SplashProgress 'Preparando instalação...' 0
 		$process = Start-Process -FilePath $powerShell -ArgumentList $arguments -WindowStyle Hidden -PassThru
 		while (-not $process.HasExited) {
 			try {
@@ -407,7 +415,7 @@ try {
 			Start-Sleep -Milliseconds 80
 		}
 		if ($process.ExitCode -ne 0) { throw 'A atualizacao nao foi concluida. Consulte logs\update.log; os mecanismos de recuperacao foram preservados.' }
-		Set-SplashProgress 'Atualizando' 100
+		Set-SplashProgress 'Atualização concluída' 100
 		if ($UpdateOnly) { $window.Close(); exit 0 }
 		}
 	}

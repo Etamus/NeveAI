@@ -21,7 +21,9 @@ window.addEventListener('pywebviewready',async()=>{
  const capabilities=await window.pywebview.api.capabilities();
  document.querySelector('#images').checked=capabilities.select_images;
  document.querySelector('#music').checked=capabilities.select_music;
- document.querySelector('#tools-note').hidden=capabilities.images;
+ const note=document.querySelector('#tools-note');
+ note.hidden=capabilities.images;
+ if (!capabilities.image_arch_supported) note.textContent='Neste Mac Intel, os modelos Neve Image da interface ficam indisponíveis.';
  button.disabled=false;
  button.onclick=async()=>{button.disabled=true;await window.pywebview.api.begin(document.querySelector('#images').checked,document.querySelector('#music').checked);};
  const poll=async()=>{

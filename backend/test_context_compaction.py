@@ -140,9 +140,10 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.messages[-1]['content'] = 'Qual era a chamada exata de filter_ledger_v7?'
         before = copy.deepcopy(self.messages)
         compacted = await self.run_compact()
-        self.assertTrue(compacted[-1]['content'].startswith(before[-1]['content']))
-        self.assertIn('await filter_ledger_v7({ limit: 37 });', compacted[-1]['content'])
-        self.assertNotIn('await filter_ledger_v7', compacted[2]['content'])
+        self.assertEqual(compacted[-1], before[-1])
+        self.assertIn('await filter_ledger_v7({ limit: 37 });', compacted[2]['content'])
+        self.assertEqual(compacted[2]['role'], 'assistant')
+        self.assertNotIn('Relevant quotes from older assistant answers', str(compacted))
         self.assertEqual(self.messages, before)
 
     async def test_short_histories_never_infer(self):

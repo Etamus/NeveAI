@@ -1,0 +1,24 @@
+name: macOS native installation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      NEVE_MACOS_NO_ALERT: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install core and verify the real backend
+        run: bash macos/instalar.command --cli --no-images --no-music --no-studio-assets
+      - name: Check installed native libraries and runtime assets
+        run: bash macos/test-native.sh

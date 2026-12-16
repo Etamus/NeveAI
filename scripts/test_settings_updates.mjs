@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {chromium} from '../logs/ui-image-26/node_modules/playwright/index.mjs';
+import {chromium} from 'playwright';
 
-const browser=await chromium.launch();
+const browser=await chromium.launch(process.env.TEST_BROWSER ? {executablePath:process.env.TEST_BROWSER} : {channel:'msedge'});
 const results=[];
 try {
  for(const mobile of [false,true])for(const theme of ['light','dark']){
@@ -166,7 +166,7 @@ try {
   const phase=await card(target).locator('[data-update-phase]').boundingBox();
   assert(phase.y>=track.y+track.height);
   assert.equal(await card(other).getByRole('progressbar').count(),0);
-  if(theme==='dark')assert(await card(other).getByRole('button').isDisabled());
+  if(theme==='dark')assert.equal(await card(other).getByRole('button').count(),0);
   await page.screenshot({path:`logs/settings-updates-downloading-${mobile?'mobile':'desktop'}-${theme}.png`});
   const beforeRevisit=await card(target).boundingBox();
   await tab('Notificações');
@@ -179,11 +179,12 @@ try {
   }finally{stateGate=null;releaseState();}
   await observeCards();
   job={...job,status:'ready',progress:100,targets:theme==='dark'?['neve','llama']:[target]};
-  await card(target).getByRole('button',{name:/Reiniciar/}).waitFor();
+  const restart=page.getByRole('button',{name:'Reiniciar agora',exact:true});
+  await restart.waitFor();
+  assert.equal(await cards.locator('.update-action').count(),0);
   await verifyCards();
   await page.reload({waitUntil:'networkidle'});await menu();await page.getByRole('menuitem').filter({hasText:'Configurações'}).click();await tab('Atualizações');
-  const restartFrom=theme==='dark'&&mobile?other:target;
-  await card(restartFrom).getByRole('button',{name:/Reiniciar/}).click();
+  await restart.click();
   await card(target).getByText('Reiniciando...', {exact:true}).waitFor();
   if(theme==='dark')await card(other).getByText('Reiniciando...', {exact:true}).waitFor();
   await tab('Sobre');assert.equal(await page.locator('#tab-about button').filter({hasText:/Atualizar/}).count(),0);

@@ -92,6 +92,7 @@ class PreparedUpdates:
         self.task = None
         self.active_job = None
         self.workers = {}
+        self.restart_process = None
         self.lock = asyncio.Lock()
 
     def _write(self, job):
@@ -121,6 +122,11 @@ class PreparedUpdates:
                 if job.get('status') == 'downloading' and (self.task is None or self.task.done()):
                     job.update(status='failed', error='O download foi interrompido. Tente novamente.')
                     self._write(job)
+                if (job.get('status') == 'restarting' and self.restart_process
+                        and self.restart_process[0] == job['id'] and self.restart_process[1].poll() is not None):
+                    job.update(status='failed', error='O instalador encerrou antes de iniciar a atualização. Consulte logs/start-launcher.log.')
+                    self._write(job)
+                    self.restart_process = None
                 return {k: job.get(k) for k in ('id', 'status', 'progress', 'phase', 'error', 'targets', 'versions', 'components')}
             except (OSError, ValueError):
                 continue
@@ -140,7 +146,7 @@ class PreparedUpdates:
                 if existing.get('status') in {'ready', 'restarting', 'applying'}:
                     raise ValueError('Uma atualização já está preparada para reiniciar.')
             job = {'id': uuid.uuid4().hex, 'owner': str(user_id), 'root': str(self.root),
-                   'targets': list(dict.fromkeys(targets)), 'status': 'downloading', 'progress': 0,
+                   'targets': [target for target in ('neve', 'llama') if target in targets], 'status': 'downloading', 'progress': 0,
                    'phase': 'Preparando download', 'versions': {}, 'packages': [], 'created': time.time()}
             job['components'] = {t: {'progress': 0, 'phase': 'Preparando download'} for t in job['targets']}
             self._write(job)
@@ -215,7 +221,7 @@ class PreparedUpdates:
                         await _file_work(output.write, chunk)
                         digest.update(chunk)
                         if time.monotonic() - last > .15:
-                            progress(received / expected if expected else 0)
+                            progress(received / expected if expected else 0, received=received, expected=expected)
                             last = time.monotonic()
                 if expected and received != expected:
                     raise ValueError('O download terminou incompleto.')
@@ -254,7 +260,7 @@ class PreparedUpdates:
                 releases.append(release)
         return releases
 
-    async def _prepare_component(self, job, target, client, neve_started):
+    async def _prepare_component(self, job, target, client, neve_finished):
         folder = self.directory / job['id']
         packages = []
         if target == 'neve':
@@ -301,23 +307,25 @@ class PreparedUpdates:
         if shutil.disk_usage(folder).free < 2 * 1024**3:
             raise ValueError('Libere pelo menos 2 GB de espaço para preparar a atualização.')
         state = job['components'][target]
-        if neve_started is not None and target == 'llama':
-            await neve_started.wait()
+        if neve_finished is not None and target == 'llama' and not neve_finished.is_set():
+            state['phase'] = 'Waiting for Neve'
+            self._write(job)
+            await neve_finished.wait()
         for index, package in enumerate(packages):
             state['phase'] = f"Baixando {package['file']}"
-            def progress(fraction, *, transfer=True):
-                if transfer and target == 'neve' and neve_started is not None:
-                    neve_started.set()
+            def progress(fraction, *, received=0, expected=None):
+                state.update(bytes=received, indeterminate=expected == 0)
                 state['progress'] = max(state['progress'], min(99, round((index + fraction) / len(packages) * 100)))
                 job['phase'] = state['phase']
                 job['progress'] = sum(s['progress'] for s in job['components'].values()) // len(job['components'])
                 self._write(job)
-            progress(0, transfer=False)
+            progress(0)
             destination = folder / package['file']
             sha, size = await self._download(client, package['url'], destination, progress)
             if (package.get('digest') or '').startswith('sha256:') and sha != package['digest'][7:]:
                 raise ValueError('A assinatura do pacote baixado não corresponde à release.')
-            state['phase'] = 'Verificando pacote'
+            state.update(phase='Verificando pacote', indeterminate=False, bytes=size,
+                         progress=min(99, round((index + 1) / len(packages) * 100)))
             self._write(job)
             stop = threading.Event()
             await _file_work(validate_package, destination, package['file'], stop, stop=stop)
@@ -331,12 +339,11 @@ class PreparedUpdates:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=120), headers={'User-Agent': 'NeveAI-Updater', 'Accept': 'application/vnd.github+json'}) as client:
                 self.workers = {}
-                neve_started = asyncio.Event() if len(job['targets']) == 2 else None
+                neve_finished = asyncio.Event() if len(job['targets']) == 2 else None
                 for target in job['targets']:
-                    worker = asyncio.create_task(self._prepare_component(job, target, client, neve_started))
-                    if target == 'neve' and neve_started is not None:
-                        # Cancellation or failure before the first byte must not strand llama.cpp.
-                        worker.add_done_callback(lambda _: neve_started.set())
+                    worker = asyncio.create_task(self._prepare_component(job, target, client, neve_finished))
+                    if target == 'neve' and neve_finished is not None:
+                        worker.add_done_callback(lambda _: neve_finished.set())
                     self.workers[target] = worker
                 results = await asyncio.gather(*self.workers.values(), return_exceptions=True)
                 for target, result in zip(self.workers, results):
@@ -371,9 +378,10 @@ class PreparedUpdates:
         full['status'] = 'restarting'
         self._write(full)
         try:
-            subprocess.Popen([str(executable), '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-                              '-File', str(self.root / 'launchers/iniciar.ps1'), '-UpdateJob', job['id']],
-                             cwd=self.root, creationflags=0x08000000, close_fds=True)
+            process = subprocess.Popen([str(executable), '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                                        '-File', str(self.root / 'launchers/iniciar.ps1'), '-UpdateJob', job['id']],
+                                       cwd=self.root, creationflags=0x08000000, close_fds=True)
+            self.restart_process = (job['id'], process)
         except OSError:
             full['status'] = 'ready'
             self._write(full)

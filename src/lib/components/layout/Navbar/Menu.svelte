@@ -31,6 +31,21 @@
 	export let show = false;
 
 	let showFullMessages = false;
+	let moveOpen = false;
+	let moveTrigger: HTMLElement;
+	let movePanel: HTMLElement;
+
+	function trackMove(event: PointerEvent) {
+		if (!moveOpen || event.pointerType === 'touch' || !moveTrigger || !movePanel) return;
+		const {clientX:x, clientY:y} = event;
+		const trigger = moveTrigger.getBoundingClientRect();
+		const panel = movePanel.getBoundingClientRect();
+		const contains = (r: DOMRect) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+		const inGap = x >= Math.min(trigger.right, panel.right) && x <= Math.max(trigger.left, panel.left)
+			&& y >= Math.max(trigger.top, panel.top) && y <= Math.min(trigger.bottom, panel.bottom);
+		if (contains(trigger) || contains(panel) || inGap) return;
+		moveOpen = false;
+	}
 
 	const getChatAsText = async () => {
 		const history = chat.chat.history;
@@ -219,6 +234,8 @@
 	};
 </script>
 
+<svelte:window on:pointermove={trackMove} />
+
 {#if showFullMessages}
 	<div class="hidden w-full h-full flex-col">
 		<div id="full-messages-container">
@@ -344,8 +361,9 @@
 		{#if !$temporaryChatEnabled && chat?.id && $folders.length > 0}
 			<hr class="border-gray-50/30 dark:border-gray-800/30 my-1" />
 
-			<DropdownMenu.Sub>
+			<DropdownMenu.Sub bind:open={moveOpen}>
 						<DropdownMenu.SubTrigger
+							bind:el={moveTrigger}
 							draggable="false"
 							class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-sm select-none w-full"
 						>
@@ -354,8 +372,9 @@
 							<div class="flex items-center">{$i18n.t('Move')}</div>
 						</DropdownMenu.SubTrigger>
 						<DropdownMenu.SubContent
+							bind:el={movePanel}
 							class="select-none w-full max-w-[200px] rounded-md p-1 z-[10060] bg-white dark:bg-gray-850 dark:text-white border border-gray-100 dark:border-gray-800 shadow-md max-h-52 overflow-y-auto scrollbar-hidden"
-						transition={(e) => fade(e, { duration: 100 })}
+							side="left"
 							sideOffset={8}
 						>
 							{#each $folders.sort((a, b) => b.updated_at - a.updated_at) as folder}

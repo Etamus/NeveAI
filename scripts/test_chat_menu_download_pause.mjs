@@ -67,7 +67,7 @@ try {
   const presets=page.locator('[data-model-load-settings]');
   await presets.waitFor();
   assert.equal(await presets.locator('#load-setting-gpu-priority').count(),0);
-  assert.equal(await presets.locator('#load-setting-workbench-label').innerText(),'Orquestração de código');
+  assert.equal(await presets.locator('#load-setting-workbench-label').innerText(),'Interpretação de código');
   await presets.locator('#load-setting-workbench-label').hover();
   await page.getByText('Coordena a revisão e a edição de códigos nas tarefas de programação.',{exact:true}).waitFor();
   await page.keyboard.press('Escape');

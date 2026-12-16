@@ -29,11 +29,11 @@
 	<div use:attachmentProgressTip={busy ? progressLabel({status: 'uploading', progress}, $i18n.t) : ''} class="group group/attachment relative h-[62px] w-[146px] shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700">
 		<button type="button" class="flex size-full items-center gap-2 rounded-md px-2 text-left hover:bg-gray-100 dark:hover:bg-gray-800"
 			disabled={busy} on:click={() => input.click()} aria-label={$i18n.t('Import video')}>
-			<span class="grid size-10 shrink-0 place-items-center overflow-hidden rounded text-gray-400">
+			<span class:invisible={busy} class="grid size-10 shrink-0 place-items-center overflow-hidden rounded text-gray-400">
 				{#if asset}<img class="size-full object-cover" src={videoEditMediaUrl(asset.id) + '/thumbnail'} alt="" />
 				{:else}<Upload className="size-4" />{/if}
 			</span>
-			<span class="min-w-0 truncate text-xs text-gray-600 dark:text-gray-300">{asset?.name ?? $i18n.t('Adicionar')}</span>
+			<span class:invisible={busy} class="min-w-0 truncate text-xs text-gray-600 dark:text-gray-300">{asset?.name ?? $i18n.t('Adicionar')}</span>
 		</button>
 		{#if asset}<AttachmentRemoveButton framed={true} topOffset="-top-0.5" disabled={busy} label={$i18n.t('Remove')} on:click={onRemove} />{/if}
 	</div>

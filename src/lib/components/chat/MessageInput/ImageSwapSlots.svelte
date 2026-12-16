@@ -87,16 +87,17 @@
 <div class="image-swap-slots composer-attachment-strip image-role-attachments mx-2 mt-2.5 mb-1 flex min-w-0 max-w-full items-start gap-2 overflow-x-auto overflow-y-hidden px-1 pt-1 pb-1" class:single-image-attachment={single&&mode!=='inpaint'} use:attachmentScroller>
 	{#each slots as slot,index (slot.file?key(slot.file):`empty-${slot.role}`)}
 		{@const compactReference=!slot.file&&attachedImages.length>0&&slot.role==='reference'}
+		{@const pending=(busy && target.role === slot.role && (!slot.file || key(target.file) === key(slot.file))) || slot.file?.status === 'uploading' || pendingThumbnails.has(key(slot.file))}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div use:attachmentProgressTip={progressLabel(slot.file, $i18n.t)} class="group group/attachment relative h-[62px] {compactReference?'w-[84px]':'w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700" on:pointermove={releaseRemoveSuppression} on:pointerleave={()=>suppressRemoveAt=null} on:dragover|preventDefault on:drop|preventDefault={event=>{target=slot;const source=event.dataTransfer?.getData('application/neve-image-slot');if(source)move(source,slot);else upload(Array.from(event.dataTransfer?.files??[]));}}>
 			<button type="button" data-image-slot={index===0?'base':`reference-${index}`} class="flex size-full items-center {compactReference?'justify-start gap-1.5 pl-3 pr-5':'gap-2 px-2 text-left'} rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" disabled={disabled||busy} aria-label={`${$i18n.t('Selecionar')} ${$i18n.t(slot.label)}`} on:click={event=>choose(slot,event)}>
-				<span class="slot-content grid {compactReference?'size-5 -translate-x-[3px]':'size-10'} shrink-0 place-items-center overflow-hidden rounded text-gray-400">
+				<span class:invisible={pending} class="slot-content grid {compactReference?'size-5 -translate-x-[3px]':'size-10'} shrink-0 place-items-center overflow-hidden rounded text-gray-400">
 					{#if slot.file&&(slot.file.status==='uploading'||imageModeSource(slot.file))}
 						{#if slot.file.status!=='uploading'&&imageModeHasPreview(options)}<ImageModeThumbnail file={slot.file} {options} />
 						{:else}<AttachmentThumbnail showLoadingSpinner={false} pending={slot.file.status==='uploading'} className="size-full object-cover" draggable={true} on:loading={event=>thumbnailPending(slot.file,event.detail)} on:dragstart={event=>event.dataTransfer?.setData('application/neve-image-slot',key(slot.file))} src={imageModeSource(slot.file)} alt={$i18n.t(slot.label)} />{/if}
 					{:else if attachedImages.length}<span class="text-lg leading-none">+</span>
 					{:else}<Upload className="size-4" />{/if}
-				</span><span class="slot-content {compactReference?'flex size-5 shrink-0 -translate-x-[3px] items-center justify-center':''} min-w-0 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
+				</span><span class:invisible={pending} class="slot-content {compactReference?'flex size-5 shrink-0 -translate-x-[3px] items-center justify-center':''} min-w-0 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
 					{#if !slot.file&&attachedImages.length&&slot.role==='reference'}
 						{#if mode==='outfit'}
 							<svg viewBox="0 0 24 24" fill="none" class="size-5 translate-y-[1.5px]" aria-label={$i18n.t('Roupa')}><path d="M3 7L6 4H9C9 4.39397 9.0776 4.78407 9.22836 5.14805C9.37913 5.51203 9.6001 5.84274 9.87868 6.12132C10.1573 6.3999 10.488 6.62087 10.8519 6.77164C11.2159 6.9224 11.606 7 12 7C12.394 7 12.7841 6.9224 13.1481 6.77164C13.512 6.62087 13.8427 6.3999 14.1213 6.12132C14.3999 5.84274 14.6209 5.51203 14.7716 5.14805C14.9224 4.78407 15 4.39397 15 4H18L21 7L20.5785 11.2152C20.542 11.5801 20.1382 11.7829 19.8237 11.5942L18 10.5V18C18 19.1046 17.1046 20 16 20H8C6.89543 20 6 19.1046 6 18V10.5L4.17629 11.5942C3.86184 11.7829 3.45801 11.5801 3.42152 11.2152L3 7Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>

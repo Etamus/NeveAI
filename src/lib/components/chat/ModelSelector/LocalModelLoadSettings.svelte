@@ -5,6 +5,7 @@
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import { codeWorkbench, setCodeWorkbench } from '$lib/utils/codeWorkbenchPreference';
+	import { config } from '$lib/stores';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { slowTooltipDelay } from '$lib/utils/tooltipTiming';
 	import { ENGRAM_MODES, getEngramMode, setEngramMode } from '$lib/utils/llamacppLoadPreferences';
@@ -206,11 +207,13 @@
 			</Tooltip>
 			<div class="shrink-0"><Switch id="load-setting-compaction" ariaLabelledbyId="load-setting-compaction-label" bind:state={compactionEnabled} on:change={(e) => setContextCompactionPreference(e.detail)} /></div>
 		</div>
-		<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-			<Tooltip content={$i18n.t('Coordinates code review and editing for programming tasks.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
-				<span id="load-setting-workbench-label" class={labelClass}>{$i18n.t('Code orchestration')}</span>
-			</Tooltip>
-			<div class="shrink-0"><Switch id="load-setting-workbench" ariaLabelledbyId="load-setting-workbench-label" state={$codeWorkbench} on:change={(e) => setCodeWorkbench(e.detail)} /></div>
-		</div>
+		{#if $config?.features?.enable_code_workbench !== false}
+			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
+				<Tooltip content={$i18n.t('Coordinates code review and editing for programming tasks.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+					<span id="load-setting-workbench-label" class={labelClass}>{$i18n.t('Code orchestration')}</span>
+				</Tooltip>
+				<div class="shrink-0"><Switch id="load-setting-workbench" ariaLabelledbyId="load-setting-workbench-label" state={$codeWorkbench} on:change={(e) => setCodeWorkbench(e.detail)} /></div>
+			</div>
+		{/if}
 	</div>
 </div>

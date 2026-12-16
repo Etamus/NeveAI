@@ -85,6 +85,10 @@ def _dialogue_options(rate, language="pt"):
     return options
 
 
+def runtime_supported():
+    return (platform.system(), platform.machine().lower()) in ASSETS
+
+
 def _prepare_runtime():
     system = platform.system()
     asset = ASSETS.get((system, platform.machine().lower()))

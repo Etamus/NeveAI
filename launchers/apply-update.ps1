@@ -62,6 +62,16 @@ function P([int]$value,[string]$phase){
     $manifest.phase=$phase
     Write-UpdateState
 }
+function Set-ComponentUpdateProgress([string]$component,[int]$value,[string]$phase){
+    $state = $manifest.components[$component]
+    $state.progress = [Math]::Max(0,[Math]::Min(100,$value))
+    $state.phase = $phase
+    $total = 0
+    foreach ($target in $targets) { $total += $manifest.components[$target].progress }
+    P ([int]($total / $targets.Count)) $phase
+}
+function PN([int]$v,[string]$phase){Set-ComponentUpdateProgress 'neve' $v $phase}
+function PL([int]$v,[string]$phase){Set-ComponentUpdateProgress 'llama' $v $phase}
 function Invoke-ReleaseDownload([string]$uri,[string]$destination){
     $package=@($manifest.packages | Where-Object {$_.url -eq $uri}) | Select-Object -First 1
     if(-not $package){throw "O pacote solicitado nao foi preparado: $uri"}
@@ -72,9 +82,12 @@ function Get-LlamaHardwareTarget {
     return [pscustomobject]@{Vendor='installed';Name='';Label=[string]$manifest.llama.backend;Backends=@([string]$manifest.llama.backend);Reason='Preservar o backend instalado'}
 }
 try{
+    # Download and installation percentages measure different work.
+    $manifest | Add-Member -NotePropertyName components -NotePropertyValue @{} -Force
+    foreach($target in $targets){$manifest.components[$target]=@{progress=0;phase='Aguardando'}}
     $manifest.status='applying';$manifest.progress=0;Write-UpdateState
-    if($updateNeve){[void](Update-NeveAI)}
-    if($updateLlama){[void](Update-LlamaCpp)}
+    if($updateNeve){[void](Update-NeveAI -PreparedPackage);PN 100 'Neve instalado'}
+    if($updateLlama){[void](Update-LlamaCpp);PL 100 'llama.cpp instalado'}
     $manifest.status='completed';P 100 'Atualizacao concluida'
     foreach($package in @($manifest.packages)){Remove-Item -LiteralPath (Join-Path $jobRoot $package.file) -Force -ErrorAction SilentlyContinue}
     exit 0

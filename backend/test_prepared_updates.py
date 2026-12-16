@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from neveai.utils.prepared_updates import PreparedUpdates, validate_archive, validate_package, RELEASE_FILES
@@ -85,6 +85,16 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):await self.manager.start(targets,'owner')
         with self.assertRaises(ValueError):self.manager.restart('owner')
 
+    async def test_launcher_exit_does_not_leave_a_restart_locked(self):
+        job = {'id':'a' * 32, 'owner':'owner', 'root':str(self.root), 'status':'ready'}
+        self.manager._write(job)
+        process = Mock()
+        process.poll.side_effect = [None, 1]
+        with patch('neveai.utils.prepared_updates.subprocess.Popen', return_value=process):
+            self.assertEqual(self.manager.restart('owner')['status'], 'restarting')
+        self.assertEqual(self.manager.state('owner')['status'], 'restarting')
+        self.assertEqual(self.manager.state('owner')['status'], 'failed')
+
     async def test_both_targets_are_prepared_without_applying_either(self):
         release={'tag_name':'b101','assets':[{'name':'llama-b101-bin-win-cpu-x64.zip','browser_download_url':'https://github.com/llama.zip'}]}
         async def download(client,url,path,progress):
@@ -98,7 +108,7 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.manager.start(['neve'],'other-admin')
         self.assertEqual((self.root/'version.txt').read_text(),'v1.0.0')
 
-    async def test_parallel_download_cancel_is_scoped_and_removes_files(self):
+    async def test_cancel_current_download_starts_the_queued_component(self):
         started = {k:asyncio.Event() for k in ('neve.zip','llama.zip')}
         release = {'tag_name':'b101','assets':[{'name':'llama-b101-bin-win-cpu-x64.zip','browser_download_url':'https://github.com/llama.zip'}]}
         finish = asyncio.Event()
@@ -113,13 +123,15 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.manager,'_neve_release',AsyncMock(return_value={'tag_name':'v1.1.0','zipball_url':'https://github.com/neve.zip'})), patch.object(self.manager,'_llama_releases',AsyncMock(return_value=[release])), patch.object(self.manager,'_download',side_effect=download):
             job = await self.manager.start(['neve','llama'],'owner')
             folder = self.manager.directory / job['id']
-            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in started.values())),5)
+            await asyncio.wait_for(started['neve.zip'].wait(),5)
+            self.assertFalse(started['llama.zip'].is_set())
             for jid, owner in [(job['id'],'other'), ('old-job','owner')]:
                 with self.assertRaises(ValueError):
                     await self.manager.cancel(jid,'neve',owner)
             state = await self.manager.cancel(job['id'],'neve','owner')
             self.assertEqual(state['targets'],['llama'])
             self.assertFalse((folder/'neve.zip').exists())
+            await asyncio.wait_for(started['llama.zip'].wait(),5)
             self.assertTrue((folder/'llama.zip').exists())
             finish.set()
             await self.manager.task
@@ -140,7 +152,7 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
             if path.name == 'neve.zip':
                 await neve_bytes.wait()
                 progress(.1)
-                await llama_bytes.wait()
+                self.assertFalse(llama_bytes.is_set())
             else:
                 llama_bytes.set()
             data = archive(None if path.name == 'neve.zip' else 'llama-server.exe')
@@ -158,6 +170,21 @@ class PreparedUpdateTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.manager.task,5)
             self.assertEqual(order,['neve.zip','llama.zip'])
             self.assertEqual(self.manager.state('owner')['status'],'ready')
+
+    async def test_download_without_content_length_reports_real_bytes(self):
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"fixture download"
+        destination = self.root / 'package.zip'
+        states = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, stream=Body())
+        )) as client:
+            _, size = await self.manager._download_once(
+                client, 'https://github.com/test.zip', destination,
+                lambda fraction, **data: states.append((fraction, data)),
+            )
+        self.assertEqual(states, [(0, {'received': size, 'expected': 0})])
 
     async def test_cancelling_neve_before_first_byte_unblocks_llama(self):
         checking = asyncio.Event()

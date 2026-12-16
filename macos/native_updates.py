@@ -27,6 +27,21 @@ def native_llama_release(releases, arch):
     raise RuntimeError(f"Nenhum binario verificado do llama.cpp para macOS {arch}.")
 
 
+def native_llama_plan(releases, arch):
+    try:
+        return native_llama_release(releases, arch)
+    except RuntimeError:
+        if arch != "x86_64":
+            raise
+    # Upstream currently publishes Apple Silicon binaries, but Intel can build
+    # the official tagged source with Apple's Command Line Tools.
+    for release in releases:
+        tag = release.get("tag_name", "")
+        if not release.get("draft") and not release.get("prerelease") and re.fullmatch(r"b\d+", tag):
+            return tag, None
+    raise RuntimeError("Nenhuma release oficial do llama.cpp para compilar no Mac Intel.")
+
+
 class NativeUpdates:
     def __init__(self, app):
         self.macos = Path(app).resolve().parents[1]  # macos/.runtime/app
@@ -39,12 +54,12 @@ class NativeUpdates:
     async def llama_version(self, session, *, ssl):
         async with session.get(LLAMA_RELEASES, ssl=ssl) as response:
             response.raise_for_status()
-            tag, _ = native_llama_release(await response.json(), platform.machine())
+            tag, _ = native_llama_plan(await response.json(), platform.machine())
             return tag
 
     def state(self, user_id):
         # No staged packages and no restart transaction on macOS.
-        return {"status": "idle"}
+        return {"status": "idle", "mode": "native-installer"}
 
     async def start(self, targets, user_id):
         if not targets or not set(targets) <= {"neve", "llama"}:
