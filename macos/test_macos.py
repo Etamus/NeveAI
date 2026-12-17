@@ -60,21 +60,6 @@ class MacIsolationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Exclusivo"):
                 manage.native_arch()
 
-    def test_images_preflight_preserves_existing_installation(self):
-        state = self.here / ".runtime/installation.json"
-        state.parent.mkdir()
-        state.write_text('{"verified_http": true}')
-        with (
-            patch.object(manage, "STATE", state),
-            patch.object(manage, "native_arch", return_value="arm64"),
-            patch.object(manage, "developer_tools_available", return_value=False),
-            patch.object(manage, "snapshot") as snapshot,
-        ):
-            with self.assertRaisesRegex(RuntimeError, "Command Line Tools"):
-                manage._install(images=True)
-            snapshot.assert_not_called()
-        self.assertTrue(json.loads(state.read_text())["verified_http"])
-
     def test_intel_without_tools_fails_before_changing_existing_installation(self):
         manage.write_json(manage.STATE, {"verified_http": True})
         with (
@@ -88,17 +73,16 @@ class MacIsolationTests(unittest.TestCase):
         snapshot.assert_not_called()
         self.assertTrue(json.loads(manage.STATE.read_text())["verified_http"])
 
-    def test_installer_detects_optional_image_tools(self):
+    def test_installer_offers_metal_generators_on_apple_silicon(self):
         with patch.object(manage.platform, "machine", return_value="arm64"):
-            with patch.object(manage, "developer_tools_available", return_value=False):
-                self.assertEqual(manage.InstallerAPI().capabilities(),
-                                 {"images": False, "image_arch_supported": True, "select_images": False, "select_music": True})
+            self.assertEqual(manage.InstallerAPI().capabilities(),
+                             {"images": True, "music": True, "select_images": True, "select_music": True})
             manage.write_json(manage.STATE, {"images": False, "music": False})
-            with patch.object(manage, "developer_tools_available", return_value=True):
-                self.assertEqual(manage.InstallerAPI().capabilities(),
-                                 {"images": True, "image_arch_supported": True, "select_images": False, "select_music": False})
+            self.assertEqual(manage.InstallerAPI().capabilities(),
+                             {"images": True, "music": True, "select_images": False, "select_music": False})
         with patch.object(manage.platform, "machine", return_value="x86_64"):
-            self.assertFalse(manage.InstallerAPI().capabilities()["image_arch_supported"])
+            self.assertEqual(manage.InstallerAPI().capabilities(),
+                             {"images": False, "music": False, "select_images": False, "select_music": False})
 
     def test_identity_route_precedes_frontend(self):
         from fastapi import FastAPI
@@ -187,7 +171,7 @@ class MacIsolationTests(unittest.TestCase):
     def test_snapshot_and_repair_preserve_data_and_only_copy_runtime_inputs(self):
         source = self.here.parent
         shipped = Path(__file__).resolve().parent
-        for name in ("runtime_app.py", "native_updates.py"):
+        for name in ("runtime_app.py", "native_updates.py", "prepare_media.py"):
             shutil.copy2(shipped / name, self.here / name)
         allowed = (*manage.SNAPSHOT_FILES, "src/lib/chat.ts", "static/pyodide/python_stdlib.zip",
                    "static/static/llama-cpp-symbol.svg", "backend/neveai/models/files.py",
@@ -268,6 +252,8 @@ class MacIsolationTests(unittest.TestCase):
             "routers/llamacpp.py",
             "routers/image_fast_generation.py",
             "routers/image_quality_generation.py",
+            "routers/music_generation.py",
+            "routers/model3d_generation.py",
         ]
         hashes = {name: (source / name).read_bytes() for name in names}
         for name in names:
@@ -279,15 +265,64 @@ class MacIsolationTests(unittest.TestCase):
         )
         original_component_bytes = original_component.read_bytes()
         component.write_bytes(original_component_bytes)
+        project = source.parents[1]
+        frontend = (
+            "src/app.html",
+            "src/routes/(app)/+layout.svelte",
+            "src/lib/components/layout/Sidebar.svelte",
+            "src/lib/components/chat/Navbar.svelte",
+            "src/lib/components/chat/Artifacts.svelte",
+            "src/lib/components/chat/Settings/Updates.svelte",
+            "src/lib/components/chat/ModelSelector/Selector.svelte",
+            "src/lib/components/common/Dropdown.svelte",
+            "src/lib/components/chat/MessageInput.svelte",
+            "src/lib/components/chat/MessageInput/InputMenu.svelte",
+            "src/lib/components/chat/MessageInput/ReasoningDropdown.svelte",
+            "src/lib/components/NotificationToast.svelte",
+        )
+        frontend_originals = {name: (project / name).read_bytes() for name in frontend}
+        for filename, content in frontend_originals.items():
+            output = target.parents[1] / filename
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(content)
+        (target.parents[1] / "static").mkdir(parents=True)
         adapt.adapt_snapshot(target.parents[1])
+        artifacts = target.parents[1] / "src/lib/components/chat/Artifacts.svelte"
+        self.assertIn("artifactPanel.showPopover()", artifacts.read_text())
+        self.assertNotIn("requestFullscreen", artifacts.read_text())
+        self.assertIn('href="/neve-macos.css"', (target.parents[1] / "src/app.html").read_text())
+        self.assertEqual(
+            (target.parents[1] / "static/neve-macos.css").read_bytes(),
+            (adapt.HERE / "interface.css").read_bytes(),
+        )
+        layout = (target.parents[1] / "src/routes/(app)/+layout.svelte").read_text()
+        self.assertIn("data-macos-sidebar-slot", layout)
+        self.assertNotIn("animateSidebarPane", layout)
+        sidebar = (target.parents[1] / "src/lib/components/layout/Sidebar.svelte").read_text()
+        self.assertIn('id="sidebar"\n\t\tinert={$showSidebar}', sidebar)
+        selector = (target.parents[1] / "src/lib/components/chat/ModelSelector/Selector.svelte").read_text()
+        self.assertIn("items-baseline", selector)
+        self.assertIn("use:alignMacModelChevron", selector)
+        self.assertIn("data-macos-model-chevron", selector)
+        self.assertEqual(
+            (target.parents[1] / "src/lib/utils/alignMacModelChevron.ts").read_bytes(),
+            (adapt.HERE / "align-model-chevron.ts").read_bytes(),
+        )
+        for name, content in frontend_originals.items():
+            self.assertEqual((project / name).read_bytes(), content, name)
         fast = ast.parse((target / "routers/image_fast_generation.py").read_text(encoding="utf-8"))
         text = ast.unparse(fast)
         self.assertNotIn("https://download.pytorch.org/whl/cu130", text)
         self.assertIn("torch.backends.mps.is_available()", text)
         self.assertIn("https://pypi.org/simple", text)
+        self.assertIn("numba>=0.61,<1", text)
+        self.assertIn("GGUF_MODEL_BYTES, GGUF_MODEL_SHA256", text)
+        music = (target / "routers/music_generation.py").read_text(encoding="utf-8")
+        self.assertIn('"ACESTEP_LM_BACKEND": "mlx"', music)
+        self.assertIn('ACE_STEP_MODEL = "acestep-v15-turbo"', music)
         main = (target / "main.py").read_text(encoding="utf-8")
         self.assertNotIn("from neveai.utils.prepared_updates import", main)
-        self.assertIn("_prepared_updates.project_version", main)
+        self.assertIn('get_github_latest_release_tag(session, "Etamus/NeveAI")', main)
         self.assertIn("_prepared_updates.llama_version(", main)
         self.assertNotIn("requer Windows", text)
         self.assertIn("os.uname().machine != 'arm64'", text)
@@ -296,6 +331,18 @@ class MacIsolationTests(unittest.TestCase):
         for name in names:
             compile((target / name).read_bytes(), name, "exec")
             self.assertEqual((source / name).read_bytes(), hashes[name])
+
+    def test_pixal3d_postprocess_uses_cpu_for_topology_and_atlas_packing(self):
+        from prepare_media import prepare_mesh_postprocess
+
+        for relative in ("nodes_mesh_postprocess.py", "mesh3d/uv_unwrap/pack.py"):
+            path = self.here / "comfy_extras" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("device = comfy.model_management.get_torch_device()\n", encoding="utf-8")
+        prepare_mesh_postprocess(self.here)
+        prepare_mesh_postprocess(self.here)
+        for path in (self.here / "comfy_extras").rglob("*.py"):
+            self.assertEqual(path.read_text(encoding="utf-8"), 'device = torch.device("cpu")\n')
 
     def update_routes(self):
         import anyio
@@ -311,7 +358,7 @@ class MacIsolationTests(unittest.TestCase):
         tree.body = [n for n in tree.body if (
             getattr(n, "name", "") in {"UpdateDownloadForm", "UpdateCancelForm", "update_download_state",
                                         "prepare_app_update", "restart_prepared_update", "cancel_prepared_update",
-                                        "get_app_latest_release_version", "normalize_project_version",
+                                        "get_app_latest_release_version", "get_github_latest_release_tag", "normalize_project_version",
                                         "is_project_update_available", "get_version_sort_key"}
             or isinstance(n, ast.ImportFrom) and n.module == "neve_macos_updates"
             or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "_prepared_updates"
@@ -332,59 +379,92 @@ class MacIsolationTests(unittest.TestCase):
             exec(compile(tree, str(path), "exec"), ns)
         return app, ns
 
-    def test_actual_update_routes_only_handoff_after_admin_confirmation(self):
+    def test_update_routes_prepare_and_restart_only_after_admin_confirmation(self):
         from fastapi.testclient import TestClient
 
+        async def prepare(manager, job, target):
+            job["versions"][target] = "v2.0" if target == "neve" else "b2"
+
         app, ns = self.update_routes()
-        (self.here / "manage.py").touch()
-        with TestClient(app) as client, patch.object(native_updates.subprocess, "Popen") as launch:
-            launch.return_value.poll.return_value = None
+        with (TestClient(app) as client,
+              patch.object(native_updates.NativeUpdates, "prepare_component", prepare),
+              patch.dict(os.environ, {"NEVE_MACOS_INSTANCE": "fixture"})):
             base = "/api/updater/"
             for method, action, form in (("GET", "state", None), ("POST", "download", {"targets": ["neve"]}),
                                          ("POST", "cancel", {"target": "llama", "id": "job"}), ("POST", "restart", None)):
                 self.assertEqual(client.request(method, base + action, json=form).status_code, 403)
             app.dependency_overrides[ns["get_admin_user"]] = lambda: types.SimpleNamespace(id="admin")
-            self.assertEqual(client.get(base + "state").json(), {"status": "idle", "mode": "native-installer"})
+            self.assertEqual(client.get(base + "state").json(), {"status": "idle"})
+            self.assertEqual(client.post(base + "restart").status_code, 409)
             for targets in ([], ["other"]):
                 self.assertEqual(client.post(base + "download", json={"targets": targets}).status_code, 409)
-            launch.assert_not_called()
-            for targets in (["neve", "llama"], ["llama"]):
-                self.assertEqual(client.post(base + "download", json={"targets": targets}).json(),
-                                 {"status": "idle", "mode": "native-installer", "installer_opened": True})
-            launch.assert_called_once_with(
-                [sys.executable, str(self.here.resolve() / "manage.py"), "install"],
-                cwd=self.here.resolve(), stdin=subprocess.DEVNULL, start_new_session=True,
-            )
-            self.assertEqual(client.post(base + "cancel", json={"id": "job", "target": "llama"}).status_code, 409)
-            self.assertEqual(client.post(base + "restart").status_code, 409)
-            self.assertEqual(client.get(base + "state").json()["status"], "idle")
-            self.assertFalse((manage.APP / "backend/data/updates").exists())
-            launch.return_value.poll.return_value = 1
-            launch.side_effect = OSError("launch failed")
-            failure = client.post(base + "download", json={"targets": ["neve"]})
-            self.assertEqual(failure.status_code, 409)
-            self.assertIn("instalar.command", failure.json()["detail"])
+            pending = client.post(base + "download", json={"targets": ["neve", "llama"]}).json()
+            self.assertEqual(pending["status"], "downloading")
+            client.portal.call(asyncio.sleep, 0)
+            ready = client.get(base + "state").json()
+            self.assertEqual((ready["status"], ready["versions"]), ("ready", {"neve": "v2.0", "llama": "b2"}))
+            self.assertEqual(client.post(base + "download", json={"targets": ["neve"]}).status_code, 409)
+            self.assertEqual(client.post(base + "restart").json()["status"], "restarting")
+            self.assertEqual(native_updates.read_update(manage.RUNTIME)["instance"], "fixture")
+
+    def test_cancel_one_component_preserves_the_other(self):
+        async def exercise():
+            async def prepare(manager, job, target):
+                if target == "neve":
+                    await asyncio.Future()
+                job["versions"][target] = "b2"
+
+            with patch.object(native_updates.NativeUpdates, "prepare_component", prepare):
+                updates = native_updates.NativeUpdates(manage.APP)
+                job = await updates.start(["neve", "llama"], "admin")
+                await asyncio.sleep(0)
+                state = await updates.cancel(job["id"], "neve", "admin")
+                self.assertEqual(state["targets"], ["llama"])
+                self.assertEqual(state["status"], "ready")
+
+        asyncio.run(exercise())
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS backup command requires macOS")
+    def test_failed_llama_update_restores_working_installation(self):
+        old = {"verified_http": True, "llama": "b1"}
+        manage.write_json(manage.STATE, old)
+        binary = manage.APP / "llamacpp-server/bin/llama-server"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"installed")
+        job = {"id": "fixture", "versions": {"llama": "b2"}, "llama_plan": ["b2", None]}
+        native_updates.write_update(manage.RUNTIME, {**job, "status": "restarting"})
+
+        def install_llama(*args):
+            binary.write_bytes(b"replacement")
+            return "b2"
+
+        with (patch.object(manage, "install_llama", side_effect=install_llama),
+              patch.object(manage, "_start", side_effect=RuntimeError("probe failed"))):
+            manage.apply_update(job)
+        self.assertEqual(binary.read_bytes(), b"installed")
+        self.assertEqual(json.loads(manage.STATE.read_text()), old)
+        self.assertIn("probe failed", native_updates.read_update(manage.RUNTIME)["error"])
 
     def test_version_api_advertises_only_applicable_updates(self):
         from fastapi.testclient import TestClient
 
         app, ns = self.update_routes()
         app.dependency_overrides[ns["get_verified_user"]] = lambda: types.SimpleNamespace(id="user")
-        (self.here.parent / "version.txt").write_text("v2.0\n")
         session = MagicMock()
         ns["aiohttp"].ClientSession.return_value.__aenter__.return_value = session
         response = MagicMock()
         session.get.return_value.__aenter__.return_value = response
-        response.json = AsyncMock(return_value=[])
+        response.json = AsyncMock(side_effect=[{"tag_name": "v2.0"}, []])
         with TestClient(app) as client, patch.object(native_updates.platform, "machine", return_value="arm64"):
             data = client.get("/api/version/updates").json()
             self.assertEqual((data["latest_tag"], data["neve_update_available"]), ("v2.0", True))
             self.assertEqual((data["llama_cpp"]["latest_tag"], data["llama_cpp"]["update_available"]), ("b1", False))
-            session.get.assert_called_once_with(native_updates.LLAMA_RELEASES, ssl=True)
+            session.get.assert_any_call(native_updates.NEVE_RELEASE, ssl=True)
+            session.get.assert_any_call(native_updates.LLAMA_RELEASES, ssl=True)
             ns["ENABLE_VERSION_UPDATE_CHECK"] = False
             offline = client.get("/api/version/updates").json()
             self.assertEqual((offline["latest_tag"], offline["update_available"]), ("v1.0", False))
-            self.assertEqual(session.get.call_count, 1)
+            self.assertEqual(session.get.call_count, 2)
 
     def test_installer_and_version_check_select_the_same_native_asset(self):
         digest = "sha256:" + "a" * 64
@@ -398,8 +478,6 @@ class MacIsolationTests(unittest.TestCase):
                     release("b6", "macos-arm64.tar.gz", sha=None), release("b5", "macos-x64.tar.gz"),
                     release("b4", "macos-arm64.tar.gz")]
         updates = native_updates.NativeUpdates(manage.APP)
-        (self.here.parent / "version.txt").write_text("v3\n", encoding="utf-8-sig")
-        self.assertEqual(updates.project_version(), "v3")
         session = MagicMock()
         response = MagicMock()
         session.get.return_value.__aenter__.return_value = response
@@ -491,13 +569,21 @@ class MacIsolationTests(unittest.TestCase):
                 self.assertNotIn(b"\r\n", seal)
                 executable = plistlib.loads(info)["CFBundleExecutable"]
                 self.assertIn(contents + "MacOS/" + executable, names)
-                for resource, digests in plistlib.loads(seal)["files2"].items():
+                for resource, digests in plistlib.loads(seal).get("files2", {}).items():
                     self.assertEqual(hashlib.sha256(archive.read(contents + resource)).digest(), digests["hash2"])
             for name in names:
-                if name.endswith((".command", ".sh", "/NeveLaunch", "/applet")):
+                if name.endswith((".command", ".sh", "/NeveLaunch", "/applet", "/NeveHost")):
                     self.assertEqual(
                         archive.getinfo(name).external_attr >> 16 & 0o777, 0o755
                     )
+
+    def test_desktop_host_declares_microphone_and_loopback(self):
+        root = Path(__file__).resolve().parent / "native/Neve.app"
+        info = plistlib.loads((root / "Contents/Info.plist").read_bytes())
+        self.assertTrue(info["NSMicrophoneUsageDescription"])
+        domains = info["NSAppTransportSecurity"]["NSExceptionDomains"]
+        self.assertEqual(set(domains), {"127.0.0.1"})
+        self.assertTrue(domains["127.0.0.1"]["NSExceptionAllowsInsecureHTTPLoads"])
 
     def test_archive_normalizes_windows_line_endings(self):
         (self.here / "instalar.command").write_bytes(b"#!/bin/bash\r\necho ready\r\n")
@@ -533,6 +619,7 @@ class MacIsolationTests(unittest.TestCase):
         bash = self.find_bash()
         root = Path(__file__).resolve().parent
         (self.here / "launch.sh").write_bytes((root / "launch.sh").read_bytes())
+        (self.here / "instalar.command").touch()
         (self.here / "bootstrap.sh").write_text(
             '#!/bin/bash\nprintf "fixture startup failure\\n" >&2\nexit 37\n',
             newline="\n",
@@ -568,6 +655,8 @@ class MacIsolationTests(unittest.TestCase):
         self.assertIn("nao iniciou", result.stderr)
         log = self.here / ".runtime/logs/bootstrap-install.log"
         self.assertIn("fixture startup failure", log.read_text())
+        if sys.platform == "darwin":
+            self.assertTrue(os.access(self.here / "instalar.command", os.X_OK))
 
 
 if __name__ == "__main__":

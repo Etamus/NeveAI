@@ -16,6 +16,11 @@ if ! mkdir -p "$HERE/.runtime/logs"; then
     fi
     exit 1
 fi
+for ENTRY in "$HERE"/*.command "$HERE"/*.sh "$HERE"/*.app/Contents/MacOS/* "$HERE/native/Neve.app/Contents/MacOS/NeveHost"; do
+    if [ -f "$ENTRY" ] && [ ! -L "$ENTRY" ] && [ ! -x "$ENTRY" ]; then
+        chmod a+x "$ENTRY" || exit 1
+    fi
+done
 LOG="$HERE/.runtime/logs/bootstrap-$MODE.log"
 printf '\n=== Neve macOS: %s - %s ===\nPasta: %s\n' "$MODE" "$(date)" "$HERE" >>"$LOG"
 if [ "${NEVE_MACOS_NO_TERMINAL:-0}" = 1 ]; then

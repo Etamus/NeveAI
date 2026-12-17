@@ -13,17 +13,16 @@ Recomendado: Apple Silicon nativo, macOS 14+, internet e espaco livre para as
 dependencias e modelos escolhidos. Nao use Terminal/Python sob Rosetta.
 
 1. Copie o projeto completo para o Mac, incluindo esta pasta.
-2. Abra `instalar.command`. Ele prepara o Python local e abre o instalador nativo.
+2. Abra `instalar.command` ou **Instalar Neve.app**. O inicializador prepara o
+   Python local e abre o instalador nativo.
 3. Selecione imagem/musica e clique em **Instalar / Reparar**.
 4. Abra `iniciar.command`. Fechar a janela encerra somente o backend e os
    subprocessos iniciados por essa instancia.
 
-Sem Command Line Tools, imagens ficam desmarcadas inicialmente. No Apple Silicon,
-a instalacao principal normalmente usa o binario nativo e nao precisa dessas
-ferramentas. No Intel, quando nao ha binario oficial adequado, o instalador
-compila uma release oficial em CPU: instale os Command Line Tools com
-`xcode-select --install` antes de repetir. Esse requisito tambem vale para
-compilacao de imagens e para um binario oficial que nao execute no Mac.
+No Apple Silicon, o instalador prepara ComfyUI e ACE-Step quando as
+respectivas opcoes estao marcadas. Os pesos sao baixados no primeiro uso
+de cada gerador. Se o instalador precisar compilar o llama.cpp para o Mac,
+instale os Command Line Tools com `xcode-select --install`.
 
 Para abrir sem Terminal, use **Instalar Neve.app** e **Iniciar Neve.app**. O ZIP
 `Inicializadores-macOS.zip` preserva permissoes dos executaveis; extraia-o na raiz
@@ -32,17 +31,20 @@ bloquear um app nao assinado, use o fluxo de **Abrir** / **Privacidade e Seguran
 do macOS. Nao e necessario desativar o Gatekeeper globalmente.
 Para regenerar o ZIP a partir dos scripts desta copia: `python macos/package_launchers.py`.
 
-Os apps podem ser reconstruidos localmente, sem Xcode, com
+Os apps podem ser reconstruidos localmente com os Command Line Tools e
 `macos/.runtime/venv/bin/python macos/build_launchers.py`. Esse comando usa
-`osacompile` e assinatura local do macOS, preservando os apps anteriores em
+`osacompile`, Clang e assinatura local do macOS, preservando os inicializadores anteriores em
 `.runtime/original-launchers/`. A assinatura local nao substitui notarizacao
 Apple: a primeira abertura pode exigir autorizacao do macOS. Se ela nao concluir,
 use `bash macos/iniciar.command`.
 
-Se o transporte dos arquivos perder permissao de execucao:
+Se o transporte dos arquivos perder a permissao de execucao, rode
+`/bin/bash macos/instalar.command` a partir da raiz do projeto. A primeira
+execucao pelo Terminal restaura as permissoes dos inicializadores. Tambem
+e possivel recuperar as permissoes manualmente:
 
 ```bash
-chmod +x macos/*.command macos/*.sh macos/*.app/Contents/MacOS/*
+chmod +x macos/*.command macos/*.sh macos/*.app/Contents/MacOS/* macos/native/Neve.app/Contents/MacOS/NeveHost
 ```
 
 Alternativa sem depender da permissao Finder:
@@ -52,11 +54,16 @@ bash macos/instalar.command
 bash macos/iniciar.command
 ```
 
-Nao e necessario instalar Homebrew nem usar sudo. Para compilar imagem,
-instale os Command Line Tools oficiais da Apple (`xcode-select --install`).
-Uma falha de compilacao e exibida no log; nao e tratada como sucesso.
+Nao e necessario instalar Homebrew nem usar sudo.
 O instalador so marca sucesso depois de iniciar o backend real e verificar
 frontend/configuracao HTTP. Uma falha impede o estado de instalacao concluida.
+
+## Microfone
+
+Ao iniciar o ditado ou o modo de voz na janela da Neve, autorize o microfone
+no aviso do macOS. A permissao e associada ao app **Neve**. Para alterar uma
+decisao anterior, abra **Ajustes do Sistema > Privacidade e Seguranca >
+Microfone**. No modo navegador, a permissao pertence ao navegador.
 
 ## Isolamento
 
@@ -79,17 +86,19 @@ frontend/configuracao HTTP. Uma falha impede o estado de instalacao concluida.
 
 ## Atualizar ou reparar
 
-1. Para atualizar a Neve, traga os arquivos da nova versao para a mesma pasta do
-   projeto, **mantendo `macos/.runtime/` intacta**. Reparar nao faz `git pull`.
-2. Em Configuracoes > Atualizacoes > Instalacoes (administrador), a verificacao compara a Neve instalada com
-   o `version.txt` dessa copia e o llama.cpp com as releases adequadas a
-   arquitetura. Binarios oficiais sao verificados por SHA-256. Quando ha
-   atualizacao, **Abrir instalador** abre o instalador Cocoa.
-   Para reparar sem uma nova versao, abra `instalar.command` ou **Instalar Neve.app**.
-3. Feche a janela da Neve (em modo navegador, encerre o inicializador com Ctrl+C)
-   e confirme **Instalar / Reparar** no instalador. Ele atualiza o ambiente completo;
-   nao prepara ZIPs Windows, nao reinicia a Neve e nao encerra outra instancia.
-   Abra `iniciar.command` depois da verificacao de instalacao.
+1. Como administrador, abra **Configuracoes > Atualizacoes > Instalacoes**.
+   A Neve consulta a release oficial. O llama.cpp consulta as releases para
+   a arquitetura do Mac e verifica o SHA-256 dos binarios publicados.
+2. Clique em **Atualizar agora** no componente desejado ou em **Atualizar tudo**.
+   A Neve pode ser usada enquanto o pacote e baixado.
+3. Quando o download terminar, clique em **Reiniciar agora**. O inicializador
+   encerra a propria instancia, aplica a atualizacao, verifica o backend e
+   reabre a Neve. O log da aplicacao da atualizacao fica em
+   `.runtime/logs/install.log`.
+
+O atualizador usa a pasta `.runtime`, onde ficam conversas, modelos e as
+versoes instaladas. Para reaplicar a interface desta copia ou reparar a
+instalacao, feche a Neve e abra **Instalar Neve.app** ou `instalar.command`.
 
 ## Recursos
 
@@ -105,9 +114,10 @@ frontend/configuracao HTTP. Uma falha impede o estado de instalacao concluida.
 | Voz Haru e ditado | Haru usa o pacote Metal em Apple Silicon. No Intel, o botao Haru fica oculto; o ditado por CPU continua disponivel |
 | Neve Studio | Edicao, exportacao, transcricao, falantes e ferramentas compativeis com CPU. Os pesos opcionais sao preparados pelo instalador; RIFE, apagamento CUDA e extensao por video generativo nao sao preparados no Mac |
 | Neve Image 2 / 2.6 | ComfyUI e GGUF em MPS no Apple Silicon, sem wheel CUDA; requer memoria suficiente |
-| Musica | ACE-Step, cujo projeto oferece suporte macOS; runtime proprio |
+| Musica | ACE-Step 1.5 Turbo com MLX/MPS em Apple Silicon, em ambiente proprio |
 | DSpark e cache MoE de Engram em GPU | Os diretorios existem, mas esses modos de aceleracao nao estao disponiveis em Metal |
-| Video MiniMax H3 e geracao 3D | Os workflows Windows/NVIDIA nao sao instalados como recursos Mac |
+| Video MiniMax H3 | O pipeline desta versao exige CUDA e GPU NVIDIA Blackwell |
+| Geracao 3D | Pixal3D no ComfyUI com Metal em Apple Silicon |
 | Artefatos e Interpretacao de codigo | Previa e codigo dos artefatos usam a interface web. A interpretacao automatica fica oculta porque o worker atual exige isolamento e validacao do Windows |
 
 Os modelos de imagem sao grandes; suporte de plataforma nao significa caber em

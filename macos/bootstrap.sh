@@ -58,6 +58,8 @@ if [ "$MODE" = install ]; then
         mkdir -p "$(dirname "$UV")"
         cp "$STAGE/uv-$UV_ARCH-apple-darwin/uv" "$UV"
         chmod 755 "$UV"
+        rm -rf "$STAGE"
+        trap - EXIT
     fi
     printf '[2/4] Preparando Python 3.11 nativo...\n'
     "$UV" python install --no-bin 3.11

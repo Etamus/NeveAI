@@ -17,7 +17,7 @@ def build():
         script = f'''
 on run
     set appPath to POSIX path of (path to me)
-    set folderPath to do shell script "/usr/bin/dirname " & quoted form of appPath
+    set folderPath to do shell script "cd " & quoted form of appPath & " && cd .. && /bin/pwd -P"
     try
         do shell script "/bin/test -f " & quoted form of (folderPath & "/launch.sh")
     on error
@@ -52,3 +52,12 @@ end run
 
 if __name__ == "__main__":
     build()
+    host = HERE / "native/Neve.app"
+    subprocess.run(
+        ["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-mmacosx-version-min=14.0",
+         "-arch", "arm64", "-arch", "x86_64", "-framework", "AVFoundation",
+         "-framework", "WebKit", "-framework", "Foundation", "-Wl,-export_dynamic", str(HERE / "native/host.m"),
+         "-o", str(host / "Contents/MacOS/NeveHost")],
+        check=True,
+    )
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(host)], check=True)

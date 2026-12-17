@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import threading
@@ -22,7 +23,7 @@ import uuid
 from pathlib import Path
 
 from adapt import adapt_snapshot
-from native_updates import LLAMA_RELEASES, native_llama_plan
+from native_updates import LLAMA_RELEASES, native_llama_plan, newer, read_update, write_update
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
@@ -247,14 +248,15 @@ WEB_SUFFIXES = {".svelte", ".ts", ".js", ".mjs", ".css", ".json", ".html", ".map
                 ".txt", ".md", ".wasm"}
 
 
-def snapshot_ignore(directory, names):
+def snapshot_ignore(directory, names, *, source=None):
+    source = source or SOURCE
     directory = Path(directory)
-    backend = SOURCE / "backend/neveai"
+    backend = source / "backend/neveai"
     ignored = []
     for name in names:
         path = directory / name
         if (name.startswith(".") or name in {"__pycache__", "venv", "node_modules", "data", "cache"}
-                or path.is_symlink() or path == SOURCE / "static/artifacts"):
+                or path.is_symlink() or path == source / "static/artifacts"):
             ignored.append(name)
         elif path.is_relative_to(backend):
             relative = path.relative_to(backend)
@@ -266,15 +268,20 @@ def snapshot_ignore(directory, names):
                 ignored.append(name)
         elif not path.is_dir() and path.suffix not in WEB_SUFFIXES:
             # Pyodide's browser wheels/stdlib archives are assets, not native dependencies.
-            if path.parent != SOURCE / "static/pyodide" or path.suffix not in {".whl", ".zip"}:
+            if path.parent != source / "static/pyodide" or path.suffix not in {".whl", ".zip"}:
                 ignored.append(name)
     return ignored
 
 
-def snapshot():
-    overlays = {"backend/neve_macos_app.py": "runtime_app.py",
-                "backend/neve_macos_updates.py": "native_updates.py"}
-    outputs = (*SNAPSHOT_TREES, *SNAPSHOT_FILES, *overlays, ".npmrc")
+OVERLAYS = {"backend/neve_macos_app.py": "runtime_app.py",
+            "backend/neve_macos_updates.py": "native_updates.py",
+            "backend/neve_macos_prepare_media.py": "prepare_media.py"}
+SNAPSHOT_OUTPUTS = (*SNAPSHOT_TREES, *SNAPSHOT_FILES, *OVERLAYS, ".npmrc")
+
+
+def snapshot(source_root=None):
+    source_root = source_root or SOURCE
+    outputs = SNAPSHOT_OUTPUTS
     for name in (*outputs, *RUNTIME_DIRS):
         path = APP / name
         if checked_path(path) != HERE.resolve() / path.relative_to(HERE):
@@ -283,14 +290,15 @@ def snapshot():
     with tempfile.TemporaryDirectory(dir=RUNTIME, prefix="snapshot-") as folder:
         stage = Path(folder)
         for name in (*SNAPSHOT_TREES, *SNAPSHOT_FILES):
-            source = SOURCE / name
-            if source.resolve() != SOURCE.resolve() / name:
+            source = source_root / name
+            if source.resolve() != source_root.resolve() / name:
                 raise ValueError(f"Link inesperado na origem do snapshot: {name}")
             if name in SNAPSHOT_TREES:
-                shutil.copytree(source, stage / name, ignore=snapshot_ignore)
+                shutil.copytree(source, stage / name,
+                                ignore=lambda directory, names: snapshot_ignore(directory, names, source=source_root))
             else:
                 shutil.copy2(source, stage / name)
-        for name, source in overlays.items():
+        for name, source in OVERLAYS.items():
             shutil.copy2(HERE / source, stage / name)
         (stage / ".npmrc").write_text("engine-strict=true\n", encoding="utf-8")
         adapt_snapshot(stage)
@@ -355,12 +363,23 @@ def install_media(arch, emit):
 
 
 def install_llama(arch, emit, plan=None):
-    tag, asset = plan or native_llama_plan(get_json(LLAMA_RELEASES), arch)
-    emit(f"llama.cpp {tag}: {arch}")
     root = APP / "llamacpp-server"
     root.mkdir(parents=True, exist_ok=True)
     version = root / "version.txt"
     destination = root / "bin"
+    if plan is None:
+        try:
+            plan = native_llama_plan(get_json(LLAMA_RELEASES), arch)
+        except OSError:
+            installed = version.read_text(encoding="utf-8").splitlines() if version.is_file() else []
+            backend = "metal" if arch == "arm64" else "cpu"
+            if len(installed) < 2 or installed[1] != backend:
+                raise
+            run([destination / "llama-server", "--version"], emit=emit)
+            emit(f"GitHub indisponivel. Mantendo llama.cpp {installed[0]} ja instalado.")
+            return installed[0]
+    tag, asset = plan
+    emit(f"llama.cpp {tag}: {arch}")
     if version.is_file() and version.read_text(encoding="utf-8").splitlines()[:1] == [tag]:
         try:
             run([destination / "llama-server", "--version"], emit=emit)
@@ -448,70 +467,6 @@ def build_llama(arch, tag, emit):
     return build / "bin"
 
 
-def install_images(arch, emit):
-    # Compile locally: upstream macOS archives can require a newer OS than the user's Mac.
-    run(["/usr/bin/xcrun", "--find", "clang"], emit=emit)
-    run([PYTHON, "-m", "pip", "install", "cmake>=3.25,<5"], emit=emit)
-    repo = RUNTIME / "sources/stable-diffusion.cpp"
-    if not repo.exists():
-        repo.parent.mkdir(parents=True, exist_ok=True)
-        run(
-            [
-                "/usr/bin/git",
-                "clone",
-                "--recursive",
-                "https://github.com/leejet/stable-diffusion.cpp",
-                repo,
-            ],
-            emit=emit,
-        )
-    revision = subprocess.check_output(
-        ["/usr/bin/git", "-C", str(repo), "rev-parse", "HEAD"], text=True
-    ).strip()
-    cmake = PYTHON.parent / "cmake"
-    build = repo / "build-neve"
-    run(
-        [
-            cmake,
-            "-S",
-            repo,
-            "-B",
-            build,
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DBUILD_SHARED_LIBS=OFF",
-            f'-DSD_METAL={ "ON" if arch == "arm64" else "OFF" }',
-            "-DGGML_OPENMP=OFF",
-            "-DGGML_METAL_EMBED_LIBRARY=ON",
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
-        ],
-        emit=emit,
-    )
-    run(
-        [
-            cmake,
-            "--build",
-            build,
-            "--config",
-            "Release",
-            "--parallel",
-            str(min(os.cpu_count() or 2, 8)),
-        ],
-        emit=emit,
-    )
-    binary = next(build.rglob("sd-cli"), None)
-    if not binary:
-        raise RuntimeError("Build de imagem terminou sem sd-cli.")
-    target = APP / "backend/bin/stable-diffusion-cpp"
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(binary, target / "sd-cli")
-    for item in binary.parent.iterdir():
-        if item.is_file() and item.suffix in (".metal", ".metallib", ".dylib"):
-            shutil.copy2(item, target / item.name)
-    (target / "sd-cli").chmod(0o755)
-    run([target / "sd-cli", "--help"], emit=emit)
-    return revision
-
-
 def requirements(arch):
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
@@ -549,7 +504,14 @@ def requirements(arch):
 
 def install(images=True, music=True, emit=print, *, studio_assets=True):
     with runtime_lock():
-        _install(images, music, emit, studio_assets=studio_assets)
+        source = RUNTIME / "update-source"
+        if (source / "version.txt").is_file() and newer(
+            (SOURCE / "version.txt").read_text(encoding="utf-8-sig"),
+            (source / "version.txt").read_text(encoding="utf-8-sig"),
+        ):
+            _install(images, music, emit, studio_assets=studio_assets, source=source)
+        else:
+            _install(images, music, emit, studio_assets=studio_assets)
 
 
 def developer_tools_available():
@@ -562,18 +524,16 @@ def developer_tools_available():
     return clang.returncode == 0 and Path(clang.stdout.strip()).is_file()
 
 
-def _install(images=True, music=True, emit=print, *, studio_assets=True):
+def _install(images=True, music=True, emit=print, *, studio_assets=True, source=None, update=None):
     arch = native_arch()
     if images and arch != "arm64":
         emit("Os modelos Neve Image oferecidos pela interface precisam de Apple Silicon. Continuando sem imagens.")
         images = False
-    if images and not developer_tools_available():
-        raise RuntimeError(
-            "Para preparar imagens, instale os Command Line Tools da Apple "
-            "(xcode-select --install), ou desmarque imagens / use --no-images."
-        )
+    if music and arch != "arm64":
+        emit("O ambiente ACE-Step distribuido para macOS requer Apple Silicon. Continuando sem musica.")
+        music = False
     llama_plan = None
-    if arch == "x86_64":
+    if not update and arch == "x86_64":
         llama_plan = native_llama_plan(get_json(LLAMA_RELEASES), arch)
         if llama_plan[1] is None and not developer_tools_available():
             raise RuntimeError(
@@ -581,7 +541,10 @@ def _install(images=True, music=True, emit=print, *, studio_assets=True):
                 "Command Line Tools (xcode-select --install) antes de iniciar a instalacao."
             )
     LOGS.mkdir(parents=True, exist_ok=True)
-    snapshot()
+    if source is None:
+        snapshot()
+    else:
+        snapshot(source)
     STATE.unlink(missing_ok=True)
     emit("Instalando dependencias Python nativas...")
     run([PYTHON, "-m", "ensurepip", "--upgrade"], emit=emit)
@@ -596,8 +559,10 @@ def _install(images=True, music=True, emit=print, *, studio_assets=True):
     run([node / "npm", "ci", "--no-audit", "--no-fund"], emit=emit)
     run([node / "npm", "run", "build"], emit=emit)
     run([node / "node", APP / "node_modules/@officecli/officecli/officecli.js", "--version"], emit=emit)
-    llama = install_llama(arch, emit, llama_plan)
-    sd_revision = install_images(arch, emit) if images else None
+    if update:
+        llama = install_llama(arch, emit, update["llama_plan"]) if update.get("llama_plan") else update["previous"]["llama"]
+    else:
+        llama = install_llama(arch, emit, llama_plan)
     config = APP / ".env"
     if not config.exists():
         config.write_text(
@@ -610,8 +575,14 @@ def _install(images=True, music=True, emit=print, *, studio_assets=True):
     env = environment()
     env["ENABLE_STABLE_DIFFUSION"] = str(images).lower()
     env["ENABLE_MUSIC_GENERATION"] = str(music).lower()
+    if images:
+        emit("Preparando e testando ComfyUI com Metal para imagens...")
+        run([PYTHON, "-m", "neve_macos_prepare_media", "image"], emit=emit, env=env)
+    if music:
+        emit("Preparando ACE-Step com Metal para musica...")
+        run([PYTHON, "-m", "neve_macos_prepare_media", "music"], emit=emit, env=env)
     maker_setup = APP / "backend/prepare_video_edit.py"
-    studio_ready = False
+    studio_ready = bool(update and update["previous"].get("studio_assets"))
     if studio_assets and maker_setup.is_file():
         emit("Preparando os modelos locais do Neve Studio...")
         try:
@@ -650,7 +621,6 @@ def _install(images=True, music=True, emit=print, *, studio_assets=True):
             "images": images,
             "music": music,
             "studio_assets": studio_ready,
-            "sd_revision": sd_revision,
             "installed_at": time.time(),
             "verified_http": False,
         },
@@ -691,9 +661,130 @@ def terminate_owned(process):
             process.wait(timeout=5)
 
 
-def start(browser=False, smoke=False):
+def start(browser=False, smoke=False, resumed=False):
+    restart = False
     with runtime_lock():
-        _start(browser, smoke)
+        if not smoke:
+            recover_update()
+        restart = _start(browser, smoke, resumed)
+        if restart:
+            apply_update(read_update(RUNTIME))
+    if restart:
+        args = [sys.executable, str(HERE / "manage.py"), "start", "--resumed"]
+        if browser:
+            args.append("--browser")
+        else:
+            exec_cocoa(args[1:])
+        os.execv(sys.executable, args)
+
+
+def exec_cocoa(args):
+    host = HERE / "native/Neve.app/Contents/MacOS/NeveHost"
+    library = Path(sys.base_prefix) / "lib" / sysconfig.get_config_var("LDLIBRARY")
+    if not host.is_file() or not library.is_file():
+        raise RuntimeError("O inicializador Cocoa esta incompleto. Execute instalar.command.")
+    os.execv(str(host), [str(host), sys.executable, str(library), *args])
+
+
+def restore_update(backup):
+    entries = json.loads((backup / "paths.json").read_text(encoding="utf-8"))
+    for name, existed in entries.items():
+        target = checked_path(RUNTIME / name)
+        original = backup / name
+        if existed:
+            if not original.exists():
+                continue  # This path was restored during a previous attempt.
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+        if existed:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            original.replace(target)
+
+
+def recover_update():
+    job = read_update(RUNTIME)
+    if job["status"] not in {"applying", "restarting"}:
+        return
+    folder = checked_path(RUNTIME / "updates" / job["id"])
+    backup = folder / "backup"
+    if (backup / "paths.json").is_file():
+        restore_update(backup)
+    write_update(RUNTIME, {**job, "status": "failed", "error": "Atualizacao interrompida. Tente novamente."})
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def apply_update(job):
+    folder = checked_path(RUNTIME / "updates" / job["id"])
+    backup = folder / "backup"
+    versions = job["versions"]
+    emit = InstallerAPI().emit
+    write_update(RUNTIME, {**job, "status": "applying"})
+    try:
+        previous = json.loads(STATE.read_text(encoding="utf-8"))
+        if "llama" in versions and not newer(previous["llama"], versions["llama"]):
+            raise ValueError("Esta versao do llama.cpp ja foi instalada.")
+        paths = {STATE, APP / "llamacpp-server/version.txt", APP / "llamacpp-server/bin",
+                 *(RUNTIME / "data" / ("neve.db" + suffix) for suffix in ("", "-wal", "-shm"))}
+        source = None
+        if "neve" in versions:
+            extracted = folder / "release"
+            unpack(folder / "neve.zip", extracted)
+            roots = list(extracted.iterdir())
+            if len(roots) != 1 or not roots[0].is_dir():
+                raise ValueError("Estrutura inesperada no pacote da Neve.")
+            source = folder / "source"
+            source.mkdir()
+            for name in (*SNAPSHOT_TREES, *SNAPSHOT_FILES):
+                target = source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                (roots[0] / name).replace(target)
+            tag = (source / "version.txt").read_text(encoding="utf-8-sig").strip()
+            if tag.lstrip("v") != versions["neve"].lstrip("v"):
+                raise ValueError("A versao do pacote da Neve diverge da release.")
+            if not newer((APP / "version.txt").read_text(encoding="utf-8-sig"), tag):
+                raise ValueError("Esta versao da Neve ja foi instalada.")
+            paths.update(APP / name for name in (*SNAPSHOT_OUTPUTS, "build", "node_modules", ".svelte-kit", ".env"))
+            paths.update({PYTHON.parent.parent, RUNTIME / "requirements-installed.lock", RUNTIME / "update-source"})
+
+        entries = {}
+        for path in sorted(paths):
+            path = checked_path(path)
+            name = str(path.relative_to(RUNTIME.resolve()))
+            entries[name] = path.exists()
+            if entries[name]:
+                saved = backup / name
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                # APFS clones large trees such as the venv without duplicating their data.
+                subprocess.run(["/bin/cp", "-cRp", str(path), str(saved)], check=True)
+        write_json(backup / "paths.json", entries)
+
+        plan = job.get("llama_plan")
+        if plan and plan[1]:
+            name = plan[1]["name"]
+            cached = checked_path(RUNTIME / "downloads" / name)
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).replace(cached)
+        if source:
+            _install(previous["images"], previous["music"], emit, studio_assets=False,
+                     source=source, update={"previous": previous, "llama_plan": plan})
+            retained = RUNTIME / "update-source"
+            if retained.exists():
+                shutil.rmtree(retained)
+            source.replace(retained)
+        elif plan:
+            previous["llama"] = install_llama(native_arch(), emit, plan)
+            _start(smoke=True)
+            write_json(STATE, previous)
+        write_update(RUNTIME, {**job, "status": "completed"})
+    except Exception as exc:
+        if (backup / "paths.json").is_file():
+            restore_update(backup)
+        message = f"Falha ao aplicar atualizacao: {exc}"
+        emit(message)
+        write_update(RUNTIME, {**job, "status": "failed", "error": message})
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def probe_native_dependencies():
@@ -719,7 +810,7 @@ def probe_native_dependencies():
         run([PYTHON, APP / "backend/prepare_video_edit.py", "--check"], env=env)
 
 
-def _start(browser=False, smoke=False):
+def _start(browser=False, smoke=False, resumed=False):
     native_arch()
     if not STATE.is_file() or not (APP / "build/index.html").is_file():
         raise RuntimeError("Instalacao incompleta. Execute instalar.command.")
@@ -733,19 +824,25 @@ def _start(browser=False, smoke=False):
             "Reinstale neste Mac; o ambiente pertence a outra arquitetura."
         )
     with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(("127.0.0.1", 8080))
+            probe.bind(("127.0.0.1", 0 if smoke else 8080))
         except OSError:
             raise RuntimeError(
                 "Porta 8080 ocupada. Nenhum processo externo foi encerrado."
             )
+        port = probe.getsockname()[1]
     env = environment()
     env["ENABLE_STABLE_DIFFUSION"] = str(state["images"] and state["arch"] == "arm64").lower()
     env["ENABLE_MUSIC_GENERATION"] = str(state["music"]).lower()
     instance = uuid.uuid4().hex
     env["NEVE_MACOS_INSTANCE"] = instance
+    def restart_requested():
+        job = read_update(RUNTIME)
+        return job["status"] == "restarting" and job.get("instance") == instance
+
     LOGS.mkdir(parents=True, exist_ok=True)
-    url = "http://127.0.0.1:8080"
+    url = f"http://127.0.0.1:{port}"
     with (LOGS / "backend.log").open("a", encoding="utf-8") as log:
         proc = subprocess.Popen(
             [
@@ -756,7 +853,7 @@ def _start(browser=False, smoke=False):
                 "--host",
                 "127.0.0.1",
                 "--port",
-                "8080",
+                str(port),
             ],
             cwd=APP / "backend",
             env=env,
@@ -789,24 +886,41 @@ def _start(browser=False, smoke=False):
                     "PASS: backend proprio, frontend e configuracao HTTP; encerramento limpo."
                 )
             elif browser:
-                subprocess.run(["/usr/bin/open", url], check=True)
+                if not resumed:
+                    subprocess.run(["/usr/bin/open", url], check=True)
                 print("Neve disponivel em " + url + ". Ctrl+C encerra este servidor.")
-                proc.wait()
+                while proc.poll() is None and not restart_requested():
+                    time.sleep(0.25)
             else:
                 import webview
+                from cocoa_audio import configure_microphone
 
+                configure_microphone(port)
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 webview.settings["ALLOW_FILE_URLS"] = False
-                webview.create_window(
+                window = webview.create_window(
                     "Neve", url, width=1100, height=800, min_size=(360, 420)
                 )
-                webview.start(
-                    gui="cocoa",
-                    private_mode=False,
-                    storage_path=str(RUNTIME / "browser-state"),
-                )
+                closed = threading.Event()
+
+                def watch_restart():
+                    while not closed.wait(0.25):
+                        if restart_requested():
+                            window.destroy()
+                            return
+
+                try:
+                    webview.start(
+                        watch_restart,
+                        gui="cocoa",
+                        private_mode=False,
+                        storage_path=str(RUNTIME / "browser-state"),
+                    )
+                finally:
+                    closed.set()
         finally:
             terminate_owned(proc)
+    return not smoke and restart_requested()
 
 
 class InstallerAPI:
@@ -819,16 +933,15 @@ class InstallerAPI:
 
     def capabilities(self):
         apple_silicon = platform.machine() == "arm64"
-        tools = apple_silicon and developer_tools_available()
         try:
             previous = json.loads(STATE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             previous = {}
         if not isinstance(previous, dict):
             previous = {}
-        return {"images": tools, "image_arch_supported": apple_silicon,
-                "select_images": tools and previous.get("images", True),
-                "select_music": previous.get("music", True)}
+        return {"images": apple_silicon, "music": apple_silicon,
+                "select_images": apple_silicon and previous.get("images", True),
+                "select_music": apple_silicon and previous.get("music", True)}
 
     def emit(self, line):
         with self.lock:
@@ -869,10 +982,13 @@ class InstallerAPI:
 
 
 def main():
+    # The bundle shim lets CPython resolve its venv. Child tools select their own Python.
+    os.environ.pop("PYTHONEXECUTABLE", None)
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["install", "start", "doctor"])
     parser.add_argument("--cli", action="store_true")
     parser.add_argument("--browser", action="store_true")
+    parser.add_argument("--resumed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-images", action="store_true")
     parser.add_argument("--no-music", action="store_true")
     parser.add_argument("--no-studio-assets", action="store_true", help="Skip optional model downloads in CLI smoke installations.")
@@ -903,7 +1019,9 @@ def main():
 
         install(not args.no_images, not args.no_music, emit, studio_assets=not args.no_studio_assets)
     elif args.mode == "start":
-        start(args.browser)
+        if not args.browser and not os.environ.get("NEVE_MACOS_COCOA_HOST"):
+            exec_cocoa([str(HERE / "manage.py"), *sys.argv[1:]])
+        start(args.browser, resumed=args.resumed)
     else:
         print(
             json.dumps(
