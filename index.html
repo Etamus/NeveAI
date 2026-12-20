@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111218">
+<meta name="description" content="Baixe a versão mais recente da NeveAI para Windows e macOS. Inteligência artificial local no seu computador.">
+<title>NeveAI — Download para Windows e macOS</title>
+<link rel="icon" href="assets/neve-logo.png">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header class="header">
+  <div class="nav wrap">
+    <a href="#" class="brand" aria-label="NeveAI">
+      <img src="assets/neve-logo.png" width="36" height="36" alt="">
+      <span>Neve<span class="brand-ai">AI</span></span>
+    </a>
+    <nav aria-label="Menu">
+      <a href="#recursos" data-t="navFeatures">Recursos</a>
+      <a href="#instalacao" data-t="navInstall">Instalação</a>
+      <a href="https://github.com/Etamus/NeveAI" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+    <div class="language" aria-label="Idioma / Language">
+      <button id="lang-pt" type="button" aria-pressed="true">PT</button>
+      <button id="lang-en" type="button" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="hero wrap" id="download">
+    <div class="hero-content">
+      <div class="release"><span class="status-dot"></span><span data-t="release">Última versão estável</span><span class="release-divider"></span><span id="version">…</span></div>
+      <h1 data-t="headline">Sua inteligência.<br><span>Seu computador.</span></h1>
+      <p class="lead" data-t="lead">Converse, crie e trabalhe com inteligência artificial local. A NeveAI traz modelos e ferramentas de IA para o seu próprio computador, com privacidade no centro da experiência.</p>
+      <div class="download-actions">
+        <button type="button" class="download primary" data-download="windows">
+          <span class="windows-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span><strong data-t="downloadWin">Baixar para Windows</strong><small data-t="zipLabel">Pacote ZIP</small></span>
+          <span class="download-icon" aria-hidden="true">↓</span>
+        </button>
+        <button type="button" class="download secondary" data-download="mac">
+          <span class="mac-icon" aria-hidden="true">⌘</span>
+          <span><strong data-t="downloadMac">Baixar para macOS</strong><small data-t="zipLabel">Pacote ZIP</small></span>
+          <span class="download-icon" aria-hidden="true">↓</span>
+        </button>
+      </div>
+      <p id="download-status" class="download-status" role="status" aria-live="polite" data-t="downloadNote">O mesmo arquivo para os dois sistemas, direto do GitHub.</p>
+      <noscript><p>Ative o JavaScript para consultar a versão mais recente antes de baixar. <a href="https://github.com/Etamus/NeveAI/releases/latest">Releases da NeveAI</a></p></noscript>
+    </div>
+    <div class="hero-visual" aria-label="NeveAI">
+      <div class="visual-orbit orbit-one"></div><div class="visual-orbit orbit-two"></div>
+      <div class="visual-glow"></div>
+      <div class="visual-brand">
+        <img src="assets/neve-logo.png" alt="Logotipo da NeveAI" width="220" height="220">
+        <div>neve<span>ai</span></div>
+        <p data-t="visualCaption">Inteligência artificial local</p>
+      </div>
+      <div class="visual-bottom"><span>WINDOWS</span><span>MACOS</span><span>LOCAL AI</span></div>
+    </div>
+  </section>
+  <section class="features wrap" id="recursos">
+    <div class="section-head">
+      <h2 data-t="featuresTitle">IA que cabe na sua rotina.</h2>
+      <p data-t="featuresIntro">Explore o potencial da IA local, sem depender de um serviço de nuvem para cada conversa.</p>
+    </div>
+    <div class="feature-grid">
+      <article><div class="feature-symbol" aria-hidden="true">◉</div><h3 data-t="feature1Title">No seu computador</h3><p data-t="feature1">Execute modelos de linguagem localmente e mantenha o controle dos seus dados.</p></article>
+      <article><div class="feature-symbol" aria-hidden="true">▤</div><h3 data-t="feature2Title">Converse e trabalhe</h3><p data-t="feature2">Analise documentos, organize suas conversas e explore modelos de IA compatíveis.</p></article>
+      <article><div class="feature-symbol" aria-hidden="true">✳</div><h3 data-t="feature3Title">Crie do seu jeito</h3><p data-t="feature3">Experimente geração local de imagens, música e modelos 3D, conforme seu hardware.</p></article>
+    </div>
+  </section>
+  <section class="install-section" id="instalacao">
+    <div class="wrap install-wrap">
+      <div class="section-head install-intro">
+        <h2 data-t="installTitle">Comece em poucos passos.</h2>
+        <p data-t="installIntro">Baixe o ZIP, extraia a pasta inteira e siga as instruções do seu sistema. A instalação precisa de internet para baixar as dependências.</p>
+      </div>
+      <div class="install-grid">
+        <article class="install-card">
+          <div class="install-card-head"><span class="windows-icon install-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h3>Windows</h3></div>
+          <p class="requirements" data-t="windowsReq">Python 3.11 ou 3.12 no PATH. Node.js 18+ (opcional).</p>
+          <ol>
+            <li data-t="stepExtract">Extraia todo o conteúdo do ZIP para uma pasta.</li>
+            <li data-t="winStep2">Dentro da pasta, abra <code>instalar.bat</code> e clique em <strong>Instalar</strong>.</li>
+            <li data-t="winStep3">Ao concluir, clique em <strong>Iniciar</strong>. Nas próximas vezes, abra <code>iniciar.bat</code>.</li>
+          </ol>
+          <button class="inline-download" data-download="windows" data-t="downloadWin" type="button">Baixar para Windows</button>
+          <p class="install-status download-status" role="status" aria-live="polite" hidden></p>
+        </article>
+        <article class="install-card">
+          <div class="install-card-head"><span class="mac-icon install-icon" aria-hidden="true">⌘</span><h3>macOS</h3></div>
+          <p class="requirements" data-t="macReq">Recomendado: Apple Silicon e macOS 14 ou superior.</p>
+          <ol>
+            <li data-t="stepExtract">Extraia todo o conteúdo do ZIP para uma pasta.</li>
+            <li data-t="macStep2">Na pasta <code>macos</code>, abra <strong>Instalar Neve.app</strong> ou <code>instalar.command</code>.</li>
+            <li data-t="macStep3">Clique em <strong>Instalar / Reparar</strong>. Depois, abra <strong>Iniciar Neve.app</strong> ou <code>iniciar.command</code>.</li>
+          </ol>
+          <details><summary data-t="macHelp">Problemas ao abrir o instalador?</summary><p data-t="macHelpText">Abra o Terminal na raiz do projeto e execute <code>bash macos/instalar.command</code>. Consulte o guia oficial para mais detalhes.</p></details>
+          <button class="inline-download" data-download="mac" data-t="downloadMac" type="button">Baixar para macOS</button>
+          <p class="install-status download-status" role="status" aria-live="polite" hidden></p>
+        </article>
+      </div>
+      <p class="compatibility" data-t="compatibility">A disponibilidade dos recursos depende do sistema, dos modelos e do hardware. No macOS, a geração de vídeo e a interpretação de código não estão disponíveis na versão atual.</p>
+      <div class="docs"><a href="https://github.com/Etamus/NeveAI#instala%C3%A7%C3%A3o" data-t="windowsDocs" target="_blank" rel="noopener noreferrer">Guia oficial para Windows</a><a href="https://github.com/Etamus/NeveAI/blob/main/macos/README.md" data-t="macDocs" target="_blank" rel="noopener noreferrer">Guia oficial para macOS</a><a href="https://github.com/Etamus/NeveAI/issues" data-t="support" target="_blank" rel="noopener noreferrer">Suporte no GitHub</a></div>
+    </div>
+  </section>
+</main>
+<footer class="wrap footer">
+  <div class="brand footer-brand"><img src="assets/neve-logo.png" width="30" height="30" alt=""><span>NeveAI</span></div>
+  <p data-t="copyright">© 2026 Mateus Lopes. Projeto NeveAI.</p>
+  <a href="https://github.com/Etamus/NeveAI/releases/latest" target="_blank" rel="noopener noreferrer" data-t="releaseNotes">Notas de versão</a>
+</footer>
+</body>
+</html>
