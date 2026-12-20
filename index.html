@@ -7,8 +7,8 @@
 <meta name="description" content="Baixe a versão mais recente da NeveAI para Windows e macOS. Inteligência artificial local no seu computador.">
 <title>NeveAI — Download para Windows e macOS</title>
 <link rel="icon" href="assets/neve-logo.png">
-<link rel="stylesheet" href="style.css">
-<script defer src="app.js"></script>
+<link rel="stylesheet" href="style.css?v=2">
+<script defer src="app.js?v=2"></script>
 </head>
 <body>
 <header class="header">
@@ -31,9 +31,9 @@
 <main>
   <section class="hero wrap" id="download">
     <div class="hero-content">
-      <div class="release"><span class="status-dot"></span><span data-t="release">Última versão estável</span><span class="release-divider"></span><span id="version">…</span></div>
-      <h1 data-t="headline">Sua inteligência.<br><span>Seu computador.</span></h1>
-      <p class="lead" data-t="lead">Converse, crie e trabalhe com inteligência artificial local. A NeveAI traz modelos e ferramentas de IA para o seu próprio computador, com privacidade no centro da experiência.</p>
+      <div class="release" id="release-info" hidden><span>NeveAI</span><span class="release-divider"></span><span id="version"></span></div>
+      <h1 data-t="headline">Sua IA.<br><span>Suas regras.</span></h1>
+      <p class="lead" data-t="lead">Converse, crie e transforme ideias com inteligência artificial que roda no seu computador. Mais privacidade, mais autonomia e menos dependência da nuvem.</p>
       <div class="download-actions">
         <button type="button" class="download primary" data-download="windows">
           <span class="windows-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -46,35 +46,27 @@
           <span class="download-icon" aria-hidden="true">↓</span>
         </button>
       </div>
-      <p id="download-status" class="download-status" role="status" aria-live="polite" data-t="downloadNote">O mesmo arquivo para os dois sistemas, direto do GitHub.</p>
       <noscript><p>Ative o JavaScript para consultar a versão mais recente antes de baixar. <a href="https://github.com/Etamus/NeveAI/releases/latest">Releases da NeveAI</a></p></noscript>
     </div>
-    <div class="hero-visual" aria-label="NeveAI">
-      <div class="visual-orbit orbit-one"></div><div class="visual-orbit orbit-two"></div>
-      <div class="visual-glow"></div>
-      <div class="visual-brand">
-        <img src="assets/neve-logo.png" alt="Logotipo da NeveAI" width="220" height="220">
-        <div>neve<span>ai</span></div>
-        <p data-t="visualCaption">Inteligência artificial local</p>
-      </div>
-      <div class="visual-bottom"><span>WINDOWS</span><span>MACOS</span><span>LOCAL AI</span></div>
+    <div class="product-visual">
+      <img class="product-art" src="assets/local-ai.webp" alt="Ilustração conceitual de um processador, representando a inteligência artificial local" data-alt="previewAlt" width="1200" height="800" fetchpriority="high">
     </div>
   </section>
   <section class="features wrap" id="recursos">
     <div class="section-head">
-      <h2 data-t="featuresTitle">IA que cabe na sua rotina.</h2>
-      <p data-t="featuresIntro">Explore o potencial da IA local, sem depender de um serviço de nuvem para cada conversa.</p>
+      <h2 data-t="featuresTitle">Mais que um chat. Um universo de possibilidades.</h2>
+      <p data-t="featuresIntro">Tenha suas ferramentas de inteligência artificial em um só lugar, com liberdade para escolher como usar cada modelo.</p>
     </div>
     <div class="feature-grid">
-      <article><div class="feature-symbol" aria-hidden="true">◉</div><h3 data-t="feature1Title">No seu computador</h3><p data-t="feature1">Execute modelos de linguagem localmente e mantenha o controle dos seus dados.</p></article>
-      <article><div class="feature-symbol" aria-hidden="true">▤</div><h3 data-t="feature2Title">Converse e trabalhe</h3><p data-t="feature2">Analise documentos, organize suas conversas e explore modelos de IA compatíveis.</p></article>
-      <article><div class="feature-symbol" aria-hidden="true">✳</div><h3 data-t="feature3Title">Crie do seu jeito</h3><p data-t="feature3">Experimente geração local de imagens, música e modelos 3D, conforme seu hardware.</p></article>
+      <article><div class="feature-symbol" aria-hidden="true">◉</div><h3 data-t="feature1Title">Privacidade por padrão</h3><p data-t="feature1">Execute modelos de linguagem diretamente na sua máquina e mantenha o controle dos seus dados.</p></article>
+      <article><div class="feature-symbol" aria-hidden="true">▤</div><h3 data-t="feature2Title">Do arquivo à resposta</h3><p data-t="feature2">Converse com modelos, analise documentos e organize ideias e projetos em um único espaço.</p></article>
+      <article><div class="feature-symbol" aria-hidden="true">✳</div><h3 data-t="feature3Title">Crie além do texto</h3><p data-t="feature3">Dê vida às suas ideias com geração local de imagens, música e modelos 3D, conforme seu hardware.</p></article>
     </div>
   </section>
   <section class="install-section" id="instalacao">
     <div class="wrap install-wrap">
       <div class="section-head install-intro">
-        <h2 data-t="installTitle">Comece em poucos passos.</h2>
+        <h2 data-t="installTitle">Instale. Abra. Explore.</h2>
         <p data-t="installIntro">Baixe o ZIP, extraia a pasta inteira e siga as instruções do seu sistema. A instalação precisa de internet para baixar as dependências.</p>
       </div>
       <div class="install-grid">
@@ -87,7 +79,6 @@
             <li data-t="winStep3">Ao concluir, clique em <strong>Iniciar</strong>. Nas próximas vezes, abra <code>iniciar.bat</code>.</li>
           </ol>
           <button class="inline-download" data-download="windows" data-t="downloadWin" type="button">Baixar para Windows</button>
-          <p class="install-status download-status" role="status" aria-live="polite" hidden></p>
         </article>
         <article class="install-card">
           <div class="install-card-head"><span class="mac-icon install-icon" aria-hidden="true">⌘</span><h3>macOS</h3></div>
@@ -99,7 +90,6 @@
           </ol>
           <details><summary data-t="macHelp">Problemas ao abrir o instalador?</summary><p data-t="macHelpText">Abra o Terminal na raiz do projeto e execute <code>bash macos/instalar.command</code>. Consulte o guia oficial para mais detalhes.</p></details>
           <button class="inline-download" data-download="mac" data-t="downloadMac" type="button">Baixar para macOS</button>
-          <p class="install-status download-status" role="status" aria-live="polite" hidden></p>
         </article>
       </div>
       <p class="compatibility" data-t="compatibility">A disponibilidade dos recursos depende do sistema, dos modelos e do hardware. No macOS, a geração de vídeo e a interpretação de código não estão disponíveis na versão atual.</p>
