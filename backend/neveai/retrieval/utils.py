@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import re
 
-from urllib.parse import quote
 from huggingface_hub import snapshot_download
 from langchain_core.documents import Document
 

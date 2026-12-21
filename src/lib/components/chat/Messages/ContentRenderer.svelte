@@ -157,6 +157,7 @@
 		{preview}
 		{done}
 		streaming={!messageDone}
+		recoverHtmlDocument
 		{editCodeBlock}
 		{topPadding}
 		{sourceIds}

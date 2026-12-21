@@ -17,7 +17,7 @@
 	import { NEVEAI_BASE_URL } from '$lib/constants';
 
 	import { chatId, chats, config, type Model, models, tags as allTags, settings, banners, user, socket, audioQueue, showControls, showCallOverlay, currentChatPage, temporaryChatEnabled, mobile, chatTitle, showArtifacts, artifactContents, tools, toolServers, terminalServers, selectedFolder, pinnedChats, showEmbeds, selectedTerminalId, showFileNavPath, showFileNavDir, activeChatIds } from '$lib/stores';
-	import { getConversationArtifacts, latestCodingRevision } from '$lib/utils/artifactResults';
+	import { getConversationArtifacts } from '$lib/utils/artifactResults';
 	import { mergeProjectSteps, type ProjectStep } from '$lib/utils/projectAgentSteps';
 	import { artifactOpenRequest, artifactSelection, artifactPanelActive, artifactGenerating } from '$lib/stores';
 
@@ -4772,7 +4772,7 @@
 			enabled: thinkingEnabled, extended: thinkingExtendedEnabled,
 			unlimited: thinkingUnlimitedEnabled, maximum: thinkingMaximumEnabled
 		};
-		const codingAllowed = $config?.features?.enable_code_workbench !== false && $codeWorkbench && reasoning.enabled;
+		const codingAllowed = $config?.features?.enable_code_workbench !== false && $codeWorkbench;
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
 		const requestContextWindow = getUsageContextWindow({
@@ -4971,16 +4971,14 @@
 		const pending = { stopped: false };
 		awaitingTaskId.set(responseMessageId, pending);
 		const profile = standaloneMedia(effectiveRequestFeatures) ? undefined : localChatProfile(model.id);
-		const automaticCode = codingAllowed && !continuing && !selection.native && !selection.tools.length
-			&& !$showCallOverlay && !files?.length && (atSelectedModel ? true : selectedModels.length === 1)
+		const automaticCode = codingAllowed && !selection.native && !selection.tools.length
+			&& !$showCallOverlay && (atSelectedModel ? true : selectedModels.length === 1)
 			&& projectAgentTargetsAllowed([model.id], $models);
 		const body = {
 				stream: stream,
 				model: model.id,
 				messages: messages,
-				...(automaticCode ? { coding_agent: {
-					language:$i18n.language, target:latestCodingRevision(_history, userMessage?.parentId ?? null)
-				} } : {}),
+				...(automaticCode ? { coding_agent: { language: $i18n.language } } : {}),
 				params: {
 					...$settings?.params,
 					...params,

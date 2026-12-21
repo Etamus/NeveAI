@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { carryUsageSpeed, getMeterMessageId, getRuntimeMeterWindow, getUsageTokensPerSecond } from './chatUsage';
+import { carryUsageSpeed, getMeterMessageId, getRuntimeMeterWindow, getUsageTokensPerSecond, isCheckingChatContext } from './chatUsage';
 import { getLastChatUsage, getChatContextWindow, getChatUsageDetails, getUsageContextWindow, getUsagePromptTokens, getUsageTotalTokens, formatUsageTokensPerSecond } from './chatUsage';
+
+describe('long follow-up prefill', () => {
+	const pending = {parentId:'followUp', done:false, content:''};
+	const previous = {role:'assistant', usage:{input_tokens:2918, output_tokens:29136}};
+	const followUp = {parentId:'previous', composerIntegration:{native:null, tools:[]}};
+	const messages = {previous, followUp};
+	it('starts before progress for long history and stays until output', () => {
+		expect(isCheckingChatContext(pending, {messages})).toBe(true);
+		expect(isCheckingChatContext({...pending, statusHistory:[{action:'context_check', done:true}]}, {messages})).toBe(true);
+		expect(isCheckingChatContext({...pending, content:'<details>'}, {messages})).toBe(false);
+		expect(isCheckingChatContext({...pending, done:true}, {messages})).toBe(false);
+	});
+	it('ignores other branches, first messages and short chats', () => {
+		expect(isCheckingChatContext(pending, {messages:{previous}})).toBe(false);
+		const short = {messages:{...messages, previous:{role:'assistant',usage:{total_tokens:100}}, other:previous}};
+		expect(isCheckingChatContext(pending, short)).toBe(false);
+		expect(isCheckingChatContext({...pending,statusHistory:[{action:'context_check',done:false}]}, short)).toBe(true);
+	});
+	it('leaves media, tool startup and queue indicators alone', () => {
+		expect(isCheckingChatContext({...pending,token_usage_eligible:false}, {messages})).toBe(false);
+		expect(isCheckingChatContext({...pending,statusHistory:[{action:'hardware_wait',done:false}]}, {messages})).toBe(false);
+		expect(isCheckingChatContext(pending, {messages:{previous,followUp:{...followUp,composerIntegration:{native:'music_generation'}}}})).toBe(false);
+	});
+});
 
 it('uses the requested window only for the model beginning to load', () => {
 	const event = {operationId: 'load', action: 'load' as const, phase: 'start' as const,

@@ -4,7 +4,7 @@ from typing import Optional
 from neveai.models.groups import Groups
 from pydantic import BaseModel
 
-from fastapi import (APIRouter, Depends, Request, status)
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from neveai.internal.db import get_session

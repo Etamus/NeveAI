@@ -31,20 +31,28 @@
 	export let show = false;
 
 	let showFullMessages = false;
+	let downloadOpen = false;
+	let downloadTrigger: HTMLElement;
+	let downloadPanel: HTMLElement;
 	let moveOpen = false;
 	let moveTrigger: HTMLElement;
 	let movePanel: HTMLElement;
 
-	function trackMove(event: PointerEvent) {
-		if (!moveOpen || event.pointerType === 'touch' || !moveTrigger || !movePanel) return;
+	function pointerInSubmenu(event: PointerEvent, triggerEl?: HTMLElement, panelEl?: HTMLElement) {
+		if (!triggerEl || !panelEl) return true;
 		const {clientX:x, clientY:y} = event;
-		const trigger = moveTrigger.getBoundingClientRect();
-		const panel = movePanel.getBoundingClientRect();
+		const trigger = triggerEl.getBoundingClientRect();
+		const panel = panelEl.getBoundingClientRect();
 		const contains = (r: DOMRect) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 		const inGap = x >= Math.min(trigger.right, panel.right) && x <= Math.max(trigger.left, panel.left)
 			&& y >= Math.max(trigger.top, panel.top) && y <= Math.min(trigger.bottom, panel.bottom);
-		if (contains(trigger) || contains(panel) || inGap) return;
-		moveOpen = false;
+		return contains(trigger) || contains(panel) || inGap;
+	}
+
+	function trackSubmenus(event: PointerEvent) {
+		if (event.pointerType === 'touch') return;
+		if (downloadOpen && !pointerInSubmenu(event, downloadTrigger, downloadPanel)) downloadOpen = false;
+		if (moveOpen && !pointerInSubmenu(event, moveTrigger, movePanel)) moveOpen = false;
 	}
 
 	const getChatAsText = async () => {
@@ -182,7 +190,6 @@
 			const pageWidth = doc.internal.pageSize.getWidth();
 			const pageHeight = doc.internal.pageSize.getHeight();
 			const usableWidth = pageWidth - left - right;
-			const usableHeight = pageHeight - top - bottom;
 
 			// Font size and line height
 			const fontSize = 8;
@@ -234,7 +241,7 @@
 	};
 </script>
 
-<svelte:window on:pointermove={trackMove} />
+<svelte:window on:pointermove={trackSubmenus} />
 
 {#if showFullMessages}
 	<div class="hidden w-full h-full flex-col">
@@ -303,8 +310,9 @@
 				<div class="flex items-center">{$i18n.t('Settings')}</div>
 			</DropdownMenu.Item> -->
 
-			<DropdownMenu.Sub>
+			<DropdownMenu.Sub bind:open={downloadOpen}>
 				<DropdownMenu.SubTrigger
+					bind:el={downloadTrigger}
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-sm select-none w-full"
 				>
@@ -314,8 +322,8 @@
 					<div class="flex items-center">{$i18n.t('Download')}</div>
 				</DropdownMenu.SubTrigger>
 				<DropdownMenu.SubContent
+					bind:el={downloadPanel}
 					class="select-none w-full rounded-md p-1 z-[10060] bg-white dark:bg-gray-850 dark:text-white border border-gray-100 dark:border-gray-800 shadow-md max-h-52 overflow-y-auto scrollbar-hidden"
-					transition={(e) => fade(e, { duration: 100 })}
 					sideOffset={8}
 				>
 					{#if $user?.role === 'admin' || ($user.permissions?.chat?.export ?? true)}

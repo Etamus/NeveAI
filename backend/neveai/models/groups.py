@@ -12,7 +12,7 @@ import neveai.models.files
 
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import (BigInteger, Column, String, Text, JSON, func, ForeignKey, select)
+from sqlalchemy import BigInteger, Column, Text, JSON, func, ForeignKey
 
 log = logging.getLogger(__name__)
 

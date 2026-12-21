@@ -52,6 +52,8 @@
 	import ChatBubble from '../icons/ChatBubble.svelte';
 	import Folder from '../icons/Folder.svelte';
 	let showModal = false;
+	let pointerOpenedPreview = false;
+	let showRemoveForKeyboard = false;
 
 	const decodeString = (str: string) => {
 		try {
@@ -112,6 +114,23 @@
 		}
 		dispatch('click');
 	};
+
+	function openComposerAttachment(event: MouseEvent) {
+		pointerOpenedPreview = event.detail > 0;
+		if (pointerOpenedPreview) showRemoveForKeyboard = false;
+		void openAttachment();
+	}
+
+	function trackComposerFocus(event: FocusEvent) {
+		if (!pointerOpenedPreview && (event.target as HTMLElement).matches(':focus-visible'))
+			showRemoveForKeyboard = true;
+	}
+
+	function leaveComposerTile(event: FocusEvent & { currentTarget: HTMLDivElement }) {
+		if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+		showRemoveForKeyboard = false;
+		if (!showModal) pointerOpenedPreview = false;
+	}
 </script>
 
 {#if item}
@@ -119,8 +138,10 @@
 {/if}
 
 {#if composerTile}
-	<div use:attachmentProgressTip={progressLabel(item, $i18n.t)} class="composer-file-tile relative group group/attachment shrink-0 {className}">
-		<button type="button" disabled={loading} aria-busy={loading} class="flex size-full flex-col overflow-hidden rounded-lg border border-gray-200/70 bg-gray-100/90 text-left text-gray-700 hover:bg-gray-200/80 dark:border-gray-700/50 dark:bg-gray-800/80 dark:text-gray-200 dark:hover:bg-gray-700/70" aria-label={decodeString(name)} on:click={openAttachment}>
+	<div use:attachmentProgressTip={progressLabel(item, $i18n.t)} class="composer-file-tile relative group group/attachment shrink-0 {className}"
+		class:keyboard-focus={showRemoveForKeyboard} on:focusin={trackComposerFocus} on:focusout={leaveComposerTile}>
+		<button type="button" disabled={loading} aria-busy={loading} class="flex size-full flex-col overflow-hidden rounded-lg border border-gray-200/70 bg-gray-100/90 text-left text-gray-700 hover:bg-gray-200/80 dark:border-gray-700/50 dark:bg-gray-800/80 dark:text-gray-200 dark:hover:bg-gray-700/70" aria-label={decodeString(name)}
+			on:click={openComposerAttachment} on:keydown={() => { pointerOpenedPreview = false; showRemoveForKeyboard = true; }}>
 			<span class="flex min-h-0 flex-1 items-center justify-center">
 				{#if !loading}
 
@@ -147,7 +168,9 @@
 		<button
 			class="w-full flex items-center gap-1 {inputChip
 				? 'bg-gray-100/90 dark:bg-gray-800/80 border border-gray-200/70 dark:border-gray-700/50 text-gray-700 dark:text-gray-200 hover:bg-gray-200/80 dark:hover:bg-gray-700/70'
-				: colorClassName} {small
+				: chatAttachment && item?.pastedText
+					? 'border border-gray-100 bg-gray-100/80 hover:bg-gray-200/70 dark:border-gray-800/30 dark:bg-gray-850 dark:hover:bg-gray-800'
+					: colorClassName} {small
 				? inputChip
 					? 'h-8 min-h-8 max-h-8 rounded-lg px-1.5 py-1'
 					: 'rounded-lg p-1.5'
@@ -272,5 +295,5 @@
 
 <style>
 	.composer-file-tile{width:var(--composer-attachment-size,4rem);height:var(--composer-attachment-size,4rem);}
-	.composer-file-tile:focus-within :global([data-attachment-remove]){visibility:visible;}
+	.composer-file-tile.keyboard-focus :global([data-attachment-remove]){visibility:visible;}
 </style>

@@ -22,9 +22,25 @@ export class ArtifactCompiler {
 		if (artifact.live && source.lastIndexOf('<') > source.lastIndexOf('>'))
 			source = source.slice(0, source.lastIndexOf('<'));
 		const document = new DOMParser().parseFromString(source, 'text/html');
+		const directory = entry?.path.includes('/')
+			? entry.path.slice(0, entry.path.lastIndexOf('/') + 1)
+			: '';
+		const pageScripts = [...document.querySelectorAll('script')];
+		const localPath = (url: string) => normalizeArtifactPath(
+			(url.startsWith('/') ? url : directory + url).replace(/[?#].*$/, '')
+		);
+		const pageFiles = entry?.explicitDependencies
+			? pageScripts.flatMap(script => {
+				const src = script.getAttribute('src');
+				if (!src || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(src) ||
+					!isExecutableArtifactScript(script.getAttribute('type'))) return [];
+				const file = files.find(file => file.path === localPath(src));
+				return file ? [file] : [];
+			})
+			: files;
 		const react =
-			files.some(isReactFile) ||
-			[...document.querySelectorAll('script')].some(
+			pageFiles.some(isReactFile) ||
+			pageScripts.some(
 				(script) =>
 					/^(?:text\/)?(?:babel|jsx|tsx)$/.test(script.getAttribute('type') ?? '') ||
 					(isExecutableArtifactScript(script.getAttribute('type')) &&
@@ -32,12 +48,15 @@ export class ArtifactCompiler {
 			);
 		const scripts: string[] = [];
 		const classic: string[] = [];
-		const directory = entry?.path.includes('/')
-			? entry.path.slice(0, entry.path.lastIndexOf('/') + 1)
-			: '';
 		const imports: Record<string, string> = Object.create(null);
 		for (const script of document.querySelectorAll('script[type="importmap"]')) {
-			const map = JSON.parse(script.textContent || '{}');
+			let map;
+			try {
+				map = JSON.parse(script.textContent || '{}');
+			} catch (error) {
+				if (!artifact.live) throw error;
+				continue;
+			}
 			for (const [key, value] of Object.entries(map.imports ?? {})) {
 				if (typeof value === 'string') {
 					imports[key] = value.startsWith('//')
@@ -54,17 +73,14 @@ export class ArtifactCompiler {
 		for (const link of document.querySelectorAll('link[rel="stylesheet"][href]')) {
 			const href = link.getAttribute('href')!;
 			if (/^(?:https?:|\/\/|data:)/i.test(href)) continue;
-			const file = files.find(
-				(file) =>
-					file.path === normalizeArtifactPath(href.startsWith('/') ? href : directory + href)
-			);
+			const file = files.find(file => file.path === localPath(href));
 			if (file) {
 				const style = document.createElement('style');
 				style.textContent = file.content;
 				link.replaceWith(style);
 			}
 		}
-		for (const [index, script] of [...document.querySelectorAll('script')].entries()) {
+		for (const [index, script] of pageScripts.entries()) {
 			const type = (script.getAttribute('type') ?? '').split(';')[0].trim().toLowerCase();
 			if (!isExecutableArtifactScript(type)) continue;
 			const src = script.getAttribute('src');
@@ -80,9 +96,7 @@ export class ArtifactCompiler {
 			}
 			if (src && /^(?:https?:|\/\/)/i.test(src)) continue;
 			if (src) {
-				const path = normalizeArtifactPath(
-					src.startsWith('/') ? src.replace(/[?#].*$/, '') : directory + src.replace(/[?#].*$/, '')
-				);
+				const path = localPath(src);
 				const file = files.find((file) => file.path === path);
 				if (type !== 'module' && file?.language === 'js') classic.push(file.content);
 				else scripts.push(`await import(${JSON.stringify('./' + path)});`);
@@ -122,7 +136,7 @@ export class ArtifactCompiler {
 				style.textContent = styles;
 				document.head.append(style);
 			}
-		} else {
+		} else if (!entry.explicitDependencies) {
 			for (const file of files.filter((file) => ['css', 'js', 'ts'].includes(file.language))) {
 				if (
 					file.language === 'css' &&
@@ -150,7 +164,7 @@ export class ArtifactCompiler {
 						files: virtualFiles,
 						entry:
 							entry?.language === 'html'
-								? (files.find((file) => ['jsx', 'tsx'].includes(file.language))?.path ?? entry.path)
+								? (pageFiles.find((file) => ['jsx', 'tsx'].includes(file.language))?.path ?? entry.path)
 								: (entry?.path ?? 'App.tsx'),
 						scripts,
 						react,
@@ -168,7 +182,7 @@ export class ArtifactCompiler {
 		const classLists = [...document.querySelectorAll('[class]')].map(
 			(node) => node.getAttribute('class') ?? ''
 		);
-		for (const file of files.filter((file) => ['jsx', 'tsx', 'js', 'ts'].includes(file.language))) {
+		for (const file of pageFiles.filter((file) => ['jsx', 'tsx', 'js', 'ts'].includes(file.language))) {
 			for (const match of file.content.matchAll(
 				/\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/g
 			))

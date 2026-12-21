@@ -8,7 +8,7 @@ from neveai.internal.db import (Base, get_db_context)
 
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, Column, String, JSON, PrimaryKeyConstraint, Index
+from sqlalchemy import Column, String, JSON, PrimaryKeyConstraint, Index
 
 log = logging.getLogger(__name__)
 

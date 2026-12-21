@@ -5,6 +5,10 @@
 
 <script lang="ts">
 	import { getContext, onDestroy, tick } from 'svelte';
+	import { toast } from 'svelte-sonner';
+	import CatalogSort from './CatalogSort.svelte';
+	import type { CatalogOrder } from '$lib/apis/llamacpp';
+	import { sortHFPage } from '$lib/utils/catalogSort';
 	import { searchHFModels, getHFModelFiles, type HFModel, type HFModelFile, type LocalModel, type NeveCatalogModel } from '$lib/apis/llamacpp';
 	import { hfDownloadKey, type ModelDownloadRequest } from '$lib/utils/modelDownloadRequest';
 	import { DropdownMenu } from 'bits-ui';
@@ -130,7 +134,9 @@
 	let nextCursor: string | null = null;
 	try { const cached = JSON.parse(localStorage.getItem(cacheKey) ?? 'null'); if (Array.isArray(cached?.models)) { models = cached.models.filter((row: HFModel) => typeof row?.id === 'string' && row.id.includes('/')).slice(0, 24); nextCursor = typeof cached.next_cursor === 'string' ? cached.next_cursor : null; } } catch { /* Empty cache is valid. */ }
 	const pages = new Map<string, { models: HFModel[]; next_cursor: string | null }>();
-	if (models.length) pages.set('', { models: [...models], next_cursor: nextCursor });
+	let order: CatalogOrder = 'downloads';
+	const pageKey = (search:string, sort:CatalogOrder) => sort + ':' + search;
+	if (models.length) pages.set(pageKey('', order), { models: [...models], next_cursor: nextCursor });
 	let loading = false, lastQuery: string | null = null, generation = 0;
 	let request: AbortController | null = null;
 	let timer: ReturnType<typeof setTimeout>;
@@ -178,28 +184,38 @@
 		request?.abort();
 		generation++;
 		fileRequest?.abort(); fileGeneration++; filesLoading = false; selectedRepo = null;
-		const cached = pages.get(lastQuery);
+		const cached = pages.get(pageKey(lastQuery, order));
 		if (cached) { models = cached.models; nextCursor = cached.next_cursor; }
 		else { models = []; nextCursor = null; }
 		const search = lastQuery;
 		timer = setTimeout(() => load(search), search ? 250 : 0);
 	}
 	$: if (revision !== lastRevision) { lastRevision = revision; if (selectedRepo) void open(selectedRepo); }
-	async function load(search: string, cursor = '') {
+	function selectOrder(next:CatalogOrder) {
+		clearTimeout(timer);
+		void load(query.trim(), '', next);
+	}
+	async function load(search: string, cursor = '', sort = order) {
 		clearTimeout(retryTimer);
 		request?.abort(); const controller = request = new AbortController(); const id = ++generation;
 		loading = true;
 		try {
-			const data = await searchHFModels(localStorage.token, search, cursor, controller.signal);
+			const data = await searchHFModels(localStorage.token, search, cursor, controller.signal, sort);
 			if (id !== generation) return;
-			models = cursor ? [...new Map([...models, ...data.models].map(model => [model.id, model])).values()] : data.models;
+			order = sort;
+			const merged = cursor ? [...new Map([...models, ...data.models].map(model => [model.id, model])).values()] : data.models;
+			models = sortHFPage(merged, sort);
 			nextCursor = data.next_cursor;
 			unavailable = models.length === 0;
 			settledQuery = search;
 			if (unavailable) scheduleRetry(search); else retryAttempt = 0;
-			if (!cursor) { pages.set(search, data); while (pages.size > 8) pages.delete(pages.keys().next().value!); }
-			if (!search && !cursor) try { localStorage.setItem(cacheKey, JSON.stringify(data)); } catch { /* Storage may be full. */ }
-		} catch { if (id === generation && !controller.signal.aborted) { unavailable = true; settledQuery = search; scheduleRetry(search); } }
+			if (!cursor) { pages.set(pageKey(search, sort), { ...data, models }); while (pages.size > 8) pages.delete(pages.keys().next().value!); }
+			if (sort === 'downloads' && !search && !cursor) try { localStorage.setItem(cacheKey, JSON.stringify(data)); } catch { /* Storage may be full. */ }
+		} catch {
+			if (id !== generation || controller.signal.aborted) return;
+			if (sort !== order) toast.error($i18n.t('Could not sort models'));
+			else { unavailable = true; settledQuery = search; scheduleRetry(search); }
+		}
 		finally { if (id === generation) loading = false; }
 	}
 	export function openRepository(id: string) {
@@ -243,6 +259,7 @@
 		<button type="button" data-hf-section-toggle disabled={!collapsible} aria-expanded={expanded} aria-controls="hf-catalog-items" class="mb-2 flex h-8 items-center gap-2 px-3 text-sm text-gray-500 dark:text-gray-400 disabled:cursor-default" on:click={() => { if (collapsible) expanded = !expanded; }}>
 			<HuggingFace className="size-5 shrink-0" /><span>Hugging Face</span>{#if collapsible}<span class="relative top-px inline-flex shrink-0"><ChevronUpCompact className={`size-3.5 shrink-0 transition-transform ${expanded ? '' : 'rotate-180'}`} /></span>{/if}
 		</button>
+		<CatalogSort {order} select={selectOrder} />
 		</div>
 	{/if}
 	{#if selectedRepo}
@@ -297,8 +314,10 @@
 					<div class="flex h-[72px] min-w-0 items-center gap-3 rounded-lg border bg-gray-50 dark:bg-gray-850/50 px-3 text-left {current || queued ? 'border-gray-300 dark:border-gray-700' : 'border-transparent'}" data-hf-repo={model.id}>
 						<span class="grid size-9 shrink-0 place-items-center"><HuggingFace className="size-8 text-gray-500 dark:text-gray-400" /></span>
 						<span class="grid min-w-0 flex-1 gap-1"><span class="block truncate text-sm font-medium leading-5">{model.id.split('/').slice(1).join('/')}</span><span class="block truncate text-xs text-gray-500">{model.id.split('/')[0]}</span></span>
-						{#if current || queued || installed}<span data-download-status class="mr-1 shrink-0 text-xs font-medium whitespace-nowrap text-gray-500 dark:text-gray-400">{$i18n.t(current ? 'Downloading' : queued ? 'Queued' : 'Installed')}</span>{/if}
-						<button type="button" aria-label={model.id} class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800" on:click={() => open(model)}><ChevronRight className="size-4" /></button>
+						<div class="flex shrink-0 items-center justify-end gap-1">
+							{#if current || queued || installed}<span data-download-status class="mr-1 text-xs font-medium whitespace-nowrap text-gray-500 dark:text-gray-400">{$i18n.t(current ? 'Downloading' : queued ? 'Queued' : 'Installed')}</span>{/if}
+							<button type="button" aria-label={model.id} class="grid size-7 shrink-0 place-items-center rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800" on:click={() => open(model)}><ChevronRight className="size-4" /></button>
+						</div>
 					</div>
 				{/each}
 			</div>

@@ -1,4 +1,4 @@
-import hljs from 'highlight.js';
+import hljs from './chatSyntaxHighlighter';
 
 self.onmessage = ({ data }: MessageEvent<{ code: string; language?: string }>) => {
 	try {

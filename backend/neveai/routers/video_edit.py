@@ -29,7 +29,7 @@ from neveai.utils.chat_hardware import chat_hardware, GIB, Work, host_work
 from neveai.utils.video_edit import (
     FORMATS, MAX_DURATION, MAX_CLIPS, MAX_CAPTIONS, Timeline, ffmpeg_binary, probe,
     layered, layer_slices, positioned, preview_waveform, projected_captions, render_command,
-    render_layer_command, subtitle_filter, write_srt,
+    render_layer_command,
 )
 from neveai.utils.video_edit_director import direct_edit, RequestedClipTool
 from neveai.utils.video_edit_model import director_model

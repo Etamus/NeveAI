@@ -50,7 +50,6 @@ from neveai.retrieval.web.searxng import search_searxng
 from neveai.retrieval.utils import (
     get_content_from_url,
     get_embedding_function,
-    get_reranking_function,
     get_model_path,
     query_collection,
     query_collection_with_hybrid_search,

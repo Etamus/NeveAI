@@ -22,6 +22,23 @@ describe('code block highlighting', () => {
 		expect(auto).not.toHaveBeenCalled();
 		expect(highlight('', 'css')).toBe('');
 	});
+
+	it.each(['javascript', 'typescript', 'html'])('does not lose the remaining %s colors after a comparison', language => {
+		const js = 'let counter=0; while(counter++<LIMIT*2){const n=42;}\nconst end = "still colored";';
+		const source = language === 'html' ? '<script type="module">' + js + '</script>' : js;
+		const html = createCodeBlockHighlighter()(source, language);
+		expect(html).toContain('<span class="hljs-number">42</span>');
+		expect(html).toContain('<span class="hljs-string">&quot;still colored&quot;</span>');
+		expect(html).not.toContain('class="language-xml"');
+	});
+
+	it.each(['jsx', 'tsx'])('keeps normal %s tags and fragments highlighted', language => {
+		const source = 'const page = <><Panel title="Hi"><custom-item {...props} /></Panel></>;';
+		const html = createCodeBlockHighlighter()(source, language);
+		expect(html).toContain('<span class="hljs-name">Panel</span>');
+		expect(html).toContain('<span class="hljs-name">custom-item</span>');
+		expect(html).toContain('class="hljs-attr">title</span>');
+	});
 });
 
 it('coalesces streamed revisions, ignores stale replies, and releases its idle worker', () => {

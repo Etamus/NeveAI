@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from neveai.utils.video_edit import Caption, Clip, INPUT_OPTIONS, Timeline, analyze_audio, positioned
+from neveai.utils.video_edit import Caption, Clip, INPUT_OPTIONS, analyze_audio, positioned
 from neveai.utils.video_edit_selection import select_events
 
 log = logging.getLogger(__name__)

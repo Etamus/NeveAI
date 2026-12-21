@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from neveai.utils.model_availability import model_session_changed
 
 
 GIB = 1024 ** 3
+MIB = 1024 ** 2
 
 
 class ModelSwitchConflict(HTTPException):
@@ -34,6 +36,7 @@ class Admission:
         self.media_changed = media_changed
         self.active = {}
         self.waiters = deque()
+        self.blocked_head = None
         self.changed = None
 
     def wake(self):
@@ -58,31 +61,46 @@ class Admission:
                         if work.standalone_media and self.media_changed:
                             self.media_changed()
                         return ticket
-                if on_wait is not None:
+                    # Followers may arrive during an asynchronous telemetry read.
+                    # Report contention only once the head actually fails admission.
+                    if self.blocked_head is not ticket:
+                        self.blocked_head = ticket
+                        if len(self.waiters) > 1:
+                            self.wake()
+                if on_wait is not None and self.blocked_head is self.waiters[0]:
                     await on_wait()
                     on_wait = None
                 # Hardware telemetry can improve without a chat ending.
                 if self.waiters[0] is ticket or check is not None:
                     try:
-                        await asyncio.wait_for(changed.wait(), 0.5 if check else 2)
+                        # Avoid a separate wait task racing external cancellation
+                        # when another chat releases its slot in the same tick.
+                        async with asyncio.timeout(0.5 if check else 2):
+                            await changed.wait()
                     except asyncio.TimeoutError:
                         pass
                 else:
                     await changed.wait()
         finally:
+            if self.blocked_head is ticket:
+                self.blocked_head = None
             self.waiters.remove(ticket)
             self.wake()
 
     async def fits(self, work, active):
-        if work.threads + sum(other.threads for other in active) > (os.cpu_count() or 1):
-            return False
         peers = [other for other in active if other.runtime is not None]
         if work.runtime is not None and peers and (
             not work.runtime or any(other.runtime != work.runtime for other in peers)
         ):
             return False
+        # Continuous batching uses one inference thread pool, not one per slot.
+        jobs = [work, *active]
+        threads = sum(job.threads for job in jobs if not job.runtime)
+        threads += max((job.threads for job in jobs if job.runtime), default=0)
+        if threads > (os.cpu_count() or 1):
+            return False
         available, slots = await self.capacity(work, bool(peers))
-        return (available >= GIB + work.ram + sum(other.ram for other in active)
+        return (available >= GIB + sum(job.ram for job in jobs)
                 and (work.runtime is None or len(peers) < slots))
 
     def release(self, ticket):
@@ -123,13 +141,14 @@ async def _capacity(work, runtime_busy):
         model_id, profile = work.runtime
         info = llamacpp.model_manager._loaded.get(model_id)
         if info and (profile is None or profile == info.chat_profile) and info.chat_slots > 1:
-            if info.n_gpu_layers == 0:
+            if info.n_gpu_layers == 0 or sys.platform == "darwin":
                 slots = info.chat_slots
             else:
                 memory = await llamacpp._get_vram_info_cached()
-                # If device telemetry is missing, do not speculate about headroom.
+                # Weights and KV are already resident. Keep a safety margin for
+                # scratch buffers, not a second copy of the model per sequence.
                 devices = memory.get("gpus") or []
-                if devices and min(d["free"] for d in devices) >= GIB:
+                if devices and all(d["free"] >= min(512*MIB, max(256*MIB, d["total"] // 32)) for d in devices):
                     slots = info.chat_slots
     return ram, slots
 
@@ -170,7 +189,8 @@ def classify(model_id, local, features, files, messages, profile, *, preparing=F
         # These runtimes deliberately put the conversation model in standby.
         standalone = any(features.get(k) for k in ("stable_diffusion", "model3d_generation", "video_generation"))
         return Work("", 4 * GIB, generating_model=None if standalone else llm, standalone_media=standalone)
-    if files or any(features.get(k) for k in ("web_search", "deep_search", "file_generation", "artifact_edit")):
+    tools = any(features.get(k) for k in ("web_search", "deep_search", "file_generation"))
+    if files or features.get("artifact_edit") or (tools and not local):
         return Work("", 2 * GIB, generating_model=llm)
     if local:
         # Vision/attachments can reload the encoder, or initialize other local models.
@@ -179,5 +199,7 @@ def classify(model_id, local, features, files, messages, profile, *, preparing=F
         ) for m in messages)
         cpu_only = profile and dict(profile).get("n_gpu_layers") == 0
         threads = max(1, (os.cpu_count() or 1) // 2) if cpu_only else 1
-        return Work("" if exclusive else (model_id, profile), 2 * GIB if exclusive else GIB, threads, llm)
+        # Additional text slots need prompt, stream and response buffers only.
+        ram = 2 * GIB if exclusive else (GIB if tools else 128 * MIB)
+        return Work("" if exclusive else (model_id, profile), ram, threads, llm)
     return Work(None, GIB // 4)

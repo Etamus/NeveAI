@@ -23,7 +23,6 @@ from sqlalchemy import (
     BigInteger,
     Column,
     ForeignKey,
-    String,
     Text,
     JSON,
     UniqueConstraint,

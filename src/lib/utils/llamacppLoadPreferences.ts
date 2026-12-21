@@ -26,11 +26,10 @@ export function setEngramMode(mode: EngramMode) {
 }
 const COMPACTION_KEY = 'llamacpp_context_compaction';
 export const getContextCompactionPreference = () =>
-	hasStorage() && localStorage.getItem(COMPACTION_KEY) === 'true';
+	!hasStorage() || (localStorage.getItem(COMPACTION_KEY) ?? 'true') === 'true';
 export const setContextCompactionPreference = (enabled: boolean) => {
 	if (!hasStorage()) return;
-	if (enabled) localStorage.setItem(COMPACTION_KEY, 'true');
-	else localStorage.removeItem(COMPACTION_KEY);
+	localStorage.setItem(COMPACTION_KEY, String(enabled));
 	window.dispatchEvent(new Event(RESPONSE_SPEED_CHANGED));
 };
 const VISION_KEY = 'llamacpp_load_vision';

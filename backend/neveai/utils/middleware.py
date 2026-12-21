@@ -669,7 +669,9 @@ def serialize_output(output: list, hide_reasoning: bool = False) -> str:
                 if status == "completed" or duration is not None or not is_last_item:
                     content = f'{content}<details type="reasoning" done="true" duration="{duration or 0}">\n<summary>Pensou por {duration or 0} segundos</summary>\n{display}\n</details>\n'
                 else:
-                    content = f'{content}<details type="reasoning" done="false">\n<summary>Pensando...</summary>\n{display}\n</details>\n'
+                    started = item.get("started_at")
+                    clock = f' started_at="{started}"' if isinstance(started, (int, float)) else ""
+                    content = f'{content}<details type="reasoning" done="false"{clock}>\n<summary>Pensando...</summary>\n{display}\n</details>\n'
 
         elif item_type == "neveai:code_interpreter":
             content_stripped, original_whitespace = split_content_and_whitespace(

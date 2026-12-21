@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, load_only
 from neveai.internal.db import (Base, get_db_context)
 from neveai.utils.misc import sanitize_metadata
 from pydantic import BaseModel, ConfigDict, model_validator
-from sqlalchemy import BigInteger, Column, String, Text, JSON, Index, or_
+from sqlalchemy import BigInteger, Column, String, Text, JSON, Index, and_, func, or_, select
 
 log = logging.getLogger(__name__)
 
@@ -119,11 +119,30 @@ class FileUpdateForm(BaseModel):
     meta: Optional[dict] = None
 
 
+def previewable_revision():
+    mime = func.coalesce(File.meta["content_type"].as_string(), "")
+    return or_(
+        File.meta["coding_project"]["entry"].as_string().is_not(None),
+        File.filename.ilike("%.html"), File.filename.ilike("%.htm"), File.filename.ilike("%.svg"),
+        mime.like("text/html%"), mime.like("image/svg+xml%"),
+    )
+
+
 class FilesTable:
     def get_generated_files(self, user_id: str, kind: str = "all", query: str = "", skip: int = 0, limit: int = 50, db: Optional[Session] = None) -> list[dict]:
         with get_db_context(db) as db:
             source = File.meta["data"]["source"].as_string()
+            from neveai.models.chats import Chat
+
+            # Standalone source files belong in Documents; renderable revisions
+            # already appear in the artifact index, never list them twice.
+            standalone_edit = and_(
+                File.meta["source"].as_string() == "artifact-edit",
+                File.meta["chat_id"].as_string().in_(select(Chat.id).where(Chat.user_id == user_id)),
+                ~previewable_revision(),
+            )
             generated = or_(
+                standalone_edit,
                 File.meta["data"]["generated"].as_boolean().is_(True),
                 source == "file_generation",
                 source.like("z-image-%"), source.like("qwen-image-%"),

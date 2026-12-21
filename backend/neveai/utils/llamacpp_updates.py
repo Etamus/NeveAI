@@ -92,7 +92,7 @@ def compatible_release(release: dict, backend: str = "") -> bool:
     return False
 
 
-async def latest_compatible_release_tag(session, backend: str = "", ssl=True) -> str:
+async def latest_compatible_release_tag(session, backend: str = "", ssl=True, notes=None) -> str:
     api_error = None
     try:
         async with session.get(
@@ -102,6 +102,8 @@ async def latest_compatible_release_tag(session, backend: str = "", ssl=True) ->
             releases = await response.json()
             for release in releases if isinstance(releases, list) else []:
                 if compatible_release(release, backend):
+                    if notes is not None:
+                        notes[release["tag_name"].strip()] = str(release.get("body") or release.get("name") or "")[:4096]
                     return release["tag_name"].strip()
             raise RuntimeError("No compatible Windows llama.cpp release found")
     except Exception as error:

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, selectors } from 'playwright-core';
+import { readBrowserModule } from './browser-vendors.mjs';
+import { failureTimeline } from './browser-trace.mjs';
 
 const origin = 'https://artifact.invalid';
 const shell = 'https://checker.invalid/shell';
@@ -119,11 +121,23 @@ async function interact(frame, c, page) {
 			Math.max(1, Math.min(viewport.height - 2, y + c.dy)), {steps: 3});
 		return;
 	}
-	if (c.action === 'press') return el.press(c.value, { timeout });
-	if (c.action === 'hold') {
-		await el.focus({timeout});
-		await page.keyboard.down(c.value);
-		try { await delay(c.durationMs); } finally { await page.keyboard.up(c.value); }
+	if (c.action === 'press' || c.action === 'hold') {
+		// A body without tabindex does not take focus from the parent frame.
+		const temporaryTabIndex = c.selector==='body' && await el.evaluate(body=>{
+			if (body.hasAttribute('tabindex') || body.isContentEditable) return false;
+			body.setAttribute('tabindex','-1');
+			return true;
+		});
+		try {
+			if (c.action === 'press') return await el.press(c.value, {timeout});
+			await el.focus({timeout});
+			await page.keyboard.down(c.value);
+			try { await delay(c.durationMs); } finally { await page.keyboard.up(c.value); }
+		} finally {
+			if (temporaryTabIndex) await el.evaluate(body=>{
+				if (body.getAttribute('tabindex')==='-1') body.removeAttribute('tabindex');
+			}).catch(()=>{});
+		}
 		return;
 	}
 	if (c.action === 'fill') return el.fill(c.value, { timeout });
@@ -142,8 +156,8 @@ async function interact(frame, c, page) {
 		}, undefined, {timeout});
 	}
 	do {
-		actual = c.assert === 'text' ? (await el.innerText({ timeout })).trim() : await el.inputValue({ timeout });
-		if (actual === c.value) return;
+		actual = c.assert === 'value' ? await el.inputValue({ timeout }) : (await el.innerText({ timeout })).trim();
+		if (c.assert === 'contains' ? actual.includes(c.value) : actual === c.value) return;
 		await delay(50);
 	} while (Date.now() < end);
 	throw Error('Assertion did not match: expected '+JSON.stringify(c.value.slice(0,100))+', observed '+JSON.stringify(actual.slice(0,100)));
@@ -160,7 +174,10 @@ async function observeControls(frame, visual = false) {
 			const tag=n.tagName.toLowerCase(), id=n.id;
 			const selector=/^[A-Za-z_][\w-]{0,79}$/.test(id)?'#'+id:undefined;
 			const label=(n.getAttribute('aria-label') || n.getAttribute('placeholder') || n.firstChild?.nodeValue || '').slice(0,100).trim();
-			controls.push({tag,selector,label,disabled:n.matches(':disabled,[aria-disabled="true"]')});
+			const icons=n.matches('button,[role="button"]') ? [...n.querySelectorAll('svg')].slice(0,10) : [];
+			const visibleIcons=icons.filter(icon=>icon.getClientRects().length && getComputedStyle(icon).visibility==='visible');
+			controls.push({tag,selector,label,disabled:n.matches(':disabled,[aria-disabled="true"]'),
+				...(icons.length?{visible_svg_count:visibleIcons.length}:{})});
 		}
 		const styles=[];
 		if(visual) {
@@ -180,7 +197,18 @@ async function observeControls(frame, visual = false) {
 				styles.push([id,props.map(k=>style.getPropertyValue(k).slice(0,160)).join('|')]);
 			}
 		}
-		return {controls, ...(visual?{styles}:{})};
+		let groups;
+		const sample=document.documentElement.dataset.neveGroups;
+		if(sample && sample.length<=48000) {
+			try { groups=JSON.parse(sample); } catch { /* no usable measurement */ }
+		}
+		let instances;
+		const placements=document.documentElement.dataset.neveInstances;
+		if(placements && placements.length<=32000) {
+			try { instances=JSON.parse(placements); } catch { /* no usable measurement */ }
+		}
+		return {controls, ...(visual?{styles}:{}), ...(Array.isArray(groups)?{groups}:{}),
+			...(Array.isArray(instances)?{instances}:{})};
 	},visual,{timeout:1200});
 }
 
@@ -192,7 +220,7 @@ async function clickObservation(frame, selector) {
 	},selector,{timeout:600}).catch(()=>undefined);
 }
 
-export async function inspect({ html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, observe, visual }, signal) {
+export async function inspect({ html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, smokeLaunchKey, observe, visual }, signal) {
 	const profile = await mkdtemp(path.join(tmpdir(), 'neve-check-'));
 	let browser;
 	const stop = () => { void browser?.close().catch(() => {}); };
@@ -261,6 +289,8 @@ export async function inspect({ html, checks, assets, entryPath, smokeStart, smo
 				}
 				if (stage === 3 && !req.isNavigationRequest() && ['stylesheet', 'script'].includes(req.resourceType())) {
 					let body = docs.get(url.href);
+					if (url.origin === origin && req.url() === url.href && req.resourceType() === 'script')
+						body ??= readBrowserModule(url.pathname);
 					if (url.href === origin + '/three-r182.min.js')
 						body = await readFile(new URL('../neveai/export_assets/three-r182.min.js', import.meta.url), 'utf8').catch(() => undefined);
 					if (body !== undefined) return route.fulfill({ body,
@@ -288,7 +318,7 @@ export async function inspect({ html, checks, assets, entryPath, smokeStart, smo
 		}
 		if (stage !== 3) throw Error('Artifact document not loaded');
 		await delay(200);
-		let smokeSelector, testedKey;
+		let smokeSelector, testedKey, testedLaunchKey;
 		if (smokeStart && !checks.length && !errors.length) {
 			const eligible=':not(form button):not([form]):not(:disabled):not([aria-disabled="true"]):not(a[href])';
 			const controls = frame.locator('nevecss='+['button[id]','[role="button"][id]','[onclick][id]',...smokeCandidates]
@@ -311,14 +341,26 @@ export async function inspect({ html, checks, assets, entryPath, smokeStart, smo
 						}
 					}
 				}
+				if (!visible.length && smokeLaunchKey && await frame.locator('nevecss=canvas').first().isVisible()) {
+					testedLaunchKey=smokeLaunchKey;
+					checks=[{selector:'body',action:'hold',value:testedLaunchKey,durationMs:650}];
+					if (smokeKey) {
+						testedKey=smokeKey;
+						checks.push({selector:'body',action:'hold',value:smokeKey,durationMs:450});
+					}
+				}
 			}
 		}
 		const trace=[];
+		// Trace interactive diagnostics only. Save a native trace on failure
+		// inside the disposable browser profile, not in user storage.
+		const tracingActions=observe && checks.some(c=>c.action) &&
+			await context.tracing.start({snapshots:true,screenshots:true,sources:false}).then(()=>true,()=>false);
 		let previous=observe && checks.some(c=>c.action) ? await observeControls(frame).catch(()=>undefined) : undefined;
 		for (const [i, c] of checks.entries()) {
 			signal.throwIfAborted();
 			const label = '#' + (i + 1) + ' ' + (c.action ?? c.assert) + ' ' + c.selector;
-			const tracing=observe && c.action && trace.length<8;
+			const tracing=observe && c.action;
 			const errorStart=errors.length, locationStart=errorLocations.length;
 			const hit=tracing && c.action==='click' ? await clickObservation(frame,c.selector) : undefined;
 			let failed=false;
@@ -346,17 +388,40 @@ export async function inspect({ html, checks, assets, entryPath, smokeStart, smo
 				await delay(60);
 				const after=await observeControls(frame).catch(()=>undefined);
 				const difference=(a,b)=>a?.controls.filter(x=>!b?.controls.some(y=>JSON.stringify(y)===JSON.stringify(x))).slice(0,4)??[];
-				trace.push({step:label,ok:!failed,...(hit?{hit_before:hit}:{}),shown:difference(after,previous),
+				trace.push({step:label,ok:!failed && errors.length===errorStart,...(hit?{hit_before:hit}:{}),shown:difference(after,previous),
 					hidden:difference(previous,after),errors:errors.slice(errorStart,errorStart+2),locations:errorLocations.slice(locationStart,locationStart+2)});
 				previous=after;
 			}
 			if(failed && c.action) break; // Later steps cannot assume this interaction happened.
 		}
 		await delay(200);
+		// Let finite entry fades settle before sampling the page. Ignore looping
+		// animations and never wait indefinitely for a frame on slow GPUs.
+		if(!errors.length && !failedChecks.length) {
+			await frame.locator('nevecss=body').evaluate(async body=>{
+				const frameReady=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+				const settle=async()=>{
+					await frameReady;
+					const fades=body.ownerDocument.getAnimations().slice(0,80).filter(a=>
+						a.playState==='running' && a.effect?.getComputedTiming().endTime<=2000 &&
+						a.effect.getKeyframes().some(k=>k.opacity!==undefined));
+					await Promise.allSettled(fades.map(a=>a.finished));
+				};
+				await Promise.race([settle(),new Promise(resolve=>setTimeout(resolve,1600))]);
+			},undefined,{timeout:2200}).catch(()=>{});
+		}
 		const observations=observe || visual?{...(await observeControls(frame,visual).catch(()=>undefined)),trace}:undefined;
-		const png = await page.screenshot({ type: 'png', timeout: 3000 });
+		if(tracingActions) {
+			const file=path.join(profile,'interaction.zip');
+			const failed=errors.length || failedChecks.length;
+			try {
+				await context.tracing.stop(failed?{path:file}:{});
+				if(failed) observations.playwright=await failureTimeline(file);
+			} catch { /* A trace is supplemental. Keep the original diagnostics. */ }
+		}
+		const png = await page.screenshot({ type: 'png', timeout: 8000 });
 		if (frame.url().split('#')[0] !== entry) report('Unexpected artifact navigation');
-		return { errors, errorLocations, failedChecks, interactions, smokeSelector, smokeKey:testedKey, observations, png: png.toString('base64') };
+		return { errors, errorLocations, failedChecks, interactions, smokeSelector, smokeKey:testedKey, smokeLaunchKey:testedLaunchKey, observations, png: png.toString('base64') };
 	} finally {
 		signal.removeEventListener('abort', stop);
 		try { await browser?.close(); } finally {

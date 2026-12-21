@@ -1,7 +1,7 @@
 import {parse} from 'parse5';
 import {parse as parseJavaScript} from '@babel/parser';
 import {posix} from 'node:path';
-import {resolveBrowserVendor} from './browser-vendors.mjs';
+import {localBrowserModuleUrl,resolveBrowserVendor} from './browser-vendors.mjs';
 
 export function browserControls(html) {
   const root=parse(html), todo=[root], result=[];
@@ -20,7 +20,7 @@ export function browserControls(html) {
 
 function inspectInputs(html, assets) {
   const nodes=[parse(html)], scripts=[], controls=new Set(), renderers=[];
-  let hasCanvas=false, bytes=0, key;
+  let hasCanvas=false, bytes=0, key, launchKey, listensForKeys=false;
   while(nodes.length) {
     const node=nodes.pop();
     nodes.push(...(node.childNodes??[]));
@@ -49,6 +49,14 @@ function inspectInputs(html, assets) {
       let selector;
       if(n.type==='CallExpression' && n.callee.type==='MemberExpression' && !n.callee.computed &&
         n.callee.property.name==='addEventListener' && n.arguments[0]?.value==='click') selector=selectorOf(n.callee.object);
+      if(n.type==='CallExpression' && (n.callee.name==='addEventListener' || n.callee.property?.name==='addEventListener') &&
+        n.arguments[0]?.value==='keydown') listensForKeys=true;
+      if(hasCanvas) {
+        const keys=n.type==='BinaryExpression' && ['===','=='].includes(n.operator)
+          ? [n.left.value,n.right.value] : n.type==='SwitchCase' ? [n.test?.value] : [];
+        if(keys.includes('Enter')) launchKey='Enter';
+        else if(!launchKey && keys.includes('Space')) launchKey='Space';
+      }
       if(renderers.length<4 && n.type==='CallExpression' && n.callee.type==='MemberExpression' && !n.callee.computed &&
         n.callee.property.name==='render' && n.callee.object.type==='Identifier' &&
         n.arguments[0]?.type==='Identifier' && n.arguments[1]?.type==='Identifier') {
@@ -69,7 +77,7 @@ function inspectInputs(html, assets) {
       }
     }
   }
-  return {controls:[...controls],key,renderers};
+  return {controls:[...controls],key,renderers,launchKey:listensForKeys?launchKey:undefined};
 }
 
 export const browserRenderers=html=>html.includes('.render(') ? inspectInputs(html).renderers : [];
@@ -86,8 +94,8 @@ const strictAsset = source => {
 // Reproduce its strict binding rules in the test copy, not in the saved artifact.
 export function offlinePreview(html, options) {
   if(options.smokeStart) {
-    const {controls,key}=inspectInputs(html,options.assets);
-    options={...options,smokeCandidates:controls,smokeKey:key};
+    const {controls,key,launchKey}=inspectInputs(html,options.assets);
+    options={...options,smokeCandidates:controls,smokeKey:key,smokeLaunchKey:launchKey};
   }
   if(!options.strictPreviewScripts && !html.includes('https://'))return {html,options};
   const todo=[parse(html,{sourceCodeLocationInfo:true})], changes=[];
@@ -106,6 +114,26 @@ export function offlinePreview(html, options) {
     const props=Object.fromEntries(el.attrs.map(a=>[a.name,a.value]));
     const url=props.src;
     const type=props.type?.split(';')[0].trim().toLowerCase();
+    const location=el.sourceCodeLocation;
+    if(type==='importmap' && !url && location?.endTag) {
+      // Rewrite only pinned local dependencies in the test copy. The artifact
+      // itself and the browser's network policy remain unchanged.
+      const start=location.startTag.endOffset, end=location.endTag.startOffset;
+      let map;
+      try { map=JSON.parse(html.slice(start,end)); } catch { /* Report native import-map errors. */ }
+      let changed=false;
+      for(const entries of [map?.imports,...Object.values(map?.scopes??{})]) {
+        if(!entries || typeof entries!=='object' || Array.isArray(entries)) continue;
+        for(const [key,value] of Object.entries(entries)) {
+          const local=localBrowserModuleUrl(value);
+          if(local) { entries[key]=local;changed=true; }
+        }
+      }
+      if(changed) {
+        // Keep script line numbers intact for diagnostics.
+        changes.push([start,end,JSON.stringify(map).replace(/</g,'\\u003c')+linePadding(start,end)]);
+      }
+    }
     if(options.strictPreviewScripts && classicType(type) && el.sourceCodeLocation?.endTag) {
       if(url===undefined) {
         const offset=el.sourceCodeLocation.startTag.endOffset;
@@ -118,6 +146,14 @@ export function offlinePreview(html, options) {
       }
     }
     if(!url)continue;
+    if(type==='module' && location?.attrs?.src) {
+      const local=localBrowserModuleUrl(url);
+      if(local && !local.endsWith('/')) {
+        const loc=location.attrs.src;
+        changes.push([loc.startOffset,loc.endOffset,'src="'+local+'"'+linePadding(loc.startOffset,loc.endOffset)]);
+        continue;
+      }
+    }
     if(!local.has(url)){
       const vendor=resolveBrowserVendor(url);
       if(!vendor)continue;

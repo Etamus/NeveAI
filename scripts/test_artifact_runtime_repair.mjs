@@ -200,7 +200,7 @@ try {
 		}
 		await page.goto(base + '/c/stopped-correction');
 		const cancelledSteps = page.locator('[data-project-agent-steps]');
-		await cancelledSteps.getByText(locale === 'pt-BR' ? 'Edição interrompida.' : 'File edit interrupted.', {exact:true}).waitFor();
+		await page.locator('[data-coding-interrupted]').filter({hasText:locale === 'pt-BR' ? 'Edição interrompida.' : 'File edit interrupted.'}).waitFor();
 		assert.equal(await cancelledSteps.locator('.shimmer').count(), 0);
 		await page.goto(base + '/c/syntax');
 		await open();
@@ -289,7 +289,7 @@ try {
 			await painted();
 		};
 		await switchToCode();
-		const codeCopy = page.locator('#artifacts-container [data-copy-state]');
+		const codeCopy = page.locator('#artifacts-container [data-copy-state]:visible');
 		await codeCopy.hover();
 		const tooltip = page.getByRole('tooltip');
 		if (width > 1024) await tooltip.getByText(label, {exact:true}).waitFor();
@@ -404,6 +404,7 @@ try {
 	finishLoad();
 	const first = await firstResponse;
 	const messageId = first.request().postDataJSON().id;
+	await page.locator('#message-'+messageId+' #response-content-container .orbiting-spheres').waitFor();
 	assert.equal(first.request().postDataJSON().coding_agent.language,'en-US');
 	assert(!first.request().postDataJSON().artifact_edit, 'The first draft must use normal chat');
 	await page.waitForURL(base+'/c/'+freshId);
@@ -582,8 +583,7 @@ try {
 	const body = edited.request().postDataJSON();
 	assert.equal(body.messages.at(-1).content,instruction);
 	assert(!body.artifact_edit);
-	assert.deepEqual(body.coding_agent.target.preview_files,[{path:'index.html',content:html},{path:'theme.css',content:'body{color:black}'}]);
-	assert.equal(body.coding_agent.target.source,html);
+	assert.deepEqual(Object.keys(body.coding_agent),['language']);
 	assert(!JSON.stringify(body.messages).includes(fileId));
 	const sendUsage = (input_tokens, output_tokens, coding_inference_call) => flush.send('42'+JSON.stringify(['events',{
 		chat_id:freshId,message_id:body.id,
@@ -615,6 +615,15 @@ try {
 	assert(fallbackGap >= 8, 'The fallback spinner needs breathing room below the status');
 	await sendEvent(body.id,'chat:completion',{content:'<details type="reasoning" done="false">\n<summary>Thinking</summary>\n> Check the file\n</details>\n\n',done:false});
 	await fallbackSpinner.waitFor({state:'hidden'});
+	await reply.getByText(/^\d+ s$/).waitFor();
+	const timer=reply.locator('.reasoning-header .shimmer .tabular-nums');
+	assert(await timer.evaluate(node => {
+		const label = node.parentElement;
+		return getComputedStyle(label).animationName.includes('shimmer') &&
+			getComputedStyle(label).webkitTextFillColor === getComputedStyle(node).webkitTextFillColor;
+	}));
+	const previous=await timer.innerText();
+	await page.waitForFunction(prior=>[...document.querySelectorAll('.reasoning-header .tabular-nums')].some(n=>n.textContent!==prior),previous);
 	assert.equal(await fallbackContent.evaluate(node => parseFloat(getComputedStyle(node).paddingTop)),fallbackGap);
 	await sendEvent(body.id, 'chat:completion', {content:'Recovered.',done:false});
 	await fallbackSpinner.waitFor({state:'hidden'});
@@ -628,7 +637,7 @@ try {
 	await input.fill('Create a new sensor game.');
 	const [quick] = await Promise.all([page.waitForResponse('**/api/chat/completions'), input.press('Enter')]);
 	assert.equal(quick.request().postDataJSON().params.reasoning_mode, 'quick');
-	assert(!quick.request().postDataJSON().coding_agent);
+	assert.deepEqual(Object.keys(quick.request().postDataJSON().coding_agent),['language']);
 	await page.evaluate(async()=>(await import('/src/lib/i18n/index.ts')).changeLanguage('pt-BR'));
 	await page.route('**/api/tasks/stop/**', r=>r.fulfill({json:{status:true}}));
 	const stop = async () => {
@@ -653,6 +662,8 @@ try {
 	await input.fill('Continue com o contexto compactado.');
 	const [transition] = await Promise.all([page.waitForResponse('**/api/chat/completions'),input.press('Enter')]);
 	const transitionId = transition.request().postDataJSON().id;
+	const spinner = page.locator('#message-'+transitionId+' #response-content-container .orbiting-spheres');
+	await spinner.waitFor();
 	const compacting = page.locator('#message-'+transitionId).getByText('Compactando contexto',{exact:true});
 	await sendEvent(transitionId,'status',{action:'context_compaction',done:false,hidden:false});
 	await compacting.waitFor();
@@ -664,6 +675,12 @@ try {
 	const speedRow = await speedLabel.elementHandle();
 	await sendEvent(transitionId,'status',{action:'context_compaction',done:true,hidden:true});
 	await compacting.waitFor({state:'hidden'});
+	await spinner.waitFor();
+	await sendEvent(transitionId,'status',{action:'context_check',done:false,hidden:true});
+	await page.locator('#message-'+transitionId+' [data-context-checking]').getByText('Lendo contexto').waitFor();
+	await spinner.waitFor({state:'hidden'});
+	await sendEvent(transitionId,'status',{action:'context_check',done:true,hidden:true});
+	await spinner.waitFor();
 	const speedValue = speedLabel.locator('..').locator('span').last();
 	for (const [input_tokens, timing, shown] of [
 		[73,{predicted_n:1,predicted_ms:0.001,predicted_per_second:0,tokens_per_second:0},'56'],
@@ -681,6 +698,41 @@ try {
 	assert(await speedRow.isVisible());
 	await meter.getByText('68',{exact:true}).waitFor();
 	console.log('PASS Tokens/s stays mounted through context compaction, partial usage and completion');
+	await page.keyboard.press('Escape');
+	async function followUp(text) {
+		await input.fill(text);
+		const [res] = await Promise.all([page.waitForResponse('**/api/chat/completions'),input.press('Enter')]);
+		return res.request().postDataJSON().id;
+	}
+	const longId = await followUp('Crie uma experiência 3D interativa.');
+	await sendEvent(longId,'chat:completion',{model,content:'Arquivo pronto.',done:true,
+		usage:{input_tokens:2918,output_tokens:29136,total_tokens:32054,context_window:65536}});
+	await page.locator('#message-'+longId).getByText('Arquivo pronto.').waitFor();
+	const nextId = await followUp('Deu Cannot convert undefined or null to object, corrija');
+	const next = page.locator('#message-'+nextId);
+	const checking = next.locator('[data-context-checking]');
+	const loadPhase = phase => page.evaluate(async ({phase,model}) => {
+		const {emitLocalModelRuntimeEvent} = await import('/src/lib/apis/llamacpp.ts');
+		emitLocalModelRuntimeEvent({operationId:'reload',modelId:model,action:'load',phase});
+	}, {phase,model});
+	await loadPhase('start');
+	await next.locator('.orbiting-spheres').waitFor({timeout:5000});
+	assert.equal(await checking.count(),0);
+	await loadPhase('success');
+	await checking.waitFor({timeout:5000});
+	assert.equal(await checking.innerText(),'Lendo contexto');
+	assert.equal(await next.locator('.orbiting-spheres').count(),0);
+	await sendEvent(nextId,'status',{action:'context_check',done:true,hidden:true});
+	await sendEvent(nextId,'chat:completion',{model,content:'<details type="reasoning" done="false" started_at="'+(Date.now()/1000-188)+'">\n<summary>Thinking</summary>\n> teste\n</details>\n',done:false});
+	await next.locator('.reasoning-header .shimmer').filter({hasText:/^Pensando 3 min \d+ s$/}).waitFor({timeout:5000});
+	const minuteLabel = next.locator('.reasoning-header .tabular-nums > span');
+	assert(await minuteLabel.evaluate(node=>parseFloat(getComputedStyle(node).marginInlineEnd)>=1.5));
+	await checking.waitFor({state:'hidden'});
+	const rawHtml = '<!DOCTYPE html>\n<html><body><h1>Preview</h1></body></html>\n```';
+	await sendEvent(nextId,'chat:completion',{model,content:rawHtml,done:true});
+	await next.locator('.code-shell .language-html').first().waitFor({timeout:5000});
+	assert.equal(await next.locator('.code-shell').count(),1,'no empty block after a raw HTML document');
+	console.log('PASS long follow-up immediately checks context without a server progress frame');
 	await page.close();
 	console.log('PASS review screenshots, shared token usage and automatic follow-up without reopening the chat');
 } finally {

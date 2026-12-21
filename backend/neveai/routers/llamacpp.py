@@ -96,6 +96,12 @@ def _detect_reasoning_control(
     """
     filename_hint = str(model_filename or "").lower()
     template = (props or {}).get("chat_template")
+    # Muse Glimmer uses an assistant-to-self channel and numeric strengths.
+    # Detect its template before Harmony, including renamed quantizations.
+    if isinstance(template, str) and all(marker in template for marker in (
+        "reasoning_effort_map[reasoning_effort]", "Reasoning strength:", "<|start|>assistant to=self",
+    )) and re.search(r"""['"]xhigh['"]\s*:""", template):
+        return "glimmer_effort"
     if isinstance(template, str) and all(marker in template for marker in (
         "<|content_thinking|>", "<|message_system|>", "emit_thinking_effort", "reasoning_effort"
     )):
@@ -163,6 +169,10 @@ def _resolve_reasoning_settings(
             budget = 8192 if extended else 2048
         if budget is not None and budget > 2048 and reserved_context and reserved_context > 0:
             budget = min(budget, reserved_context // 2)
+    if control == "glimmer_effort":
+        if quick:
+            return False, 1024, "low"
+        return False, budget, "xhigh" if unlimited or maximum else "high" if extended else "medium"
     if control == "inkling_effort":
         return quick, budget, ("none" if quick else "max" if unlimited or maximum else "high" if extended else "medium")
 
@@ -458,6 +468,7 @@ class _LoadedModelInfo:
         "unload_requested",
         "chat_profile",
         "chat_slots",
+        "inference",
     )
 
     def __init__(self, model_id: str, filename: str, n_gpu_layers: int, n_ctx: int, file_size: int, mmproj_filename: Optional[str] = None, cache_type: str = "f16", speculative_decoding: str = "off", token_prediction: str = "off"):
@@ -475,6 +486,7 @@ class _LoadedModelInfo:
         self.cache_type = cache_type
         self.reasoning_control = None
         self.chat_profile = None
+        self.inference = None
         self.chat_slots = 1
         self.unload_requested = False
         self.token_prediction = _normalize_token_prediction(token_prediction)
@@ -557,6 +569,27 @@ def _is_mtp_unsupported_log(log_tail: str) -> bool:
         "draft-mtp",
     )
     return any(marker in lower for marker in mtp_markers)
+
+
+async def _shared_slot_args(model_bytes: int, n_ctx: int, gpu_layers: int) -> tuple:
+    """Expand native batching only with room for weights, KV and sequence state."""
+    if n_ctx < 4096 or os.environ.get("LLAMA_ARG_N_PARALLEL") or os.environ.get("LLAMA_ARG_KV_UNIFIED"):
+        return ()
+    mib = 1024 ** 2
+    ram = _get_system_ram_info()["free"]
+    free = ram
+    if gpu_layers != 0 and sys.platform != "darwin":
+        devices = (await _get_vram_info_cached()).get("gpus") or []
+        if len(devices) != 1:
+            return ()
+        free = devices[0]["free"]
+    # Planning estimates only: keep headroom for the OS and compute buffers.
+    # Unified KV keeps the configured context shared rather than splitting it.
+    spare = free - model_bytes - 2048 * mib - n_ctx * 128 * 1024
+    for slots in (16, 8):
+        if n_ctx >= slots * 512 and spare >= slots * 256 * mib and ram >= (1024 + slots * 128) * mib:
+            return ("--parallel", str(slots), "--kv-unified")
+    return ()
 
 
 class LocalModelManager:
@@ -950,6 +983,9 @@ class LocalModelManager:
                         raise
                     log.info("Dynamic skipped DSpark for %s: %s", model_id, exc)
 
+            batching = ()
+            if not (table or draft_args or mmproj_path) and effective_prediction == "off":
+                batching = await _shared_slot_args(filepath.stat().st_size, n_ctx, n_gpu_layers)
             # Retry smaller contexts only for automatic memory-allocation failures.
             self._ports[model_id] = port
             for attempt in range(6):
@@ -958,7 +994,7 @@ class LocalModelManager:
                     actual_placement = await placement_args()
                     for cache_attempt in range(3):
                         try:
-                            await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, auto_context=auto_context or restore_auto_context, placement=actual_placement, draft_args=draft_args)
+                            await self._start_server(filepath, n_gpu_layers, n_ctx, mmproj_path, port, model_id, cache_type, effective_speculative, effective_prediction, placement=actual_placement, draft_args=draft_args, batching=batching)
                             break
                         except Exception as error:
                             if '--moe-cache-mib' not in actual_placement or not is_memory_failure(error):
@@ -973,13 +1009,15 @@ class LocalModelManager:
                             actual_placement = actual_placement.copy()
                             actual_placement[index] = str(smaller)
                             log.info("Retrying expert cache at %d MiB (was %d MiB)", smaller, current)
+                    # Admission must know the actual capacity even before the
+                    # first request that asks for reasoning controls.
+                    try:
+                        props_response = await _get_http_client(port).get("/props", timeout=5.0)
+                        props_response.raise_for_status()
+                        properties = props_response.json()
+                    except (httpx.HTTPError, ValueError):
+                        properties = {}
                     if auto_context:
-                        try:
-                            props_response = await _get_http_client(port).get("/props")
-                            props_response.raise_for_status()
-                            properties = props_response.json()
-                        except (httpx.HTTPError, ValueError):
-                            properties = {}
                         applied_context = runtime_context(properties, self._read_log_tail(model_id))
                         if applied_context > AUTO_CONTEXT_CAP:
                             await self._kill_server(model_id)
@@ -990,6 +1028,12 @@ class LocalModelManager:
                     break
                 except Exception as error:
                     await self._kill_server(model_id)
+                    if batching and (is_memory_failure(error) or any(flag in str(error).lower()
+                            for flag in ("kv-unified", "parallel", "n_seq_max", "out_of_device_memory"))):
+                        batching = ()
+                        self._ports[model_id] = port
+                        log.warning("Retrying with native parallelism and unchanged context: %s", error)
+                        continue
                     if draft_args and (is_memory_failure(error) or any(marker in str(error).lower()
                                        for marker in ("dspark", "model-draft", "draft model", "out_of_memory",
                                                       "out_of_device_memory", "llama-server exited with code"))):
@@ -1038,6 +1082,9 @@ class LocalModelManager:
                 token_prediction,
             )
             self._loaded[model_id].context_auto = auto_context or restore_auto_context
+            slots = properties.get("total_slots")
+            if type(slots) is int and slots > 0:
+                self._loaded[model_id].chat_slots = slots
             self._loaded[model_id].requested_gpu_layers = requested_gpu_layers
             self._loaded[model_id].engram_mode = engram_mode if table else None
             self._loaded[model_id].engram_effective_mode = auto_mode if table and engram_mode == 'auto' else self._loaded[model_id].engram_mode
@@ -1153,7 +1200,7 @@ class LocalModelManager:
 
     # -- subprocess management ------------------------------------------
 
-    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", auto_context: bool = False, placement=(), draft_args=()):
+    async def _start_server(self, model_path: Path, n_gpu_layers: int, n_ctx: int, mmproj_path: Optional[Path], port: int, model_id: str, cache_type: str = "f16", speculative_decoding: str = "default", token_prediction: str = "off", placement=(), draft_args=(), batching=()):
         """Start llama-server.exe with the given model on the given port."""
         if not LLAMACPP_SERVER_BIN.exists():
             raise FileNotFoundError(
@@ -1173,10 +1220,12 @@ class LocalModelManager:
             "--cache-type-v", cache_type,
             "--no-webui",
             *placement,
+            *batching,
         ]
         if n_ctx == 0:
             cmd += ["--fit", "on", "--fit-target", str(context_memory_margin(mmproj_path, token_prediction != "off" and mmproj_path is None)), "--fit-ctx", "2048"]
-        if auto_context or draft_args:
+        # Let the server share its unified KV pool for both fixed and fitted contexts.
+        if draft_args:
             cmd += ["--parallel", "1"]
         if sys.platform == "win32" and n_gpu_layers != 0:
             vulkan_device = preferred_vulkan_device(LLAMACPP_SERVER_BIN)
@@ -1396,6 +1445,9 @@ class LocalModelManager:
         thinking_budget_tokens: Optional[int] = None,
         reasoning_effort: Optional[str] = None,
         response_format: Optional[dict] = None,
+        on_context_check=None,
+        chat_id=None,
+        source="chat",
     ):
         """Proxy a chat completion request to llama-server for the given model."""
         if not self.is_model_loaded(model_id):
@@ -1500,7 +1552,7 @@ class LocalModelManager:
             payload["thinking_budget_tokens"] = thinking_budget_tokens
 
         control = getattr(info, "reasoning_control", None)
-        if control in {"qwen4_effort", "bonsai_effort", "mistral_effort", "glm_effort"} and reasoning_effort:
+        if control in {"qwen4_effort", "bonsai_effort", "mistral_effort", "glm_effort", "glimmer_effort"} and reasoning_effort:
             payload["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
         elif reasoning_effort in {"low", "medium", "high"}:
             payload["reasoning_effort"] = reasoning_effort
@@ -1512,7 +1564,7 @@ class LocalModelManager:
             payload.pop("reasoning_effort", None)
             payload["chat_template_kwargs"] = {"reasoning_effort": "none" if no_think else reasoning_effort}
             payload["reasoning_format"] = "deepseek"
-        elif no_think and control not in {"mistral_effort", "glm_effort"}:
+        elif no_think and control not in {"mistral_effort", "glm_effort", "glimmer_effort"}:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             # A constrained JSON grammar is applied to the answer channel only.
             # Keeping the reasoning parser enabled avoids treating the template's
@@ -1523,23 +1575,27 @@ class LocalModelManager:
         if isinstance(response_format, dict):
             payload["response_format"] = response_format
 
-        log.info(
-            "chat_completion: model=%s stream=%s thinking_budget_tokens=%s "
-            "reasoning_effort=%s no_think=%s max_tokens=%s",
-            model_id, stream, thinking_budget_tokens, reasoning_effort, no_think, max_tokens,
-        )
         context_window = getattr(self._loaded.get(model_id), "n_ctx", None)
         if stream:
             payload["timings_per_token"] = True
+            options = {}
+            if chat_id:
+                options["chat_id"] = chat_id
+            if on_context_check is not None:
+                payload["return_progress"] = True
+                options["on_context_check"] = on_context_check
             if inkling and no_think:
-                return self._stream_proxy(client, payload, model_id, hide_native_thinking=True)
-            return self._stream_proxy(client, payload, model_id)
+                options["hide_native_thinking"] = True
+            return self._stream_proxy(client, payload, model_id, **options)
         else:
-            resp = await client.post("/v1/chat/completions", json=payload, timeout=300.0)
-            if resp.status_code != 200:
-                log.error(f"llama-server non-stream error {resp.status_code}: {resp.text[:1000]}")
-                raise RuntimeError(_normalize_llamacpp_error_message(resp.text))
-            result = resp.json()
+            from neveai.utils.local_inference import inference
+            async with inference(info, payload, source, chat_id) as call:
+                resp = await client.post("/v1/chat/completions", json=call.payload, timeout=300.0)
+                if resp.status_code != 200:
+                    log.error(f"llama-server non-stream error {resp.status_code}: {resp.text[:1000]}")
+                    raise RuntimeError(_normalize_llamacpp_error_message(resp.text))
+                result = resp.json()
+                call.observe(result)
             if inkling and no_think:
                 for choice in result.get("choices", []):
                     choice.get("message", {}).pop("reasoning_content", None)
@@ -1549,18 +1605,22 @@ class LocalModelManager:
                 result["usage"]["context_window"] = context_window
             return result
 
-    def _stream_proxy(self, client: httpx.AsyncClient, payload: dict, model_id: str, *, hide_native_thinking=False):
+    def _stream_proxy(self, client: httpx.AsyncClient, payload: dict, model_id: str, *, hide_native_thinking=False,
+                      on_context_check=None, chat_id=None):
         """Stream SSE from llama-server back to the client."""
+        from neveai.utils.local_inference import inference
         # Retain this load session even if the same model is immediately reloaded.
         model_info = self._loaded.get(model_id)
         context_window = getattr(model_info, "n_ctx", None)
         async def _generate():
             last_usage_at = None
+            checking = False
+            done = False
             try:
-                async with primary_gpu_work(), client.stream(
+                async with primary_gpu_work(), inference(model_info, payload, "chat", chat_id) as call, client.stream(
                     "POST",
                     "/v1/chat/completions",
-                    json=payload,
+                    json=call.payload,
                     timeout=300.0,
                 ) as resp:
                     if resp.status_code != 200:
@@ -1587,10 +1647,31 @@ class LocalModelManager:
                         if line.startswith("data: "):
                             data_str = line[6:]
                             if data_str.strip() == "[DONE]":
-                                yield "data: [DONE]\n\n"
+                                done = True
                                 break
                             try:
                                 data = json.loads(data_str)
+                                if last_usage_at is None or data.get("usage") or any(
+                                    c.get("finish_reason") for c in data.get("choices") or ()
+                                ):
+                                    call.observe(data)
+                                if on_context_check is not None:
+                                    progress = data.pop("prompt_progress", None)
+                                    if isinstance(progress, dict):
+                                        total, cached, processed = (progress.get(k) for k in ("total", "cache", "processed"))
+                                        # Only signal substantial uncached prefill, never a long cache hit.
+                                        active = (all(type(x) is int and x >= 0 for x in (total, cached, processed))
+                                                  and total - cached >= 2048 and processed < total)
+                                        if active != checking:
+                                            checking = active
+                                            await on_context_check(checking)
+                                        # Progress-only frames have zero generation metrics.
+                                        if not any(c.get("finish_reason") or any(v for k, v in (c.get("delta") or {}).items()
+                                                   if k != "role") for c in data.get("choices", [])):
+                                            continue
+                                    if checking:
+                                        checking = False
+                                        await on_context_check(False)
                                 if hide_native_thinking:
                                     for choice in data.get("choices", []):
                                         choice.get("delta", {}).pop("reasoning_content", None)
@@ -1613,6 +1694,8 @@ class LocalModelManager:
                                 yield f"data: {json.dumps(data)}\n\n"
                             except json.JSONDecodeError:
                                 yield f"{line}\n\n"
+                if done:
+                    yield "data: [DONE]\n\n"
             except Exception as e:
                 unloading = getattr(model_info, "unload_requested", False)
                 if unloading:
@@ -1632,6 +1715,10 @@ class LocalModelManager:
                 }
                 yield f"data: {json.dumps(error_data)}\n\n"
                 yield "data: [DONE]\n\n"
+
+            finally:
+                if checking:
+                    await on_context_check(False)
 
         return _generate()
 
@@ -2316,7 +2403,6 @@ async def generate_chat_completion(
 
     compaction_unsafe = (
         form_data.get("continue_response") or metadata.get("continue_response")
-        or (metadata.get("coding_review") or {}).get("recovery_target")
         or form_data.get("tools") or response_format or metadata.get("files")
         or metadata.get("tool_ids")
         or any((metadata.get("features") or {}).get(key) for key in (
@@ -2355,6 +2441,7 @@ async def generate_chat_completion(
             summary_no_think, summary_budget, summary_effort = _resolve_reasoning_settings(control, "quick", False, False)
             result = await model_manager.chat_completion(
                 model_id=model_id, messages=items, stream=False,
+                chat_id=metadata.get("chat_id"), source="compaction",
                 temperature=0, seed=0, max_tokens=budget,
                 no_think=summary_no_think, thinking_budget_tokens=summary_budget,
                 reasoning_effort=summary_effort,
@@ -2392,10 +2479,23 @@ async def generate_chat_completion(
             await compacting_status(done=True, interrupted=compaction_interrupted)
 
     if stream:
+        async def context_check(active):
+            from neveai.socket.main import get_event_emitter
+            try:
+                await get_event_emitter(metadata, update_db=False)({"type": "status", "data": {
+                    "action": "context_check", "done": not active, "hidden": True,
+                }})
+            except Exception:
+                log.debug("Could not publish context progress", exc_info=True)
+
+        track_context = (not compaction_unsafe and all(metadata.get(k) for k in ("user_id", "chat_id", "message_id"))
+                         and any(m.get("role") == "assistant" for m in messages))
         generator = await model_manager.chat_completion(
             model_id=model_id,
             messages=messages,
             stream=True,
+            chat_id=metadata.get("chat_id"),
+            on_context_check=context_check if track_context else None,
             temperature=temperature,
             top_p=top_p,
             top_k=top_k,
@@ -2433,6 +2533,7 @@ async def generate_chat_completion(
             model_id=model_id,
             messages=messages,
             stream=False,
+            chat_id=metadata.get("chat_id"),
             temperature=temperature,
             top_p=top_p,
             top_k=top_k,

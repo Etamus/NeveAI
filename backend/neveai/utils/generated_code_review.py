@@ -2,18 +2,23 @@
 import logging
 from pathlib import PurePosixPath
 import re
+from neveai.utils.artifact_edit import SOURCE_EXTENSIONS
+from neveai.utils.web_code_assembly import DOCUMENT, latest_document_start, source_parts
 
-from neveai.utils.artifact_edit import MAX_SOURCE, EditError, coding_language, edit_completion, emit_coding_step, preview_context
+from neveai.utils.artifact_edit import EditError, coding_language, edit_completion, edit_target, emit_coding_step, preview_context
 
 log = logging.getLogger(__name__)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\r\n]*)\r?\n", re.M)
-LANGUAGES = {"html", "css", "js", "mjs", "cjs", "jsx", "ts", "tsx", "svg", "json"}
-ALIASES = {"javascript": "js", "typescript": "ts", "htm": "html", "mjs": "js", "cjs": "js"}
-NAMES = re.compile(r"(?:^|\s)([A-Za-z0-9_-][\w./-]*\.(?:html?|[mc]?js|jsx|tsx?|css|svg|json))(?=\s|$)", re.I | re.ASCII)
+LANGUAGES = SOURCE_EXTENSIONS
+ALIASES = {"javascript": "js", "typescript": "ts", "htm": "html", "mjs": "js", "cjs": "js",
+           "python": "py", "rust": "rs", "c++": "cpp", "c#": "cs", "csharp": "cs", "ruby": "rb",
+           "bash": "sh", "powershell": "ps1", "golang": "go"}
+NAMES = re.compile(r"(?:^|\s)([A-Za-z0-9_-][\w./-]*\.(?:" + "|".join(sorted(LANGUAGES)) + r"))(?=\s|$)", re.I | re.ASCII)
 THOUGHT_PREFIX = re.compile(r"^\s*<details\b[^>]*\btype=[\"']reasoning[\"'][^>]*>[\s\S]*?</details>\s*", re.I)
+RAW_HTML_END = re.compile(r"</html\s*>(?P<orphan>\s*\n[ \t]*(?:`{3,}|~{3,}))?\s*\Z", re.I)
 
 
-def code_blocks(text):
+def fenced_blocks(text):
     offset = 0
     while opening := FENCE.search(text, offset):
         marker, info = opening.groups()
@@ -23,15 +28,41 @@ def code_blocks(text):
             break
         offset = end.end()
         fields = info.lower().split()
-        if not fields:
-            continue
         name = NAMES.search(info)
-        language = ALIASES.get(fields[0], fields[0])
+        language = ALIASES.get(fields[0], fields[0]) if fields else ""
         if name and language not in LANGUAGES:
             extension = name.group(1).rsplit(".", 1)[-1].lower()
             language = ALIASES.get(extension, extension)
-        if language in LANGUAGES:
-            yield opening.end(), end.start(), name.group(1) if name else None, language
+        yield opening.end(), end.start(), name.group(1) if name else None, language, opening.start(), end.end()
+
+
+def code_blocks(text):
+    for block in fenced_blocks(text):
+        if block[3] in LANGUAGES:
+            yield block[:4]
+
+
+def consolidated_review(text):
+    blocks = list(fenced_blocks(text))
+    if len(blocks) < 2 or FENCE.search(text, blocks[-1][5]):
+        return None
+    try:
+        assembled = source_parts(text, blocks)
+    except (ValueError, AssertionError):
+        return None
+    if not assembled:
+        return None
+    source, name = assembled
+    if name == "index.html":
+        # Respect a filename supplied next to the first code block, not inside the HTML.
+        names = re.findall(r"`([\w.-]+\.html?)`", text[:blocks[0][4]], re.I)
+        name = names[-1] if names else name
+    target = {"source": source, "name": name, "consolidated": True}
+    try:
+        edit_target(target)
+    except EditError:
+        return None
+    return blocks[0][4], blocks[-1][5], target
 
 
 def visible_answer(text):
@@ -40,23 +71,8 @@ def visible_answer(text):
     return text.strip()
 
 
-def revision_guidance(text, source):
-    """Keep proposed snippets as reference data, never as a replacement file."""
-    if not isinstance(text, str):
-        return ""
-    text = visible_answer(text)
-    if not text or len(text) > 12000 or source.strip() in text:
-        return ""
-    blocks = list(code_blocks(text))
-    if not blocks or any(lang == "html" and re.search(r"</html\s*>", text[a:b], re.I)
-                         for a, b, _, lang in blocks):
-        return ""
-    return text
-
-
-def locate_review(output, recovery=None):
-    language = PurePosixPath(recovery["name"]).suffix.lower().lstrip(".") if recovery else "html"
-    language = ALIASES.get(language, language)
+def review_targets(output):
+    """Return spans in reverse order so patches never displace other files."""
     for item in reversed(output):
         if item.get("type") != "message" or item.get("role") != "assistant":
             continue
@@ -64,124 +80,105 @@ def locate_review(output, recovery=None):
             text = part.get("text")
             if part.get("type") != "output_text" or not isinstance(text, str) or not text.strip():
                 continue
-            if len(text.encode("utf-8")) > MAX_SOURCE:
+            prefix = 0
+            while thought := THOUGHT_PREFIX.match(text):
+                prefix += thought.end()
+                text = text[thought.end():]
+            if raw_end := DOCUMENT.match(text) and RAW_HTML_END.search(text):
+                end = raw_end.start("orphan") if raw_end.group("orphan") else len(text)
+                blocks = [(0, end, None, "html")]
+            elif re.fullmatch(r"\s*<svg\b[\s\S]*</svg\s*>\s*", text, re.I):
+                blocks = [(0, len(text), None, "svg")]
+            elif assembled := consolidated_review(text):
+                start, end, target = assembled
+                yield part, prefix + start, prefix + end, target
                 continue
-            blocks = list(code_blocks(text))
-            candidates = [b for b in blocks if b[3] == language]
-            if recovery:
-                if recovery.get("complete_html"):
-                    candidates = [b for b in candidates if re.search(r"</html\s*>\s*$", text[b[0]:b[1]], re.I)]
-                named = [b for b in candidates if b[2] and PurePosixPath(b[2]).name.casefold() == recovery["name"].casefold()]
-                unnamed = [b for b in candidates if b[2] is None]
-                block = named[0] if len(named) == 1 else unnamed[0] if len(candidates) == len(unnamed) == 1 else None
             else:
-                block = candidates[-1] if candidates else None
-            if not candidates and language == "html" and re.match(r"\s*(?:<!doctype html\b|<html[\s>])", text, re.I) and re.search(r"</html>\s*$", text, re.I):
-                block = (0, len(text), None, "html")
-            if not block:
-                continue
-            begin, end, named, _ = block
-            target = {"name": recovery["name"] if recovery else PurePosixPath(named or "index.html").name, "source": text[begin:end]}
-            entry = (recovery or {}).get("preview_entry") or named or target["name"]
-            selected = (recovery or {}).get("preview_target") or entry
-            siblings = list((recovery or {}).get("siblings", []))
-            if recovery:
-                siblings_by_path = {part["path"]: part["content"].strip() for part in siblings}
-                if any(path and siblings_by_path.get(path) != text[a:b].strip()
-                       for a, b, path, _ in blocks if a != begin):
-                    # Do not validate a draft against older versions of files the reply also changed.
+                blocks = list(code_blocks(text))
+            seen = set()
+            for begin, end, named, kind in reversed(blocks):
+                # Unnamed JSON is frequently response data rather than a file.
+                if kind == "json" and not named:
                     continue
-            else:
-                siblings = [{"path": name, "content": text[a:b]} for a, b, name, lang in blocks
-                            if lang in {"js", "css"} and name]
-            if siblings and (language == "html" or (recovery or {}).get("preview_entry")):
-                target.update(preview_entry=entry, preview_target=selected,
-                              preview_files=[{"path": selected, "content": target["source"]}, *siblings])
+                if not text[begin:end].strip():
+                    continue
+                if kind == "html":
+                    revision = latest_document_start(text[begin:end])
+                    if revision is None:
+                        continue
+                    begin += revision
+                fallback = "index.html" if kind == "html" else "code." + kind
+                name = named or fallback
+                # When the answer contains successive versions, only publish the last.
+                if named:
+                    if name in seen:
+                        continue
+                    seen.add(name)
+                target = {"name": PurePosixPath(name).name, "source": text[begin:end]}
+                if named and kind in {"js", "css"}:
+                    target["dependency_path"] = named
+                if kind == "html":
+                    deps = {path: text[a:b] for a, b, path, lang in blocks if lang in {"js", "css"} and path}
+                    siblings = [{"path": path, "content": content} for path, content in deps.items()]
+                    if siblings:
+                        target.update(preview_entry=name, preview_target=name,
+                                      preview_files=[{"path": name, "content": target["source"]}, *siblings])
                 try:
+                    edit_target(target)
                     preview_context(target)
                 except EditError:
                     continue
-            return part, begin, end, target
-    return None
+                yield part, prefix + begin, prefix + end, target
 
 
-async def apply_recovery_guidance(request, metadata, user_id, output, spec, recovery):
-    original = recovery.get("source")
-    if not original:
-        return None
-    part, guidance = next(((part, notes) for item in reversed(output)
-                            if item.get("type") == "message" and item.get("role") == "assistant"
-                            for part in reversed(item.get("content") or []) if part.get("type") == "output_text"
-                            if (notes := revision_guidance(part.get("text"), original))), (None, ""))
-    if not guidance:
-        return None
-    target = {"name": recovery["name"], "source": original, "workbench": True, "apply_guidance": True,
-              "recovery_review": True, "revision_guidance": guidance, "instruction": spec["instruction"],
-              "project_context": spec["project_context"], "verification": recovery.get("verification")}
-    if recovery.get("siblings"):
-        entry, selected = recovery["preview_entry"], recovery["preview_target"]
-        target.update(preview_entry=entry, preview_target=selected,
-                      preview_files=[{"path": selected, "content": original}, *recovery["siblings"]])
-    revised, usage = await edit_completion(request, {"artifact_edit": target}, metadata, spec["runtime_id"],
-                                           user_id, True, reviewing=True)
-    if revised == original:
-        return usage, False
-    suffix = PurePosixPath(recovery["name"]).suffix.lower().lstrip(".")
-    marker = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", revised)), default=0))
-    part["text"] = f"{marker}{suffix} {recovery['name']}\n{revised.rstrip(chr(10))}\n{marker}"
-    return usage, True
+def locate_review(output):
+    """Select one unambiguous entry point for offline replay tools."""
+    targets = list(review_targets(output))
+    entry = next((t for t in targets if t[-1]["name"].lower().endswith((".html", ".htm"))), None)
+    return entry or (targets[0] if len(targets) == 1 else None)
 
 
 async def review_generated_code(request, metadata, user_id, output, finish_reason):
-    """Mutate only the selected text part so prose, fences and artifact IDs survive."""
     spec = metadata.get("coding_review")
-    if not spec:
+    if not spec or finish_reason not in (None, "stop", "end_turn"):
         return None, False
-    recovery = spec.get("recovery_target")
-    found = locate_review(output, recovery) if finish_reason in (None, "stop", "end_turn") else None
-    if not found:
-        if recovery:
-            usage = None
-            if finish_reason in (None, "stop", "end_turn"):
-                try:
-                    applied = await apply_recovery_guidance(request, metadata, user_id, output, spec, recovery)
-                    if applied:
-                        usage, changed = applied
-                        if changed:
-                            return usage, True
-                except Exception:
-                    log.exception("Could not apply proposed fragments to the original file")
-            pt = coding_language(request, metadata) == "pt-BR"
-            await emit_coding_step(metadata, (
-                "A resposta não trouxe uma versão completa do arquivo para verificar."
-                if pt else "The answer did not include a complete version of the file to verify."
-            ), reviewing=True, coding_phase="incomplete_recovery")
-            return usage, False
-        return None, False
-    part, begin, end, target = found
-    original = target["source"]
-    if not original.strip():
-        return None, False
-    target.update(workbench=True, instruction=spec["instruction"], project_context=spec["project_context"])
-    if recovery:
-        target.update(recovery_review=True, verification=recovery.get("verification"))
+    usage = None
+    pending = []
+    dependencies = {}
     try:
-        revised, usage = await edit_completion(request, {"artifact_edit": target}, metadata, spec["runtime_id"],
-                                               user_id, True, reviewing=True)
+        # Verify dependencies first, then test each page with the revised sources.
+        # Apply the replacements only after all workers finish, in reverse offset order.
+        targets = list(review_targets(output))
+        for index, (part, begin, end, target) in sorted(enumerate(targets),
+                key=lambda item: "preview_files" in item[1][-1]):
+            original = target["source"]
+            for file in target.get("preview_files", []):
+                file["content"] = dependencies.get((id(part), file["path"]), file["content"])
+            target.update(workbench=True, instruction=spec["instruction"] or "Check the generated code for errors.",
+                          project_context=spec["project_context"])
+            revised, latest = await edit_completion(request, {"artifact_edit": target}, metadata,
+                                                    spec["runtime_id"], user_id, True, reviewing=True)
+            usage = latest or usage
+            if target.get("consolidated"):
+                if not target.get("review_browser_passed"):
+                    continue
+                marker = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", revised)), default=0))
+                revised = f"{marker}html {target['name']}\n{revised.rstrip(chr(10))}\n{marker}"
+            elif revised == original:
+                continue
+            elif original.endswith("\n") and not revised.endswith("\n"):
+                revised += "\n"
+            if path := target.get("dependency_path"):
+                dependencies[id(part), path] = revised
+            pending.append((index, revised))
     except Exception:
-        # A failed optional check must not discard an already completed chat answer.
-        # asyncio cancellation is not an Exception and still interrupts the turn.
         log.exception("Could not review generated code; preserving the normal answer")
-        if recovery:
+        if metadata.get("message_id"):
             pt = coding_language(request, metadata) == "pt-BR"
-            await emit_coding_step(metadata, (
-                "Não foi possível verificar a nova versão. A resposta do modelo foi preservada."
-                if pt else "The new version could not be verified. The model's answer was kept."
-            ), reviewing=True)
-        return None, False
-    if revised != original:
-        # The closing Markdown fence must stay on a separate line.
-        if original.endswith("\n") and not revised.endswith("\n"):
-            revised += "\n"
+            await emit_coding_step(metadata, "O código original foi preservado." if pt
+                                   else "The original code was preserved.", reviewing=True)
+        return usage, False
+    for index, revised in sorted(pending):
+        part, begin, end, _ = targets[index]
         part["text"] = part["text"][:begin] + revised + part["text"][end:]
-    return usage, revised != original
+    return usage, bool(pending)

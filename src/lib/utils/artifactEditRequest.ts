@@ -3,7 +3,7 @@ import { NEVEAI_API_BASE_URL } from '$lib/constants';
 
 export type ArtifactEditTarget = { name: string; source: string; language?: string; message_id: string; workbench?: true } &
 	({ mode?: undefined; instruction?: undefined } | { mode: 'edit' | 'create'; instruction: string });
-export const explicitEditFilename = (name: string) => /\.(?:html?|css|js|jsx|ts|tsx|mjs|cjs|svg|json)$/i.test(name);
+export const explicitEditFilename = (name: string) => /\.(?:html?|css|js|jsx|ts|tsx|mjs|cjs|svg|json|py|go|java|rs|cpp|cs|rb|php|sh|ps1)$/i.test(name);
 
 export function previewEditTarget(item: ArtifactResult, message_id: string): ArtifactEditTarget {
 	const file = item.files?.find(f => f.path === (item.generatedFile?.path ?? item.entry));

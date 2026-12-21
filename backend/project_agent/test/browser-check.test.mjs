@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { runBrowserCheck as check } from '../browser-check.mjs';
-import { stateProbe } from '../state-probe.mjs';
+import { stateProbe, sceneProbe, resetPlacements, placementReport } from '../state-probe.mjs';
 import { offlinePreview } from '../offline-preview.mjs';
 import { visualChanges } from '../visual-edit.mjs';
 
@@ -16,6 +16,21 @@ const png = r => {
 };
 const passed = r => assert.equal(r.status, 'passed', [r.reason, ...r.errors, ...r.failedChecks].join('\n'));
 
+test('offline import map boots the exact Three.js build and runs a control using its addons',windows,async()=>{
+	const source = '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",'
+		+'"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>'
+		+'<button id="run">Start</button><output id="result"></output><canvas id="view"></canvas><script type="module">'
+		+'import { REVISION, PerspectiveCamera } from "three";'
+		+'import { OrbitControls } from "three/addons/controls/OrbitControls.js";'
+		+'import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";'
+		+'const controls=new OrbitControls(new PerspectiveCamera(),document.querySelector("#view"));'
+		+'document.querySelector("#run").onclick=()=>{document.querySelector("#result").value=REVISION+":"+'
+		+'(controls.target.isVector3&&new RoundedBoxGeometry().isBufferGeometry)+":"+navigator.onLine;};</script>';
+	const {html,options}=offlinePreview(source,{checks:[{selector:'#run',action:'click'},
+		{selector:'#result',assert:'text',value:'160:true:false'}]});
+	passed(await check(html,options));
+});
+
 test('browser inspection reports the control revealed by a click and the exception from the next action',windows,async()=>{
 	const result=await check('<button id="start" onclick="document.querySelector(\'#next\').hidden=false">Start</button>'+
 		'<button id="next" hidden onclick="throw Error(\'after action\')">Next</button>',{observe:true,
@@ -25,6 +40,26 @@ test('browser inspection reports the control revealed by a click and the excepti
 	assert.equal(first.hit_before.hit,'button#start');
 	assert.equal(first.shown[0].selector,'#next');
 	assert.ok(second.errors.includes('after action'));
+	assert.equal(result.observations.playwright.filter(e=>e.method==='click').length,2);
+});
+
+test('text remains exact and contains checks nonempty fragments independently',windows,async()=>{
+	const page='<section>First item and second item</section>';
+	const probe=(op,value)=>({selector:'section',assert:op,value,timeoutMs:200});
+	const result=await check(page,{checks:[probe('contains','second item'),probe('text','second item'),probe('contains','missing')]});
+	assert.equal(result.failedChecks.length,2);
+	assert.match(result.failedChecks[0],/^#2 text/);
+	assert.match(result.failedChecks[1],/^#3 contains/);
+	assert.equal((await check(page,{checks:[probe('contains',' ')]})).status,'failed');
+});
+
+test('a long interaction keeps repeated clicks and the final assertion',windows,async()=>{
+	const checks=Array.from({length:17},()=>({action:'click',selector:'#inc'}));
+	checks.push({selector:'#inc',assert:'text',value:'17'});
+	const result=await check('<button id="inc" onclick="this.textContent=Number(this.textContent)+1">0</button>',{checks,observe:true});
+	passed(result);
+	assert.equal(result.interactions.length,17);
+	assert.equal(result.observations.trace.length,17);
 });
 
 test('rejects unsafe or oversized input without producing browser evidence', async () => {
@@ -141,6 +176,23 @@ test('real Chromium reproduces an asynchronous implicit-global failure under pre
 	assert.deepEqual(fixed.interactions,baseline.interactions);
 });
 
+test('real Chromium focuses the iframe and starts a canvas-only menu with its declared key', windows, async () => {
+	const source = '<canvas id="game"></canvas><script>addEventListener("keydown", event => {' +
+		'if(event.code==="Enter") setTimeout(()=>{ let level={}; for(const item of level.walls) void item; }, 260);' +
+		'});</script>';
+	const evaluate=async html=>{
+		const preview=offlinePreview(html,{smokeStart:true});
+		return check(preview.html,preview.options);
+	};
+	const failed=await evaluate(source);
+	assert.equal(failed.smokeLaunchKey,'Enter');
+	assert.deepEqual(failed.interactions,['#1 hold body']);
+	assert.deepEqual(failed.errors,['level.walls is not iterable']);
+	const fixed=await evaluate(source.replace('level={}','level={walls:[]}'));
+	passed(fixed);
+	assert.deepEqual(fixed.interactions,failed.interactions);
+});
+
 test('preview strictness changes local classic JavaScript, not vendor assets or data scripts', () => {
 	const source = '<script type="application/json">{"valid":true}</script><script type="module">export {};</script>'+
 		'<script src="./app.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>'+
@@ -152,6 +204,38 @@ test('preview strictness changes local classic JavaScript, not vendor assets or 
 	assert.match(preview.html, /<script type="module">export \{\};<\/script>/);
 	assert.equal(preview.options.assets.find(a=>a.path==='views/app.js').content,'"use strict";function local() {}');
 	assert.ok(!preview.options.assets.find(a=>a.path.startsWith('neve-verified-vendor-')).content.startsWith('"use strict";'));
+});
+
+test('real Three.js factory measurements distinguish repainting from moving nested geometry',windows,async()=>{
+	const sample=async (color,offset)=>{
+		const source=`<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+			<script type="module">
+			import * as T from 'three';
+			const stage=new T.Scene();
+			function buildSign(){
+				const root=new T.Group();
+				root.position.x=2;
+				const face=new T.Mesh(new T.BoxGeometry(),new T.MeshBasicMaterial({color:${color}}));
+				face.position.x=${offset};
+				root.add(face);
+				return root;
+			}
+			for(let i=0;i<3;i++){
+				const sign=buildSign();
+				sign.position.set(0,i,1);
+				stage.add(sign);
+			}
+			stage.updateMatrixWorld(true);
+			</script>`;
+		const preview=offlinePreview(sceneProbe(source,'stage'),{observe:true});
+		const result=await check(preview.html,preview.options);
+		passed(result);
+		return result.observations;
+	};
+	const original=resetPlacements(await sample(1,0));
+	assert.equal(original.length,3);
+	assert.equal(placementReport(original,await sample(2,0),'buildSign').passed,false);
+	assert.equal(placementReport(original,await sample(1,2),'buildSign').passed,true);
 });
 
 test('rendered visibility distinguishes a visible object, an offscreen object and an occluded object', windows, async () => {

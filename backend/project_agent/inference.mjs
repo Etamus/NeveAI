@@ -15,6 +15,31 @@ export function jsonText(s) {
   return JSON.parse(unbox(s.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '')));
 }
 
+// Only recover whole objects in the top-level edits array. Never interpret a
+// delimiter in an escaped string as the end of a replacement.
+export function completedRanges(content) {
+  const prefix=/^\s*\{\s*"edits"\s*:\s*\[\s*/.exec(content);
+  if(!prefix) return [];
+  const edits=[];
+  let start=prefix[0].length, quoted=false;
+  for(let i=start;i<content.length;i++) {
+    const c=content[i];
+    if(quoted && c==='\\') { i++; continue; }
+    if(c==='"') quoted=!quoted;
+    if(quoted || c!=='}') continue;
+    let edit;
+    try { edit=JSON.parse(content.slice(start,i+1)); } catch { break; }
+    if(!Number.isSafeInteger(edit.first) || !Number.isSafeInteger(edit.last) ||
+       typeof edit.replacement!=='string' || Object.keys(edit).length!==3) break;
+    edits.push(edit);
+    const next=/^\s*,\s*/.exec(content.slice(i+1));
+    if(!next || edits.length>=128) break;
+    start=i+1+next[0].length;
+    i=start-1;
+  }
+  return edits;
+}
+
 export class Inference {
   constructor(start, request, signal) {
     if (typeof start.model !== 'string' || !start.model || start.model.length > 256) throw Error('Invalid model ID.');
@@ -26,7 +51,7 @@ export class Inference {
     this.count = 0;
     this.limit = null;
   }
-  async callCompact(messages, cap, thinking=0, reserve=0, json=false) {
+  async callCompact(messages, cap, thinking=0, reserve=0, json=false, temperature=0.2) {
     // Python tokenizes the rendered chat template before inference and clamps
     // max_tokens to both real budgets. HTTP/NDJSON metadata is not model input.
     const room=Math.min(this.context,this.remaining-reserve);
@@ -35,6 +60,7 @@ export class Inference {
       throw Error('Context or global token budget exhausted.');
     }
     const body=bodyFor(this.model,messages,Math.min(cap,room-32));
+    body.temperature=temperature;
     if(json) body.response_format=json===true?{type:'json_object'}:
       {type:'json_schema',json_schema:{name:'edit_verdict',strict:true,schema:json}};
     body.thinking_budget_tokens=Math.min(thinking,Math.floor(body.max_tokens/2));

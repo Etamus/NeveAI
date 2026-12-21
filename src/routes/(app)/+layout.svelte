@@ -48,6 +48,7 @@
 	let updateCheckInterval: ReturnType<typeof setInterval>;
 	const updateToastManager = createUpdateToastManager();
 	let updateToastShownVersion = '';
+	let updateNotes = '';
 	let updateToastHeight = 0;
 	let downloadToastHeight = 0;
 	let modelRuntimeToastHeight = 0;
@@ -449,7 +450,9 @@
 	const checkForVersionUpdates = async () => {
 		const version = await getVersionUpdates(localStorage.token).catch(() => null);
 		if (!version) return;
-		updateToastManager.setVersion(getAvailableUpdateTargets(version, NEVEAI_VERSION).join(' • '));
+		const targets = getAvailableUpdateTargets(version, NEVEAI_VERSION);
+		updateNotes = (targets[0]?.startsWith('NeveAI ') ? version : version?.llama_cpp)?.release_notes ?? '';
+		updateToastManager.setVersion(targets.join(' • '));
 		syncUpdateToast();
 	};
 
@@ -475,7 +478,7 @@
 
 {#if updateToastShownVersion}
 	<div data-neve-toast data-neve-toast-kind="update" role="status" aria-live="polite" class="fixed right-[9px] top-7 z-[1000000000] max-[600px]:left-[19px] max-[600px]:right-auto max-[600px]:top-4" bind:clientHeight={updateToastHeight}>
-		<NeveUpdateToast version={updateToastShownVersion} onClose={closeUpdateToast} onOpen={openUpdateSettings} />
+		<NeveUpdateToast version={updateToastShownVersion} notes={updateNotes} onClose={closeUpdateToast} onOpen={openUpdateSettings} />
 	</div>
 {/if}
 

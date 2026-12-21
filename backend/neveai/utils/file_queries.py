@@ -10,11 +10,11 @@ from threading import Lock
 from fastapi import HTTPException
 from starlette.responses import JSONResponse, Response
 
-from sqlalchemy import JSON, Text, and_, cast, func, or_
+from sqlalchemy import JSON, Text, and_, cast, func, literal, or_
 from sqlalchemy.dialects.postgresql import JSONB
 
 from neveai.constants import ERROR_MESSAGES
-from neveai.models.files import File, FileModel, Files
+from neveai.models.files import File, FileModel, Files, previewable_revision
 from neveai.models.chats import Chat, ChatMessage
 
 
@@ -88,9 +88,23 @@ def artifact_source_rows(user_id, db):
     revisions = db.query(Chat.id, Chat.created_at, Chat.updated_at, func.count(ChatMessage.id),
                          func.max(ChatMessage.updated_at)).outerjoin(ChatMessage, ChatMessage.chat_id == Chat.id).filter(
         Chat.user_id == user_id).group_by(Chat.id, Chat.created_at, Chat.updated_at)
+    # Include saved revisions in the same lightweight index query. The file
+    # content and any sibling files are needed only when rendering the preview.
+    edits = db.query(Chat.id, File.created_at, File.updated_at, literal(None), literal(None),
+                     File.id, File.filename, File.meta["display_name"].as_string(),
+                     File.meta["content_type"].as_string(), File.meta["coding_project"]["entry"].as_string()).join(
+        Chat, Chat.id == File.meta["chat_id"].as_string()).filter(
+            Chat.user_id == user_id, File.user_id == user_id,
+            File.meta["source"].as_string() == "artifact-edit", previewable_revision())
+    index = revisions.add_columns(*(literal(None) for _ in range(5))).union_all(edits)
     now = int(time.time())
-    current, changed = {}, {}
-    for cid, created, updated, count, latest in revisions:
+    current, changed, result = {}, {}, []
+    for cid, created, updated, count, latest, fid, filename, title, mime, entry in index:
+        if fid is not None:
+            result.append(dict(id="edit:" + fid, chat_id=cid, created_at=created, updated_at=updated,
+                               edit_file_id=fid, filename=filename, display_name=title,
+                               content_type=mime, has_project=bool(entry)))
+            continue
         revision = (created, updated, count, latest)
         if cid in old and old[cid][0] == revision:
             current[cid] = old[cid]
@@ -107,7 +121,8 @@ def artifact_source_rows(user_id, db):
         _artifact_indexes.move_to_end(key)
         if len(_artifact_indexes) > 8:
             _artifact_indexes.popitem(last=False)
-    return sorted((dict(row) for _, rows in current.values() for row in rows),
+    result.extend(dict(row) for _, rows in current.values() for row in rows)
+    return sorted(result,
                   key=lambda row: (row["created_at"] or 0, row["id"]), reverse=True)
 
 

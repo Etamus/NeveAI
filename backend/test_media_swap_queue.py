@@ -22,8 +22,8 @@ def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(llamacpp, "MMPROJ_DIR", tmp_path / "encoders")
     monkeypatch.setattr(llamacpp, "preferred_vulkan_device", Mock(return_value=None))
     monkeypatch.setattr(llamacpp, "plan_auto_context", Mock(return_value=(8192, 17)))
-    props = SimpleNamespace(raise_for_status=lambda: None,
-                            json=lambda: {"default_generation_settings": {"n_ctx": 8192}})
+    props = SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                            json=lambda: {"total_slots": 4, "default_generation_settings": {"n_ctx": 8192}})
     monkeypatch.setattr(llamacpp, "_get_http_client", lambda port: SimpleNamespace(get=AsyncMock(return_value=props)))
     monkeypatch.setattr(model_availability, "model_session_changed", Mock())
     model._next_free_port = lambda: 1
@@ -69,7 +69,8 @@ def test_text_queued_behind_media_observes_finished_restore(manager, next_model,
                 assert manager._loaded["local/test"].load_result() == before
                 assert manager._loaded["local/test"].chat_profile == signature
                 assert manager._start_server.await_count == 2
-                assert manager._start_server.await_args.kwargs["auto_context"]
+                assert manager._loaded["local/test"].context_auto
+                assert manager._loaded["local/test"].chat_slots == 4
                 return await llamacpp.prepare_chat_model(next_model, target, wanted, notify)
 
         active = asyncio.create_task(active_media())
@@ -96,6 +97,76 @@ def test_text_queued_behind_media_observes_finished_restore(manager, next_model,
         assert manager._loaded[next_model].chat_profile == wanted
         assert not admission.active and not admission.waiters
     asyncio.run(asyncio.wait_for(run(), 5))
+
+
+@pytest.mark.parametrize("free_mib,ram_mib,allowed", [
+    (768, 2048, True), (64, 2048, False), (2048, 1024, False)
+])
+def test_admission_uses_actual_resident_slots_and_memory(manager, monkeypatch, free_mib, ram_mib, allowed):
+    from neveai.utils import chat_hardware as hw
+
+    async def run():
+        plan, signature = profile()
+        await llamacpp.prepare_chat_model("local/test", plan, signature)
+        monkeypatch.setattr(hw.sys, "platform", "win32")
+        monkeypatch.setattr(llamacpp, "_get_system_ram_info", lambda: {"free": ram_mib << 20})
+        monkeypatch.setattr(llamacpp, "_get_vram_info_cached", AsyncMock(return_value={
+            "gpus": [{"total": 8 << 30, "free": free_mib << 20}]
+        }))
+        admission = Admission(hw._capacity)
+        work = classify("local/test", True, {}, [], [], signature)
+        assert await admission.fits(work, [work] * 3) is allowed
+        assert not await admission.fits(work, [work] * 4)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ctx,free_gib,expected", [(8192, 14, 16), (4096, 14, 8), (8192, 4, 0), (0, 14, 0)])
+def test_shared_slots_keep_kv_unified_and_leave_headroom(monkeypatch, ctx, free_gib, expected):
+    monkeypatch.delenv("LLAMA_ARG_N_PARALLEL", raising=False)
+    monkeypatch.delenv("LLAMA_ARG_KV_UNIFIED", raising=False)
+    monkeypatch.setattr(llamacpp, "_get_system_ram_info", lambda: {"free": free_gib << 30})
+    args = asyncio.run(llamacpp._shared_slot_args(1 << 30, ctx, 0))
+    assert args == (("--parallel", str(expected), "--kv-unified") if expected else ())
+
+
+def test_cancel_when_another_chat_releases_in_the_same_tick():
+    async def run():
+        admission = Admission(AsyncMock(return_value=(8 << 30, 1)))
+        work = classify("local/test", True, {}, [], [], None)
+        first = await admission.acquire(work)
+        waiter = asyncio.create_task(admission.acquire(work))
+        await asyncio.sleep(0)
+        admission.release(first)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert not admission.active and not admission.waiters and admission.blocked_head is None
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_telemetry_in_flight_does_not_report_false_waits():
+    async def run():
+        gate = asyncio.Event()
+        async def capacity(work, busy):
+            await gate.wait()
+            return 8 << 30, 3
+        admission = Admission(capacity)
+        work = classify("local/test", True, {}, [], [], None)
+        notices = [AsyncMock() for _ in range(4)]
+        async with admission.hold(work):
+            jobs = [asyncio.create_task(admission.acquire(work, on_wait=n)) for n in notices]
+            await asyncio.sleep(0)
+            assert not any(n.await_count for n in notices)
+            gate.set()
+            for job in jobs[:2]:
+                await job
+            while not notices[-1].await_count:
+                await asyncio.sleep(0)
+            assert [n.await_count for n in notices] == [0, 0, 1, 1]
+            for job in jobs:
+                admission.release(await job)
+        assert not admission.waiters and not admission.active
+    asyncio.run(asyncio.wait_for(run(), 3))
 
 
 def test_manually_loaded_auto_profile_matches_after_standby(manager):

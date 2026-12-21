@@ -107,7 +107,11 @@
 			</div>
 
 			<div class="min-w-0 flex-1">
-				<div class="truncate dark:text-white dark:font-medium">{item.label}</div>
+				<Tooltip as="span" content={item.label} allowHTML={false} interactive={false}
+					className="block w-fit max-w-full truncate dark:text-white dark:font-medium"
+					tippyOptions={{ trigger: 'mouseenter', delay: [600, 0], zIndex: $mobile ? 1000000002 : 9999 }}>
+					{item.label}
+				</Tooltip>
 				{#if modelDescription}
 					<Tooltip as="span" content={modelDescription} allowHTML={false} interactive={false}
 						className="mt-0.5 block w-fit {canUnload || unloading ? 'max-w-[min(30ch,100%)]' : 'max-w-[min(32ch,100%)]'} truncate text-xs font-normal text-gray-500 dark:text-gray-400"

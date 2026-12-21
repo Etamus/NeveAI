@@ -5,11 +5,12 @@ import { artifactEditTarget } from './chatIntegration';
 describe('selected artifact edit source', () => {
 	it('admits explicit edits only with a validated extension and nonblank instruction', () => {
 		const target = { message_id:'reply', source:'unchanged', mode:'edit', instruction:' change <$literally> ' };
-		for (const ext of ['html','HTM','css','js','jsx','ts','tsx','mjs','cjs','svg','json']) {
+		for (const ext of ['html','HTM','css','js','jsx','ts','tsx','mjs','cjs','svg','json',
+			'py','go','java','rs','cpp','cs','rb','php','sh','ps1']) {
 			const edit = {...target, name:'result.'+ext};
 			expect(artifactEditTarget(edit)).toEqual(edit);
 		}
-		for (const name of ['captions.srt','main.py','result.js.zip','Makefile'])
+		for (const name of ['captions.srt','main.py.exe','result.js.zip','Makefile','table.xlsx','page.docx'])
 			expect(artifactEditTarget({...target, name})).toBeUndefined();
 		for (const instruction of [undefined, null, '   ', 123])
 			expect(artifactEditTarget({...target, name:'main.js', instruction})).toBeUndefined();

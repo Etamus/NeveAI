@@ -1609,10 +1609,6 @@
 		<div
 			class="unified-model-card relative isolate flex h-full min-w-0 gap-3 w-full overflow-hidden border bg-gray-100/70 hover:bg-gray-200/70 dark:bg-gray-850/65 dark:hover:bg-gray-800/65 px-3 py-2 rounded-lg {isHighlighted ? 'border-gray-300/85 dark:border-gray-700/85' : 'border-transparent'}"
 		>
-			{#if am}
-				<button type="button" data-edit-model={am.id} aria-label={`${$i18n.t('Edit')}: ${modelName}`} disabled={deletingModel || modelsBlocked}
-					class="absolute inset-0 z-[1] rounded-[inherit] focus-visible:outline-offset-[-2px]" on:click={() => { selectedModelId = am.id; }}></button>
-			{/if}
 			<div class="model-avatar size-9 aspect-square self-center flex-shrink-0 group/avatar relative z-[2]">
 				{#if am}
 					<div class="w-9 h-9 rounded-full overflow-hidden">
@@ -1646,11 +1642,17 @@
 
 			<div class="flex-1 min-w-0 self-center">
 				<div class="w-full text-left">
-					<div class="flex items-center gap-1.5 min-w-0">
-						<span class="unified-model-name min-w-0 truncate font-medium text-sm" title={modelName}>
+					<svelte:element this={am ? 'button' : 'div'} type={am ? 'button' : undefined}
+						data-edit-model={am?.id} aria-label={am ? `${$i18n.t('Edit')}: ${modelName}` : undefined}
+						disabled={am && (deletingModel || modelsBlocked)}
+						class="flex w-full items-center gap-1.5 min-w-0 text-left {am ? 'before:absolute before:inset-0 before:z-[1] focus-visible:outline-offset-[-2px]' : ''}"
+						on:click={() => { if (am) selectedModelId = am.id; }}>
+						<Tooltip as="span" content={modelName} allowHTML={false} interactive={false}
+							className="unified-model-name relative z-[2] min-w-0 truncate font-medium text-sm"
+							tippyOptions={{ trigger: 'mouseenter', delay: [600, 0], zIndex: $mobile ? 1000000002 : 10003 }}>
 							{$mobile && Array.from(modelName).length > 26 ? Array.from(modelName).slice(0, 23).join('') + '...' : modelName}
-						</span>
-					</div>
+						</Tooltip>
+					</svelte:element>
 					<div class="unified-model-meta text-xs text-gray-500 dark:text-gray-400 mt-0.5 flex flex-nowrap sm:flex-wrap overflow-x-auto sm:overflow-visible scrollbar-none items-center gap-1.5 [&>span]:shrink-0">
 						{#if gm}
 							<span>{gm.file_size_human}</span>
@@ -1864,7 +1866,7 @@
 		.unified-model-editor { height: 100% !important; }
 		.unified-models-body { flex: 1; overflow-y: auto; scrollbar-gutter: stable; }
 		.unified-model-catalog { min-height: min-content; }
-		.unified-model-name { max-width: 22ch; }
+		:global(.unified-model-name) { max-width: 22ch; }
 		.unified-model-meta { margin-top: 3px; }
 		.unified-model-card { padding-inline: 12px; column-gap: 14px; }
 		.unified-model-actions { flex-wrap: wrap; }

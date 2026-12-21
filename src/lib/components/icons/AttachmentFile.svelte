@@ -112,21 +112,21 @@
 								: 'file');
 	$: colorClass =
 		kind === 'note'
-			? 'text-white'
+			? 'dark:text-white'
 			: kind === 'spreadsheet'
-				? 'text-emerald-600 dark:text-emerald-400'
+				? 'dark:text-emerald-400'
 				: kind === 'presentation'
-					? 'text-amber-500 dark:text-amber-400'
+					? 'dark:text-amber-400'
 					: kind === 'audio' || kind === 'video'
-						? 'text-purple-600 dark:text-purple-400'
+						? 'dark:text-purple-400'
 						: kind === 'pdf'
-							? 'text-red-600 dark:text-red-400'
+							? 'dark:text-red-400'
 							: kind === 'document'
-								? 'text-blue-600 dark:text-blue-400'
-								: 'text-gray-500 dark:text-gray-400';
+								? 'dark:text-blue-400'
+								: 'dark:text-gray-400';
 </script>
 
-<span class="inline-flex shrink-0 {colorClass}" aria-hidden="true">
+<span class="inline-flex shrink-0 text-black {colorClass}" aria-hidden="true">
 	{#if kind === 'note'}
 		<svg
 			xmlns="http://www.w3.org/2000/svg"

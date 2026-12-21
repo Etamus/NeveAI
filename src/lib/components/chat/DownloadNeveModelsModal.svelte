@@ -88,6 +88,9 @@
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronUpCompact from '$lib/components/icons/ChevronUpCompact.svelte';
 	import HuggingFaceModels from '$lib/components/chat/HuggingFaceModels.svelte';
+	import CatalogSort from './CatalogSort.svelte';
+	import { getNeveModelStats, type CatalogOrder, type CatalogStats } from '$lib/apis/llamacpp';
+	import { sortNeveCatalog } from '$lib/utils/catalogSort';
 	import Download from '$lib/components/icons/ModelDownload.svelte';
 	import { modelDownloadKey, downloadFilename, type ModelDownloadRequest } from '$lib/utils/modelDownloadRequest';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -149,6 +152,24 @@
 
 	let loading = false;
 	let catalog: NeveCatalogModel[] = readCachedNeveCatalog();
+	let neveOrder: CatalogOrder = 'downloads';
+	let stats: CatalogStats | undefined;
+	let sortRequest = 0;
+	async function selectNeveOrder(order: CatalogOrder) {
+		const id = ++sortRequest;
+		if (!stats && order !== 'name') {
+			try {
+				const fresh = await getNeveModelStats(localStorage.token, AbortSignal.timeout(8000));
+				if (id !== sortRequest) return;
+				stats = fresh;
+			} catch {
+				if (id === sortRequest) toast.error($i18n.t('Could not sort models'));
+				return;
+			}
+		}
+		neveOrder = order;
+	}
+	$: orderedCatalog = !stats && neveOrder !== 'name' ? visibleCatalog : sortNeveCatalog(visibleCatalog, neveOrder, stats);
 	let catalogError = '';
 	let queuedModelIds: string[] = [];
 	const downloadRequests = new Map<string, ModelDownloadRequest>();
@@ -482,6 +503,10 @@
 
 	const hydrateModal = async () => {
 		void restorePausedDownloads();
+		// Keep the curated order until the user explicitly chooses a sort.
+		sortRequest++;
+		stats = undefined;
+		neveOrder = 'downloads';
 		loading = catalog.length === 0;
 		const [, activeResult] = await Promise.allSettled([
 			loadCatalog(),
@@ -789,6 +814,7 @@
 					<button type="button" data-neve-section-toggle class:invisible={hfHeaderActive} disabled={!hfHasResults} aria-expanded={neveExpanded} aria-controls="neve-catalog-items" class="mb-2 flex h-8 items-center gap-2 px-3 text-sm text-gray-500 dark:text-gray-400 disabled:cursor-default" on:click={() => { if (hfHasResults) neveExpanded = !neveExpanded; }}>
 						<img src={`${NEVEAI_BASE_URL}/static/logoselector.svg`} alt="" class="size-6 brightness-0 opacity-55 dark:invert dark:opacity-65" /><span>Neve</span>{#if hfHasResults}<span class="relative top-px inline-flex shrink-0"><ChevronUpCompact className={`size-3.5 shrink-0 transition-transform ${neveExpanded ? '' : 'rotate-180'}`} /></span>{/if}
 					</button>
+					{#if !hfHeaderActive}<CatalogSort order={neveOrder} select={selectNeveOrder} />{/if}
 				</div>
 			<section class={neveExpanded ? 'pb-[24px]' : 'pb-[4px]'} class:hidden={hfDetailOpen || (query.trim().length > 0 && visibleCatalog.length === 0)}>
 				<div id="neve-catalog-items" hidden={!neveExpanded}>
@@ -813,7 +839,7 @@
 					</div>
 				{:else}
 					<div data-download-grid class="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-[8px]">
-					{#each visibleCatalog as item (item.id)}
+					{#each orderedCatalog as item (item.id)}
 						{@const isCurrentDownload = downloading && ((activeDownloadKey ?? downloadingModelId) === item.id || repoForKey(activeDownloadKey) === item.repo)}
 						{@const isQueuedDownload = queuedModelIds.some(key => key === item.id || repoForKey(key) === item.repo)}
 						<div

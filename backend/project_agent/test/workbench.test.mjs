@@ -1,12 +1,77 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runWorkbench } from '../pi-workbench.mjs';
+import { completedRanges } from '../inference.mjs';
 import { offlinePreview } from '../offline-preview.mjs';
-import { stateProbe } from '../state-probe.mjs';
+import { sceneChanges, sceneProbe, stateProbe, resetPlacements, placementReport } from '../state-probe.mjs';
 import { runBrowserCheck } from '../browser-check.mjs';
 import { exactSpan } from '../document.mjs';
 import { validateDocument } from '../static-check.mjs';
-import { applyEdits, relatedSources, sourceIndex } from '../workspace.mjs';
+import { applyEdits, relatedSources, requestExcerpts, sourceIndex } from '../workspace.mjs';
+
+test('scene evidence compares unique moved groups without guessing ambiguous or invalid measurements',()=>{
+  const group=x=>['BoxGeometry',1,x,1,2,3,4,5,true];
+  assert.deepEqual(sceneChanges([group(0),group(1)],[group(1),group(5)]),[
+    {geometry:'BoxGeometry',before:[0,1,2],after:[5,1,2],parent_world:[3,4,5],visible_flag:true}
+  ]);
+  assert.deepEqual(sceneChanges([group(0),group(1)],[group(2),group(3)]),[]);
+  assert.deepEqual(sceneChanges([group(NaN)],[group(1)]),[]);
+  const page='<script>const root={isScene:true,children:[]};</script>';
+  assert.equal(sceneProbe(page,'invalid.name'),page);
+  assert.equal(sceneProbe(page,'undeclared'),page);
+  const sample=sceneProbe(page,'root');
+  assert.match(sample,/matrixWorld/);
+  assert.doesNotMatch(sample,/const root=root;/);
+  assert.match(sample,/\(\(\)=>root\);/);
+});
+
+test('placement checks reject unchanged, missing or partially corrected repeated objects',()=>{
+  const row=(x,y,meshX=x)=>['makePanel',2,0,0,x,y,4,x,y,4,meshX,y,4];
+  const original={instances:[row(0,1),row(0,2),row(0,3),row(2,4),row(NaN,5)]};
+  const resets=resetPlacements(original);
+  assert.equal(resets.length,3);
+  const passed=instances=>placementReport(resets,{instances},'makePanel').passed;
+  assert.equal(passed(original.instances),false);
+  assert.equal(passed([row(2,1),row(2,2)]),false);
+  assert.equal(passed([row(2,1),row(0,2),row(2,3)]),false);
+  assert.equal(passed([row(0,10),row(0,20),row(0,30)]),false);
+  assert.equal(passed([row(2,1),row(2,2),row(2,3)]),true);
+  assert.equal(passed([row(2,3),row(2,1),row(2,2)]),true);
+  assert.equal(passed([row(0,1,2),row(0,2,2),row(0,3,2)]),true);
+});
+
+test('requested controls and scene symbols bring both declarations and handlers into the first edit prompt',()=>{
+  const source = [
+    '<button id="night" title="Alternar dia e noite">Night</button>',
+    ...Array(40).fill(''),
+    '<script>',
+    'function cactus() { return {}; }',
+    ...Array(15).fill(''),
+    'cactus();',
+    'document.querySelector("#night").onclick = () => {};',
+    '</script>',
+  ].join('\n');
+  const hits = requestExcerpts(source,'Troque dia e noite e ajuste o cactus.',sourceIndex(source,'index.html').symbols);
+  assert.ok(hits.some(hit=>hit.excerpt.includes('<button id="night"')));
+  assert.ok(hits.some(hit=>hit.excerpt.includes('onclick')));
+  assert.ok(hits.some(hit=>hit.excerpt.includes('function cactus')));
+  assert.ok(hits.some(hit=>hit.excerpt.includes('cactus();')));
+  assert.deepEqual(requestExcerpts(source,'Nada relacionado',sourceIndex(source,'index.html').symbols),[]);
+});
+test('a large script cannot evict earlier HTML controls from the source index',()=>{
+  const source=[
+    '<button id="mode" title="Alternar dia e noite">Night</button>',
+    '<script>',
+    ...Array.from({length:400},(_,index)=>`let variable_${index}=0;`),
+    'document.getElementById("mode").addEventListener("click", () => {});',
+    '</script>',
+  ].join('\n');
+  const {symbols}=sourceIndex(source,'index.html');
+  assert.equal(symbols.length,351);
+  const matches=requestExcerpts(source,'Troque dia e noite.',symbols);
+  assert.ok(matches.some(hit=>hit.excerpt.includes('<button id="mode"')));
+  assert.ok(matches.some(hit=>hit.excerpt.includes('addEventListener')));
+});
 import { Inference } from '../inference.mjs';
 import { isPresentationEdit, visualChanges } from '../visual-edit.mjs';
 
@@ -20,6 +85,167 @@ const html = js => '<!doctype html><html><body><button id="go">Go</button><scrip
 const report=(errors=[],failedChecks=[])=>({status:errors.length || failedChecks.length?'failed':'passed',errors,failedChecks,screenshotHash:'capture'});
 const reviewsPatch=body=>body.response_format?.json_schema?.name==='edit_verdict' &&
   Array.isArray(JSON.parse(body.messages[1].content).edits);
+
+test('truncated range recovery respects string delimiters and stops at the first incomplete edit',()=>{
+  const a={first:1,last:1,replacement:'const text="}, { \\" ";'};
+  const b={first:3,last:5,replacement:'next'};
+  const raw=JSON.stringify({edits:[a,b],checks:[]});
+  assert.deepEqual(completedRanges(raw.slice(0,raw.indexOf('next')+1)),[a]);
+  assert.deepEqual(completedRanges(raw.slice(0,raw.indexOf('const')+12)),[]);
+  assert.deepEqual(completedRanges('{"checks":[],"data":'+raw),[]);
+  assert.deepEqual(completedRanges('{"edits":[{"first":0},'+JSON.stringify(b)),[]);
+});
+
+test('a length stop resumes only missing ranges, verifies the combined edit and never runs a prefix',async()=>{
+  const source='<main>old</main>\n<p>0</p>';
+  const title={first:1,last:1,replacement:'<main>Results</main>'};
+  const count={first:2,last:2,replacement:'<p>12</p>'};
+  const combined=title.replacement+'\n'+count.replacement;
+  const checked=[];
+  let proposals=0,reviewed=false;
+  const result=await runWorkbench({...init,contextWindow:131072,maxTokens:180000,source,
+    mode:'edit',project_context:[],instruction:'Rename heading to Results\nSet count to twelve\nKeep the layout'},{
+    request:async body=>{
+      if(body.response_format.json_schema.schema.properties.edits) {
+        if(++proposals===1) {
+          assert.equal(body.max_tokens,24576);
+          assert.equal(body.temperature,0);
+          return choice({content:'{"edits":['+JSON.stringify(title)+',{"first":2,"last":2,"replacement":"<p>'},'length');
+        }
+        assert.match(body.messages.at(-1).content,/interrupted_tail/);
+        return choice({content:JSON.stringify({edits:[count],checks:[]})});
+      }
+      reviewed=true;
+      const evidence=JSON.parse(body.messages[1].content);
+      assert.equal(evidence.edits.length,2);
+      assert.equal(evidence.final_source,combined);
+      return choice({content:'{"valid":true,"partial":false,"why":"both"}'});
+    },browserCheck:async html=>{checked.push(html);return report();}
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(result.source,combined);
+  assert(reviewed);
+  assert.deepEqual(checked,[source,combined]);
+});
+
+test('broad review sees reused implementations and falls back to excerpts if the template is too large',async()=>{
+  const source='<main>old</main>\n<script>function getTotal(){return 10;}</script>';
+  const addition='<main onclick="this.textContent=getTotal()">Show</main>';
+  const checked=[];
+  const result=await runWorkbench({...init,contextWindow:131072,maxTokens:180000,source,
+    mode:'edit',project_context:[],instruction:'Use the existing calculation\nShow a label\nDisplay the value on click'},{
+    request:async body=>{
+      if(body.response_format.json_schema.schema.properties.edits)
+        return choice({content:JSON.stringify({edits:[{first:1,last:1,replacement:addition}],checks:[]})});
+      const evidence=JSON.parse(body.messages[1].content);
+      checked.push(evidence);
+      if(evidence.final_source) throw Error('Coding prompt exceeds the context window.');
+      return choice({content:'{"valid":true,"partial":false,"why":"done"}'});
+    },browserCheck:async()=>report()
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(checked.length,2);
+  assert.equal(checked[0].final_source,result.source);
+  assert.match(checked[0].final_source,/function getTotal/);
+  assert.equal(checked[1].edits[0].after,addition);
+});
+
+test('partial semantic review retains late details and targets the current function and its caller',async()=>{
+  const source='<main>old</main>\n'+'<!-- unrelated -->\n'.repeat(220)+
+    '<script>\nfunction computeBill(){return 0;}\n'+'// padding\n'.repeat(40)+'console.log(computeBill());\n</script>';
+  let proposals=0, reviews=0;
+  const result=await runWorkbench({...init,contextWindow:131072,maxTokens:180000,source,
+    mode:'edit',project_context:[],instruction:'Change the heading\nCompute the right bill\nUse ten'},{
+    request:async body=>{
+      if(body.response_format.json_schema.schema.properties.edits) {
+        const initial=++proposals===1;
+        if(!initial) {
+          const message=body.messages[1].content;
+          assert.match(message,/use ten here/);
+          assert.match(message,/224\|function computeBill/);
+          assert.match(message,/console.log\(computeBill/);
+          assert(!message.includes('1|<main>'));
+        }
+        const edit=initial ? {first:1,last:1,replacement:'<main>Bill</main>\n<hr>'} :
+          {first:224,last:224,replacement:'function computeBill(){return 10;}'};
+        return choice({content:JSON.stringify({edits:[edit],checks:[]})});
+      }
+      const initial=++reviews===1;
+      if(!initial) {
+        const review=JSON.parse(body.messages[1].content);
+        assert.match(review.updated_functions,/return 10/);
+        assert.match(review.remaining_issues,/use ten here/);
+        assert.equal(review.final_source,undefined);
+      }
+      return choice({content:JSON.stringify({valid:!initial,partial:initial,
+        why:initial?'computeBill: '+('detail '.repeat(80))+'use ten here':'ok'})});
+    },browserCheck:async()=>report()
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(proposals,2);
+  assert.match(result.source,/return 10/);
+});
+
+test('numeric-field review follows closures but not shadowed bindings or standard number methods',async()=>{
+  const js='function calc(x){ const get=()=>x.total.net; return (x.total*2)+get(); }';
+  const {findings}=await validateDocument(js,'js');
+  assert.equal(findings.length,1);
+  assert.equal(findings[0].kind,'mixed-numeric-field');
+  assert.match(findings[0].message,/x\.total\.net/);
+  const valid='function calc(x){const get=(x)=>x.total.net;return (x.total*2)+x.total.toFixed(1);}';
+  assert.deepEqual((await validateDocument(valid,'js')).findings,[]);
+});
+
+test('a conflicting continuation cannot overwrite or publish a recovered prefix',async()=>{
+  const source='<main>old</main>\n<p>0</p>';
+  const title={first:1,last:1,replacement:'<main>Results</main>'};
+  const checked=[];
+  let proposals=0;
+  const result=await runWorkbench({...init,contextWindow:131072,maxTokens:180000,source,
+    mode:'edit',project_context:[],instruction:'Rename heading to Results\nSet count to twelve\nKeep the layout'},{
+    request:async body=>{
+      if(body.tools) return choice({content:'No changes'});
+      if(++proposals===1) return choice({content:'{"edits":['+JSON.stringify(title)+',{"first":'},'length');
+      if(proposals===2) return choice({content:JSON.stringify({edits:[{...title,replacement:'<main>Other</main>'}],checks:[]})});
+      return choice({content:'{"edits":[],"checks":[]}'});
+    },browserCheck:async html=>{checked.push(html);return report();}
+  });
+  assert.equal(result.ok,false);
+  assert.equal(result.source,undefined);
+  assert.deepEqual(checked,[source]);
+  assert(proposals>=2);
+});
+
+test('tool fallback repairs the last unpublished broad draft rather than starting from the original',async()=>{
+  const source='<main>old</main>\n'+'<!-- spacer -->\n'.repeat(100)+'<script>let count=0;</script>';
+  let proposals=0,actions=0,reviewed=false;
+  const result=await runWorkbench({...init,contextWindow:32768,maxTokens:65536,source,
+    mode:'edit',project_context:[],instruction:'Rename heading to Results\nUse a live count\nStart it at ten'},{
+    request:async body=>{
+      if(body.tools){
+        const task=JSON.parse(body.messages.find(m=>m.role==='user').content);
+        assert.match(task.source_near_failure,/count=unknown4/);
+        actions++;
+        return tool('patch',{edits:[{old:'unknown4',replacement:'10'}]},actions);
+      }
+      if(body.response_format.json_schema.schema.properties.edits) {
+        proposals++;
+        const prompt=body.messages.at(-1).content;
+        if(proposals>1) assert(!prompt.includes('1|<main>'));
+        const edits=[{first:102,last:102,replacement:'<script>let count=unknown'+proposals+';</script>'}];
+        if(proposals===1) edits.unshift({first:1,last:1,replacement:'<main>Results</main>'});
+        return choice({content:JSON.stringify({edits,checks:[]})});
+      }
+      reviewed=true;
+      return choice({content:'{"valid":true,"partial":false,"why":"complete"}'});
+    },browserCheck:async()=>report()
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(proposals,4);
+  assert.equal(actions,1);
+  assert(reviewed);
+  assert.equal(result.source,source.replace('old','Results').replace('count=0','count=10'));
+});
 
 test('presentation edits do not replace behavior or exception checks',()=>{
   for (const goal of ['Melhore o visual', 'Polir a tipografia e a iluminação', 'Improve the layout and colors'])
@@ -63,6 +289,117 @@ test('presentation edit can patch directly, compare rendered styles and preserve
   assert.deepEqual(result.regression_checks,[{checks}]);
 });
 
+test('a grounded HTML proposal is tested against the original, reviewed and never accepted after a regression',async()=>{
+  const source=[
+    '<!doctype html><html><body><button id="save">Save</button>',
+    ...Array(45).fill('<!-- existing markup that must remain untouched -->'),
+    '<script>function calculate(){return 1;}</script></body></html>'
+  ].join('\n');
+  const checks=[{selector:'#save',assert:'text',value:'Confirm'}];
+  const edits=[{old:'>Save</button>',replacement:'>Confirm</button>'},{old:'return 1;',replacement:'return 2;'}];
+  for(const broken of [false,true]) {
+    let reviewed=false, before=false, after=false;
+    const result=await runWorkbench({...init,contextWindow:65536,maxTokens:65536,source,mode:'edit',
+      instruction:'Change Save to Confirm and calculate should return two',project_context:[]},{
+      request:async body=>{
+        if(body.tools) return choice({content:'No alternative.'});
+        if(body.messages[0].content.includes('Review the candidate regression test'))
+          return choice({content:'{"valid":true,"why":"Label is wrong."}'});
+        if(reviewsPatch(body)){
+          reviewed=true;
+          return choice({content:'{"valid":true,"why":"Both changes are present."}'});
+        }
+        assert.match(body.messages[1].content,/function calculate/);
+        return choice({content:JSON.stringify({checks,edits})});
+      },
+      browserCheck:async (page,options)=>{
+        if(!options.checks.length) return report();
+        if(page.includes('>Save</button>')){
+          before=true;
+          return report([],['#1 text #save: observed Save']);
+        }
+        after=true;
+        return broken?report(['startup failed']):report();
+      }
+    });
+    assert.ok(before && after);
+    assert.equal(reviewed,!broken);
+    assert.equal(result.ok,!broken,result.reason);
+    if(!broken)assert.equal(result.source,source.replace('>Save<','>Confirm<').replace('return 1','return 2'));
+    else assert.equal(result.source,undefined);
+  }
+});
+
+test('a passing DOM check for one change cannot publish a partial two-part edit',async()=>{
+  const source=['<!doctype html><html><body><button id="send">Send</button>',
+    ...Array(60).fill('<!-- preserve existing content between the controls -->'),
+    '<script>function compute(){return 1;}</script></body></html>'].join('\n');
+  const checks=[{selector:'#send svg',assert:'visible'}];
+  const first={old:'>Send</button>',replacement:'><svg><title>'+'Label '.repeat(320)+'</title></svg></button>'};
+  const second={old:'return 1;',replacement:'return 2;'};
+  for(const separator of [' and ','\n']) {
+  let proposals=0,reviews=0;
+  const instruction='Change send to an icon'+separator+'compute should return two';
+  const result=await runWorkbench({...init,contextWindow:65536,maxTokens:65536,source,mode:'edit',
+    instruction,project_context:[]},{
+    request:async body=>{
+      if(body.messages[0].content.includes('Review the candidate regression test'))
+        return choice({content:'{"valid":true,"why":"The icon is missing."}'});
+      const input=JSON.parse(body.messages[1].content);
+      if(reviewsPatch(body)){
+        assert.equal(input.goal,instruction);
+        assert.ok(body.response_format.json_schema.schema.required.includes('partial'));
+        if(!reviews) assert.equal(input.edits[0].after,first.replacement);
+        if(++reviews===1) return choice({content:'{"valid":false,"partial":true,"why":"Missing calculation."}'});
+        assert.equal(input.earlier_repairs[0].after,first.replacement);
+        return choice({content:'{"valid":true,"partial":false,"why":"Both done."}'});
+      }
+      proposals++;
+      if(separator==='\n') {
+        assert.equal(input.goal,instruction.split(separator)[proposals-1]);
+      } else if(proposals===2) {
+        assert.match(input.source,/<svg>/);
+        assert.match(input.review,/Missing calculation/);
+      }
+      return choice({content:JSON.stringify({checks,edits:[proposals===1?first:second]})});
+    },
+    browserCheck:async (page,options)=> options.checks.length && !page.includes('<svg>')
+      ? report([],['#1 visible #send svg: not found']) : report()
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(reviews,2);
+  assert.equal(proposals,2);
+  assert.equal(result.source,source.replace(first.old,first.replacement).replace(second.old,second.replacement));
+  }
+});
+
+test('keeps a checked partial draft for the next patch but does not publish it on its own',async()=>{
+  const source=html('document.querySelector("#go").onclick=()=>{};')
+    .replace('<html>','<html><head><style>button{color:red;background:white}</style></head>');
+  for(const complete of [false,true]) {
+    let review=0, patch=0;
+    const result=await runWorkbench({...init,source,mode:'edit',
+      instruction:'Change the button styling: blue text and a grey background.'},{
+      browserCheck:async()=>report(),
+      request:async body=>{
+        if(reviewsPatch(body)){
+          const evidence=JSON.parse(body.messages[1].content);
+          if(++review===1) return choice({content:'{"valid":false,"partial":true,"why":"Add the grey background."}'});
+          assert.deepEqual(evidence.earlier_repairs,[{before:'color:red',after:'color:blue'}]);
+          return choice({content:'{"valid":true,"partial":false,"why":"Both changes are present."}'});
+        }
+        if(++patch===1)return tool('patch',{edits:[{old:'color:red',replacement:'color:blue'}]},patch);
+        assert.ok(body.messages.some(m=>m.content?.includes?.('Working draft retained')));
+        return complete ? tool('patch',{edits:[{old:'background:white',replacement:'background:grey'}]},patch)
+          : choice({content:'No more edits.'});
+      }
+    });
+    assert.equal(result.ok,complete,result.reason);
+    if(complete)assert.match(result.source,/color:blue;background:grey/);
+    else assert.equal(result.source,undefined);
+  }
+});
+
 test('workspace edits are atomic, restricted to existing code, and resolve all anchors on the same revision',()=>{
   const files={'index.html':'<p id="summary">Old</p>','src/cost.js':'export const rate=3;','data.txt':'private'};
   const first={path:'src/cost.js',old:'rate=3',replacement:'rate=4'};
@@ -80,7 +417,7 @@ test('workspace edits are atomic, restricted to existing code, and resolve all a
 
 test('indexed imports and declarations use real source lines instead of matching comments',()=>{
   const text='<script type="module">\n// function unrelated(){}\nimport {fee} from "./money.js";\nfunction price(){return fee;}\n</script>\n<p id="price">0</p>';
-  assert.deepEqual(sourceIndex(text,'index.html'),{imports:['./money.js'],symbols:[{name:'price',line:4},{name:'#price',line:6}]});
+  assert.deepEqual(sourceIndex(text,'index.html'),{imports:['./money.js'],symbols:[{name:'price',line:4,endLine:4},{name:'#price',line:6}]});
   assert.deepEqual(sourceIndex('export interface Entry { id: number }','catalog.ts').symbols,[{name:'Entry',line:1}]);
 });
 
@@ -274,6 +611,31 @@ test('a reported undefined symbol gets source coordinates and preserves the auto
   assert.deepEqual(visits,['original','revised']);
 });
 
+for(const method of ['inspect_browser','set_test']) test(method+': a complete replay of the reported error is frozen before retrying the same patch',async()=>{
+  const source='<button id="open">Open</button><button id="go">Go</button><script>function run(){return missingRate(2)}</script>';
+  const steps=['#open','#go'].map(selector=>({selector,action:'click'}));
+  steps.push({selector:'#go',assert:'contains',value:'Go'});
+  let turn=0,replayed=false,reviewed=false;
+  const result=await runWorkbench({...init,source,mode:'edit',project_context:[],instruction:'ReferenceError: missingRate is not defined'},{
+    request:async body=>{
+      if(reviewsPatch(body)) { reviewed=true; return choice({content:'{"valid":true}'}); }
+      turn++;
+      if(turn===2)return tool(method,{checks:steps,...(method==='set_test'?
+        {assertions:[{path:'unknown.actor.x',op:'finite'}]}:{})},turn);
+      return tool('patch',{edits:[{old:'missingRate(2)',replacement:'2 * 3'}]},turn);
+    },
+    browserCheck:async(page,{checks})=>{
+      if(!checks.length)return report();
+      assert.deepEqual(checks,steps);
+      if(page!==source)replayed=true;
+      return {...report(page===source?['missingRate is not defined']:[]),interactions:['#1 click #open','#2 click #go']};
+    }
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert(replayed && reviewed);
+  assert.deepEqual(result.regression_checks[0].checks,steps);
+});
+
 test('a reproduced exception redirects excessive browsing to a patch instead of rebuilding the test',async()=>{
   const source=html('const output=document.querySelector("#go");\noutput.onclick=()=>{reading=42;output.textContent=reading;};');
   let inspected=0;
@@ -293,6 +655,24 @@ test('a reproduced exception redirects excessive browsing to a patch instead of 
   assert.equal(result.ok,true,result.reason);
   assert.equal(inspected,4);
   assert.match(result.source,/const reading=42/);
+});
+
+test('an error with prose appended freezes a keyboard replay that reproduced the exception',async()=>{
+  const source=html('let schema={};\nfor (const item of schema.children) console.log(item);');
+  const calls=[];
+  const result=await runWorkbench({...init,source,mode:'edit',project_context:[],
+    instruction:'Deu o erro Uncaught TypeError: schema.children is not iterable, corrija'},{
+    request:async body=>reviewsPatch(body)?choice({content:'{"valid":true}'})
+      :tool('patch',{edits:[{old:'schema={}',replacement:'schema={children:[]}'}]},1),
+    browserCheck:async (page,options)=>{
+      calls.push(options);
+      return page===source ? {...report(['schema.children is not iterable']),
+        smokeLaunchKey:'Enter',interactions:['#1 hold body']} : report();
+    }
+  });
+  assert.equal(result.ok,true,result.reason);
+  assert.equal(calls[0].smokeStart,true);
+  assert.deepEqual(calls[1].checks,[{selector:'body',action:'hold',value:'Enter',durationMs:650}]);
 });
 
 test('a stalled startup with a growing loop accepts only a browser-confirmed revision',async()=>{
@@ -342,7 +722,49 @@ test('a repaired startup preserves the first interaction and reviews newly expos
   assert.match(result.source,/Ready/);
 });
 
-test('review of clean generated HTML does not call the model or rewrite the answer',async()=>{
+test('request review tests a runnable but wrong answer, repairs it and reruns the same assertion',async()=>{
+  const source=html('document.querySelector("#go").onclick=e=>e.target.textContent="Waiting";');
+  const checks=[{selector:'#go',action:'click'},{selector:'#go',assert:'text',value:'Done'}];
+  const pages=[];
+  let audits=0,patches=0;
+  const result=await runWorkbench({...init,source,mode:'review',verify_request:true,instruction:'Show Done after a click.'},{
+    request:async body=>{
+      if(body.response_format?.type==='json_object'){
+        audits++;
+        const data=JSON.parse(body.messages[1].content);
+        assert.equal(data.goal,'Show Done after a click.');
+        return choice({content:JSON.stringify({issue:data.source.includes('Waiting')?'Wrong label':'',evidence:'"Waiting"',checks})});
+      }
+      patches++;
+      return tool('patch',{edits:[{old:'"Waiting"',replacement:'"Done"'}]},1);
+    },
+    browserCheck:async (page,opts)=>{
+      if(!opts.checks.some(c=>c.assert)) return report();
+      assert.deepEqual(opts.checks,checks);
+      pages.push(page);
+      return report([],page===source?['#2 text expected Done']:[]);
+    }
+  });
+  assert.equal(result.source,source.replace('Waiting','Done'),result.reason);
+  assert.deepEqual(pages,[source,result.source]);
+  assert.equal(audits,2);
+  assert.equal(patches,1);
+});
+
+test('an ungrounded reviewer complaint never triggers an edit',async()=>{
+  const source=html('document.querySelector("#go").onclick=e=>e.target.textContent="Done";');
+  let calls=0;
+  const result=await runWorkbench({...init,source,mode:'review',verify_request:true,instruction:'Show Done after a click.'},{
+    request:async ()=>{
+      calls++;
+      return choice({content:JSON.stringify({issue:'Wrong label',evidence:'not in the source',checks:[]})});
+    }, browserCheck:async()=>report()
+  });
+  assert.equal(calls,1);
+  assert.deepEqual(result,{ok:true,source});
+});
+
+test('standalone smoke checks without a request audit do not rewrite the answer',async()=>{
   const source=html('document.querySelector("#go").onclick=e=>e.target.textContent="Done";');
   const result=await runWorkbench({...init,source,mode:'review',instruction:'Make a button that says Done after a click.'},{
     request: async ()=>assert.fail('The draft already exists and passes smoke checks'),
@@ -477,7 +899,7 @@ test('recovery review reuses the behavior check witnessed on a failed edit',asyn
   assert.deepEqual(recovered,{ok:true,source:draft});
 });
 
-test('fallback gives follow-up context to the planner and applies a verified edit to the full file',async()=>{
+for(const combined of [false,true]) test('fallback checks the full edit with '+(combined?'combined':'separate')+' actions and assertions',async()=>{
   const source=html('document.querySelector("#go").onclick=e=>e.target.textContent="before";');
   const guidance='Use the existing callback: e.target.textContent="after";';
   const checks=[{selector:'#go',action:'click'},{selector:'body',action:'escape'},
@@ -492,7 +914,8 @@ test('fallback gives follow-up context to the planner and applies a verified edi
         return choice({content:'{"valid":true}'});
       }
       assert.ok(body.messages.some(m=>m.role==='user' && m.content.includes('proposed_changes')));
-      return observed<2 ? tool('set_test',{checks},1) : tool('patch',{edits:[{old:'"before"',replacement:'"after"'}]},2);
+      const proposed=combined ? [...checks.slice(0,2),{...checks[2],...checks[3]}] : checks;
+      return observed<2 ? tool('set_test',{checks:proposed},1) : tool('patch',{edits:[{old:'"before"',replacement:'"after"'}]},2);
     },
     browserCheck:async(page,opts)=>{
       observed++;
@@ -630,7 +1053,7 @@ test('optional font substitution is limited to the offline test copy',()=>{
     '<link rel="stylesheet" href="https://example.com/app.css">');
 });
 
-test('follow-up tests reject false witnesses and allow a fourth distinct revision',async()=>{
+test('follow-up tests reject false witnesses and allow nine distinct revisions',async()=>{
   const source=html('document.querySelector("#go").onclick=e=>e.target.textContent="first";');
   let attempt=0, planning=0;
   const result=await runWorkbench({...init,source,mode:'edit',project_context:[{role:'user',text:'Create one button.'}],
@@ -646,14 +1069,14 @@ test('follow-up tests reject false witnesses and allow a fourth distinct revisio
       }
       const old=attempt===0?'first':'attempt'+attempt;
       attempt++;
-      return tool('patch',{edits:[{old:'"'+old+'"', replacement:attempt===4?'"confirmed"':'"attempt'+attempt+'"'}]},attempt+10);
+      return tool('patch',{edits:[{old:'"'+old+'"', replacement:attempt===9?'"confirmed"':'"attempt'+attempt+'"'}]},attempt+10);
     },
     browserCheck:async (page,{checks})=>report([],checks.some(c=>c.assert && !page.includes('"confirmed"'))
       ? [`#2 ${checks[1].assert} #go: observed wrong result`] : [])
   });
   assert.equal(result.ok,true,result.reason);
   assert.equal(planning,2);
-  assert.equal(attempt,4);
+  assert.equal(attempt,9);
   assert.match(result.source,/confirmed/);
 });
 

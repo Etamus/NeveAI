@@ -18,6 +18,8 @@ QWEN_GUARD = "{%- if reasoning_effort is not none and reasoning_effort not in ('
 BONSAI_GUARD = ("{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}"
                 "{%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}")
 MESSAGES = [{"role": "user", "content": "Teste"}]
+GLIMMER_GUARD = ("{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}"
+                 "Reasoning strength: {{ reasoning_effort_map[reasoning_effort] }} <|start|>assistant to=self")
 GLM_GUARD = "[gMASK]<sop>{%- set effective_reasoning_effort = reasoning_effort if reasoning_effort is defined and reasoning_effort in ['low', 'high'] else 'max' -%}"
 MISTRAL_GUARD = "{%- if reasoning_effort not in ['none', 'high'] %}[MODEL_SETTINGS]{}[/MODEL_SETTINGS]"
 
@@ -51,6 +53,7 @@ def router():
 @pytest.mark.parametrize("guard,expected", [
     ("enable_thinking " + QWEN_GUARD, "qwen4_effort"), ("enable_thinking " + BONSAI_GUARD, "bonsai_effort"),
     (GLM_GUARD, "glm_effort"), (MISTRAL_GUARD, "mistral_effort"),
+    (GLIMMER_GUARD, "glimmer_effort"),
 ])
 def test_native_request(router, mode, extended, extra, maximum, budget, options, stream, guard, expected):
     control = router["_detect_reasoning_control"]("renamed.gguf", {"chat_template": guard})
@@ -63,6 +66,11 @@ def test_native_request(router, mode, extended, extra, maximum, budget, options,
         budget, options = 1024, {"reasoning_effort": "low"}
     if expected == "glm_effort" and (extra or maximum):
         options = {"reasoning_effort": "max"}
+    if expected == "glimmer_effort":
+        if mode == "quick":
+            budget, options = 1024, {"reasoning_effort": "low"}
+        elif not extended:
+            options = {"reasoning_effort": "medium"}
     quick, limit, effort = router["_resolve_reasoning_settings"](control, mode, extended, extra, maximum)
     client = Mock(get=AsyncMock(return_value=Mock(status_code=200)),
                   post=AsyncMock(return_value=Mock(status_code=200, json=lambda: {})))
@@ -155,7 +163,7 @@ def test_five_efforts_and_budgets(router, control, efforts, instant):
 def test_reserved_context_limits_budget_not_effort(router, context, limits):
     resolve = router["_resolve_reasoning_settings"]
     levels = [(True, False, False), (True, True, False), (True, False, True)]
-    for model in ("qwen4_effort", "bonsai_effort", "inkling_effort", "glm_effort", "mistral_effort", "effort", "budget", "toggle"):
+    for model in ("qwen4_effort", "bonsai_effort", "inkling_effort", "glm_effort", "mistral_effort", "glimmer_effort", "effort", "budget", "toggle"):
         for level, budget in zip(levels, limits):
             baseline = resolve(model, "reasoning", *level)
             assert resolve(model, "reasoning", *level, reserved_context=context) == (baseline[0], budget, baseline[2])
@@ -163,7 +171,8 @@ def test_reserved_context_limits_budget_not_effort(router, context, limits):
             assert resolve(model, mode, False, reserved_context=context) == resolve(model, mode, False)
 
 
-@pytest.mark.parametrize("pattern,qwen", [("Qwen4*00001-of-*.gguf", True), ("Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf", False)])
+@pytest.mark.parametrize("pattern,qwen", [("Qwen4*00001-of-*.gguf", True), ("Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf", False),
+                                         ("Muse-Glimmer-1.5-*.gguf", None)])
 def test_installed_templates(router, pattern, qwen):
     from jinja2 import TemplateError
     from transformers.utils.chat_template_utils import _compile_jinja_template
@@ -178,6 +187,17 @@ def test_installed_templates(router, pattern, qwen):
     offset = header.index(marker) + len(marker)
     size, = struct.unpack_from("<Q", header, offset)
     template = header[offset + 8:offset + 8 + size].decode()
+    if qwen is None:
+        control = router["_detect_reasoning_control"]("renamed.gguf", {"chat_template": template})
+        assert control == "glimmer_effort"
+        render = _compile_jinja_template(template).render
+        for level, strength in enumerate([8, 32, 256, 512, 512]):
+            off, _, effort = router["_resolve_reasoning_settings"](
+                control, "quick" if level == 0 else "reasoning", level >= 2, level == 3, level == 4)
+            assert not off
+            prompt = render(messages=MESSAGES, add_generation_prompt=True, reasoning_effort=effort)
+            assert f"Reasoning strength: {strength}." in prompt
+        return
     assert router["_detect_reasoning_control"](model.name, {"chat_template": template}) == ("qwen4_effort" if qwen else "bonsai_effort")
     render = _compile_jinja_template(template).render
     prompts = [render(messages=MESSAGES, add_generation_prompt=True, reasoning_effort=effort)

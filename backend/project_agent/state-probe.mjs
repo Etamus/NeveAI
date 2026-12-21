@@ -36,6 +36,12 @@ export function stateProbe(html, setup, assertions) {
       if(x.view.library!==undefined) roots.add(pathOf(x.view.library)[0]);
     }
   }
+  const offset=scriptEnd(html,roots);
+  if(offset===undefined) throw Error('State probe variables must be declared in the same inline script.');
+  return insertProbe(html,offset,roots,setup,assertions);
+}
+
+function scriptEnd(html,roots,inspect) {
   const todo=[parseHTML(html,{sourceCodeLocationInfo:true})];
   let offset;
   while(todo.length && offset===undefined) {
@@ -48,9 +54,143 @@ export function stateProbe(html, setup, assertions) {
     catch { continue; }
     const declared=new Set(body.flatMap(s=>s.type==='VariableDeclaration'?s.declarations.map(d=>d.id.name):
       s.type==='ImportDeclaration'?s.specifiers.map(d=>d.local.name):[]));
-    if([...roots].every(name=>declared.has(name))) offset=end;
+    if([...roots].every(name=>declared.has(name))) {
+      offset=end;
+      inspect?.(body,node.sourceCodeLocation.startTag.endOffset);
+    }
   }
-  if(offset===undefined) throw Error('State probe variables must be declared in the same inline script.');
+  return offset;
+}
+
+// Capture the transform at the boundary between a factory and its caller.
+// Only instrument standalone declarations in the disposable test document.
+function factoryCalls(body,start) {
+  const calls=[], pending=[...body];
+  while(pending.length && calls.length<256) {
+    const node=pending.pop();
+    if(node.type==='VariableDeclaration' && node.declarations.length===1) {
+      const {id,init}=node.declarations[0];
+      if(id.type==='Identifier' && init?.type==='CallExpression' && init.callee.type==='Identifier' &&
+          /^[\w$]{1,80}$/.test(init.callee.name) && /^[\w$]{1,80}$/.test(id.name))
+        calls.push({start:start+init.start,end:start+init.end,name:init.callee.name});
+    }
+    for(const [key,value] of Object.entries(node)) {
+      if(key==='loc') continue;
+      if(Array.isArray(value)) { for(const child of value) if(child?.type) pending.push(child); }
+      else if(value?.type) pending.push(value);
+    }
+  }
+  return calls;
+}
+
+// Keep these measurements separate from the original code and from model-written tests.
+export function placements(observations) {
+  if(!Array.isArray(observations?.instances)) return [];
+  return observations.instances.slice(0,128).filter(row=>Array.isArray(row) && row.length===13 &&
+    typeof row[0]==='string' && /^[\w$]{1,80}$/.test(row[0]) && row.slice(1).every(Number.isFinite))
+    .map(([factory,...v])=>({factory,initial:v.slice(0,3),placed:v.slice(3,6),world:v.slice(6,9),mesh:v.slice(9)}));
+}
+
+export function resetPlacements(observations) {
+  return placements(observations).filter(p=>p.initial.some((v,i)=>v!==0 && p.placed[i]===0));
+}
+
+// Compare multiple instances, not just the first object of a given shape.
+export function placementReport(before,observations,factory) {
+  const original=before.filter(p=>p.factory===factory);
+  const after=placements(observations).filter(p=>p.factory===factory);
+  if(!original.length || after.length<original.length) return {after,passed:false};
+  // A wrapper may keep its original pivot while its geometry moves. Check
+  // the first mesh in world space, not the wrapper or a material change.
+  const unchanged=original.some(p=>after.some(q=>p.mesh.every((v,i)=>v===q.mesh[i])));
+  const stillReset=original.some(p=>after.some(q=>p.initial.some((v,i)=>v!==0 && p.placed[i]===0 &&
+    q.initial[i]===v && q.placed[i]===0 && q.mesh[i]===p.mesh[i] && q.world[i]===p.world[i])));
+  return {after,passed:!unchanged && !stillReset};
+}
+
+export function sceneProbe(html,scene) {
+  if(!scene || !/^[A-Za-z_$][\w$]{0,79}$/.test(scene) || blocked.has(scene))return html;
+  let calls=[],begin;
+  const offset=scriptEnd(html,[scene],(body,start)=>{
+    begin=start;
+    if(!html.includes('__nevePlaced')) calls=factoryCalls(body,start);
+  });
+  if(offset===undefined)return html;
+  const inserts=calls.flatMap(c=>[[c.start,'__nevePlaced("'+c.name+'",'],[c.end,')']]);
+  let script='',last=begin;
+  for(const [pos,code] of inserts.sort((a,b)=>a[0]-b[0])) {
+    script+=html.slice(last,pos)+code;
+    last=pos;
+  }
+  script+=html.slice(last,offset);
+  // Hoisting preserves imports and directive prologues. Never inspect arbitrary
+  // getters on unrelated values returned by helpers.
+  const tracker=calls.length?`
+function __nevePlaced(name,o) {
+  try {
+    if(o && typeof o==='object' && Object.getOwnPropertyDescriptor(o,'isObject3D')?.value===true) {
+      const list=__nevePlaced.items??=new Map();
+      if(!list.has(name) && list.size<64)list.set(name,[]);
+      const samples=list.get(name);
+      if(samples?.length<12)samples.push([name,o,o.position.toArray()]);
+    }
+  } catch {}
+  return o;
+}
+`:'';
+  const probe=`
+;((getScene)=>requestAnimationFrame(()=>requestAnimationFrame(()=>{try{
+  const root=getScene();
+  if(!root?.isScene)return;
+  ${tracker?`
+  const instances=[];
+  for(const [name,o,initial] of Array.from(__nevePlaced.items?.values()||[]).flat()) {
+    let parent=o;
+    for(let i=0;i<64 && parent && parent!==root;i++)parent=parent.parent;
+    if(parent!==root)continue;
+    const mesh=o.isMesh?o:o.getObjectByProperty('isMesh',true);
+    if(!mesh)continue;
+    const values=[...initial,...o.position.toArray(),...o.matrixWorld.elements.slice(12,15),...mesh.matrixWorld.elements.slice(12,15)];
+    instances.push([name,...values.map(x=>Math.round(x*1000)/1000)]);
+  }
+  instances.sort((a,b)=>Number(b.slice(1,4).some((v,i)=>v && !b[i+4]))-Number(a.slice(1,4).some((v,i)=>v && !a[i+4])));
+  instances.length=Math.min(instances.length,128);
+  document.documentElement.dataset.neveInstances=JSON.stringify(instances);`:''}
+  const pending=[root], groups=[];
+  for(let n=0;n<3000 && pending.length && groups.length<180;n++){
+    const obj=pending.pop();
+    for(const child of obj.children.slice(0,500))if(child.children.length)pending.push(child);
+    if(!obj.isGroup || !obj.children.length)continue;
+    const shape=obj.children.slice(0,6).map(c=>String(c.geometry?.type||c.type).slice(0,32)).join(',');
+    const xyz=o=>Array.from(o.matrixWorld.elements).slice(12,15).map(x=>Math.round(x*1000)/1000);
+    groups.push([shape,obj.children.length,...xyz(obj),...xyz(obj.parent),obj.visible===true]);
+  }
+  document.documentElement.dataset.neveGroups=JSON.stringify(groups);
+}catch{}})))(()=>${scene});
+`;
+  return html.slice(0,begin)+script+tracker+probe+html.slice(offset);
+}
+
+export function sceneChanges(original,candidate) {
+  if(!Array.isArray(original) || !Array.isArray(candidate))return [];
+  const valid=g=>Array.isArray(g) && g.length===9 && typeof g[0]==='string' &&
+    /^[a-zA-Z0-9_,]{1,200}$/.test(g[0]) && g.slice(1,8).every(Number.isFinite) && typeof g[8]==='boolean';
+  const remaining=original.slice(0,180).filter(valid);
+  const changed=[];
+  for(const g of candidate.slice(0,180).filter(valid)) {
+    const i=remaining.findIndex(old=>old.every((v,j)=>v===g[j]));
+    if(i>=0)remaining.splice(i,1);
+    else changed.push(g);
+  }
+  const distance=({before,after})=>Math.hypot(...before.map((v,i)=>v-after[i]));
+  return changed.flatMap(g=>{
+    const match=remaining.filter(o=>o[0]===g[0] && o[1]===g[1]);
+    if(match.length!==1 || changed.some(o=>o!==g && o[0]===g[0] && o[1]===g[1]))return [];
+    return [{geometry:g[0],before:match[0].slice(2,5),after:g.slice(2,5),parent_world:g.slice(5,8),visible_flag:g[8]}];
+  }).sort((a,b)=>distance(b)-distance(a)).slice(0,12);
+}
+
+function insertProbe(html,offset,roots,setup,assertions) {
   const enc=x=>JSON.stringify(x).replaceAll('<','\\u003c');
   const visual=assertions.some(a=>a.op==='rendered');
   const rootValues=[...roots].map(root=>'['+enc(root)+',()=>'+root+']');

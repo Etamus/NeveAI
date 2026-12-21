@@ -7,6 +7,7 @@
 	import { createStreamingMarkdownScheduler } from '$lib/utils/marked/streaming-parser';
 	import { prepareStreamingMarkdown, stabilizeStreamingBlocks } from '$lib/utils/marked/streaming-display';
 	import { changesVisibleStructure } from '$lib/utils/marked/streaming-structure';
+	import { appendUnfencedHtmlDocuments, leadingUnfencedHtmlDocuments } from '$lib/utils/marked/unfenced-html';
 
 	import MarkdownTokens from './Markdown/MarkdownTokens.svelte';
 
@@ -17,6 +18,7 @@
 	export let model = null;
 	export let save = false;
 	export let preview = false;
+	export let recoverHtmlDocument = false;
 
 	export let paragraphTag = 'p';
 	export let editCodeBlock = false;
@@ -34,6 +36,8 @@
 
 	let tokens = [];
 	let parse = createChatMarkdownParser();
+	let parseSuffix = createChatMarkdownParser();
+	let completeHtml = [];
 	let context = [];
 	let snapshot = '';
 	let modelName;
@@ -44,9 +48,17 @@
 	const paintContext = { suppress: false };
 	setContext('streaming-text-paint', paintContext);
 	const scheduler = createStreamingMarkdownScheduler(() => {
-		const processed = replaceTokens(processResponseContent(snapshot), modelName, userName);
+		const html = recoverHtmlDocument ? leadingUnfencedHtmlDocuments(snapshot, completeHtml) : null;
+		const documents = html?.documents ?? [];
+		completeHtml = documents.filter(document => document.complete).map(document => document.code);
+		const processed = replaceTokens(processResponseContent(documents.length ? html.prefix : snapshot), modelName, userName);
 		const parsed = parse(repairActive ? prepareStreamingMarkdown(processed) : processed, repairActive);
-		const next = repairActive ? stabilizeStreamingBlocks(parsed, snapshot) : parsed;
+		const suffix = documents.length && html.suffix.trim() ? replaceTokens(processResponseContent(html.suffix), modelName, userName) : '';
+		const trailing = suffix ? parseSuffix(repairActive ? prepareStreamingMarkdown(suffix) : suffix, repairActive) : undefined;
+		const next = documents.length
+			? appendUnfencedHtmlDocuments(parsed, documents,
+				trailing && repairActive ? stabilizeStreamingBlocks(trailing, suffix) : trailing)
+			: repairActive ? stabilizeStreamingBlocks(parsed, snapshot) : parsed;
 		paintContext.suppress = repairActive && changesVisibleStructure(tokens, next);
 		tokens = next;
 	});
@@ -56,6 +68,8 @@
 		const changedContext = changedId || context[1] !== nextModelName || context[2] !== nextUserName;
 		if (changedId) {
 			parse = createChatMarkdownParser();
+			parseSuffix = createChatMarkdownParser();
+			completeHtml = [];
 			completedSnapshot = null;
 		}
 		context = [messageId, nextModelName, nextUserName];

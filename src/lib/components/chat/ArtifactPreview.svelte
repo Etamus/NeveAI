@@ -58,6 +58,7 @@
 		channel.port1.onmessage = ({ data }) => {
 			if (!mounted || connection !== channel || session !== source.id) return;
 			if (data.type === 'preview-pointerdown' && active) dispatch('interact');
+			if (data.type === 'painted') painted = true;
 			if (data.type === 'applied') { painted = true; schedulePoster(); }
 			if (data.type === 'poster' && data.stamp === posterStamp && artifact === posterTarget && typeof data.html === 'string' && data.html.length < 650_000) {
 				const svg = artifactPoster({...artifact, content:data.html});

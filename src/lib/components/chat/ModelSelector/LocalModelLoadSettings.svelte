@@ -209,7 +209,7 @@
 		</div>
 		{#if $config?.features?.enable_code_workbench !== false}
 			<div class="setting-row flex min-h-[36px] w-full items-center justify-between gap-3 py-0">
-				<Tooltip content={$i18n.t('Coordinates code review and editing for programming tasks.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
+				<Tooltip content={$i18n.t('Reviews generated code and fixes errors before delivery.')} className="inline-flex min-w-0" touch={false} tippyOptions={helpTooltip}>
 					<span id="load-setting-workbench-label" class={labelClass}>{$i18n.t('Code orchestration')}</span>
 				</Tooltip>
 				<div class="shrink-0"><Switch id="load-setting-workbench" ariaLabelledbyId="load-setting-workbench-label" state={$codeWorkbench} on:change={(e) => setCodeWorkbench(e.detail)} /></div>

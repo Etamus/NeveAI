@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {chromium} from '../logs/ui-image-26/node_modules/playwright/index.mjs';
+import {chromium} from 'playwright';
 import {installMobileOfflineApi} from './fixtures/mobile-offline-api.mjs';
 import {createServer} from 'node:http';
 import sirv from 'sirv';
@@ -25,6 +25,9 @@ try{
  const openHub=async()=>{await p.getByRole('button',{name:/^Modelos$/}).first().click();await p.getByRole('button',{name:/^Baixar modelos$/i}).click();};
  await p.goto('http://127.0.0.1:'+server.address().port);await openHub();
  for (const attr of ['data-catalog-model','data-hf-repo']) await p.locator('['+attr+'] [data-download-status]').filter({hasText:'Instalado'}).waitFor();
+ const statusGap = selector => p.locator(selector).first().evaluate(card =>
+  card.querySelector('button').getBoundingClientRect().left - card.querySelector('[data-download-status]').getBoundingClientRect().right);
+ assert(Math.abs(await statusGap('[data-catalog-model]') - await statusGap('[data-hf-repo]')) < 1);
  for(const [i,repo] of [neve,hf].entries()){
  const card=i?p.locator('[data-hf-repo]').first():p.locator('[data-catalog-model]').first();
  if(!i)assert.match(await card.innerText(),/Instalado/);

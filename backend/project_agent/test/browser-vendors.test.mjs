@@ -6,10 +6,33 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { resolveBrowserVendor } from '../browser-vendors.mjs';
+import { localBrowserModuleUrl, readBrowserModule, resolveBrowserVendor } from '../browser-vendors.mjs';
+import { offlinePreview } from '../offline-preview.mjs';
 
 const cdnjs = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('pinned ESM imports rewrite without enabling arbitrary or non-canonical resources', () => {
+	const root = 'https://cdn.jsdelivr.net/npm/three@0.160.0/';
+	const main = localBrowserModuleUrl(root + 'build/three.module.js');
+	const addons = localBrowserModuleUrl(root + 'examples/jsm/');
+	assert.match(readBrowserModule(main), /REVISION = '160'/);
+	assert.match(readBrowserModule(addons + 'controls/OrbitControls.js'), /class OrbitControls/);
+	for (const value of [root + 'build/three.module.js?v=1', root + 'examples/jsm/../../build/three.module.js',
+		root + 'examples/jsm/%2e%2e/library.js', root.replace('0.160.0','latest') + 'build/three.module.js',
+		root.replace('cdn.jsdelivr.net','cdn.jsdelivr.net.invalid') + 'build/three.module.js']) {
+		assert.equal(localBrowserModuleUrl(value), null);
+	}
+	assert.equal(readBrowserModule(addons + '../../package.json'), undefined);
+	assert.equal(readBrowserModule(addons + 'missing.js'), undefined);
+	const source = '<script type="importmap">{\n"imports":{"three":"' + root + 'build/three.module.js",\n'
+		+ '"three/addons/":"' + root + 'examples/jsm/", "other":"https://invalid.example/main.js"}}\n</script>';
+	const {html} = offlinePreview(source, {});
+	assert.ok(html.includes(main));
+	assert.ok(html.includes(addons));
+	assert.ok(html.includes('https://invalid.example/main.js'));
+	assert.equal(source.split('\n').length, html.split('\n').length);
+});
 
 test('exact URLs return the official classic build, not an ES module or shim', async () => {
 	for (const url of [cdnjs, 'https://unpkg.com/three@0.128.0/build/three.min.js',

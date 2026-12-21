@@ -791,6 +791,7 @@
 	"Project interrupted.": "Project interrupted.",
 	"The temperature of the model. Increasing the temperature will make the model answer more creatively.": "",
 	"Theme": "",
+	"Thinking": "Thinking",
 	"Thinking...": "",
 	"Preparing explanation...": "Preparing explanation...",
 	"Explanation complete": "Explanation complete",

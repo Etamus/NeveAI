@@ -47,9 +47,18 @@ def failure(exc):
 
 
 @router.get('/search')
-async def search_models(query: str = Query('', max_length=200), cursor: str | None = Query(None, max_length=4000), user=Depends(get_verified_user)):
+async def search_models(query: str = Query('', max_length=200), cursor: str | None = Query(None, max_length=4000),
+                        user=Depends(get_verified_user), sort: str = 'downloads'):
     try:
-        return await hf_catalog.search(query, cursor)
+        return await hf_catalog.search(query, cursor, sort)
+    except (ValueError, httpx.HTTPError) as exc:
+        raise failure(exc)
+
+
+@router.get('/curated-stats')
+async def curated_stats(user=Depends(get_verified_user)):
+    try:
+        return await hf_catalog.curated_stats()
     except (ValueError, httpx.HTTPError) as exc:
         raise failure(exc)
 

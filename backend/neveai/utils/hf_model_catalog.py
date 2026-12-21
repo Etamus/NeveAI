@@ -303,7 +303,18 @@ class HuggingFaceCatalog:
             raise ValueError('Paginacao externa recusada.')
         return parse_qs(parsed.query).get('cursor', [None])[0]
 
-    async def search(self, query='', cursor=None):
+    async def curated_stats(self):
+        async def load():
+            rows, _ = await self.request('/api/models', {'author': 'NeveAI', 'limit': '100',
+                'expand': ['createdAt', 'downloads', 'private']})
+            return {row['id']: {'downloads': row.get('downloads', 0), 'created': row.get('createdAt')}
+                    for row in rows if row.get('id') and not row.get('private')}
+        return await self.cached(('curated-stats',), load)
+
+    async def search(self, query='', cursor=None, sort='downloads'):
+        sort_fields = {'name': 'id', 'recent': 'createdAt', 'downloads': 'downloads'}
+        if sort not in sort_fields:
+            raise ValueError('Ordenação inválida.')
         if len(query) > 200 or cursor and len(cursor) > 4000:
             raise ValueError('Pesquisa muito longa.')
         async def load():
@@ -315,7 +326,8 @@ class HuggingFaceCatalog:
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code != 404:
                         raise
-            params = {'filter': 'gguf', 'pipeline_tag': 'text-generation', 'sort': 'downloads', 'direction': '-1', 'limit': '24'}
+            params = {'filter': 'gguf', 'pipeline_tag': 'text-generation', 'sort': sort_fields[sort],
+                      'direction': '1' if sort == 'name' else '-1', 'limit': '24'}
             if query.strip():
                 params['search'] = query.strip()
             if cursor:
@@ -325,7 +337,7 @@ class HuggingFaceCatalog:
                                 'likes': row.get('likes', 0), 'gated': bool(row.get('gated'))}
                                for row in data if isinstance(row, dict) and not row.get('private')],
                     'next_cursor': self.cursor(next_url)}
-        return await self.cached(('search', query.strip(), cursor), load)
+        return await self.cached(('search', query.strip(), cursor, sort), load)
 
     async def files(self, repo):
         validate_repo(repo)

@@ -1,3 +1,11 @@
+export function releaseExcerpt(notes: string) {
+	const lines = notes.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
+		.map(line => line.trim()).filter(line => !/^#{1,6}\s|^!\[/.test(line))
+		.map(line => line.replace(/<[^>]+>/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+			.replace(/https?:\/\/\S+/g, '').replace(/^[-+*•\s]+/, '').replace(/[*~`]/g, '').trim());
+	return lines.find(line => line.length > 3 && !line.endsWith(':'))?.slice(0, 240) ?? '';
+}
+
 import { interfaceNotificationsEnabled } from './toastPreferences';
 type UpdateNotificationSettings =
 	{ showUpdateToast?: boolean; enableInterfaceNotifications?: boolean } | null | undefined;

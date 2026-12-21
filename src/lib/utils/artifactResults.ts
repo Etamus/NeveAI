@@ -1,6 +1,6 @@
 import { getCodeBlockContents, createMessagesList } from '$lib/utils';
 import { isProjectAgentTurn, ownedArtifactEdit } from './chatIntegration';
-import { explicitEditFilename, maxEditFileBytes, previewEditTarget, type ArtifactEditTarget } from './artifactEditRequest';
+import { previewEditTarget, type ArtifactEditTarget } from './artifactEditRequest';
 import { artifactFiles, artifactEntry, normalizeArtifactPath, visibleArtifactSource, type ArtifactFile } from './artifacts/project';
 
 export type ArtifactResult = {
@@ -123,43 +123,6 @@ export function savedArtifactChoices(history: any, loaded: ReadonlySet<string>) 
 
 export const artifactFormat = (item: ArtifactResult) => item.type === 'svg' ? 'SVG' : 'HTML';
 
-function incompleteCodingRecovery(reply: any) {
-	return reply.statusHistory?.some((status: any) => status.action === 'artifact_edit' && (
-		status.coding_phase === 'incomplete_recovery' ||
-		// Older conversations only stored a localized description.
-		status.description === 'A resposta n\u00e3o trouxe uma vers\u00e3o completa do arquivo para verificar.' ||
-		status.description === 'The answer did not include a complete version of the file to verify.'
-	));
-}
-
-export function latestCodingRevision(history: any, parentId: string | null) {
-	if (!parentId) return null;
-	const branch = createMessagesList(history, parentId);
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const reply = branch[i];
-		if (reply.role !== 'assistant' || reply.done === false || reply.error) continue;
-		const saved = reply.files?.findLast((file: any) => file.generated && file.source === 'artifact-edit' &&
-			typeof file.id === 'string' && explicitEditFilename(file.name) && !(file.size > maxEditFileBytes));
-		if (saved) return {name:saved.name, file_id:saved.id, message_id:reply.id};
-		if (incompleteCodingRecovery(reply)) continue;
-		const item = messageArtifacts(history, reply).findLast(a => explicitEditFilename(previewEditTarget(a, reply.id).name));
-		if (item) {
-			const target = previewEditTarget(item, reply.id);
-			if (new Blob([target.source]).size <= maxEditFileBytes) return {
-				...target,
-				...editPreviewContext(history, { parentId, artifact_edit_preview_id:item.id }, target)
-			};
-		}
-		const code = getCodeBlockContents(String(reply.content || '')).codeBlocks.findLast(b =>
-			/^(?:javascript|js|mjs|cjs|jsx|typescript|ts|tsx|css|svg)$/i.test(b.lang) && b.code.trim());
-		if (code && new Blob([code.code]).size <= maxEditFileBytes) {
-			const language = ({javascript:'js',typescript:'ts'} as Record<string,string>)[code.lang] ?? code.lang;
-			return {name:'code.'+language, source:code.code, language, message_id:reply.id};
-		}
-	}
-	return null;
-}
-
 // Rebuild the selected preview for this request only. History stores its ID, not its sibling files.
 export function editPreviewContext(history: any, turn: any, target: ArtifactEditTarget) {
 	const id = turn.artifact_edit_preview_id;
@@ -205,7 +168,11 @@ export function extractArtifactResults(content: string, messageId = '', unfinish
 	let { html, css, js, codeBlocks } = getCodeBlockContents(content);
 	const files = artifactFiles(content, unfinished);
 	const entry = artifactEntry(files);
-	if (entry?.language === 'html') {
+	if (entry?.explicitDependencies) {
+		html = entry.content;
+		css = '';
+		js = '';
+	} else if (entry?.language === 'html') {
 		html = files.filter(file => file.language === 'html' && (file.path === entry.path || file.path === 'index.html')).map(file => file.content).join('\n');
 		css = files.filter(file => file.language === 'css').map(file => file.content).join('\n');
 		js = files.filter(file => file.language === 'js').map(file => file.content).join('\n');
@@ -214,7 +181,7 @@ export function extractArtifactResults(content: string, messageId = '', unfinish
 		const visibleContent = visibleArtifactSource(content);
 		const document = visibleContent.match(
 			/(?:<!doctype\s+html[^>]*>\s*)?<html\b[^>]*>[\s\S]*?<\/html>/i
-		);
+		) ?? (unfinished ? visibleContent.match(/^(?:<!doctype\s+html[^>]*>\s*)?<html\b[^>]*>[\s\S]*/im) : null);
 		if (document) {
 			html = document[0];
 			// A raw document already contains its own dependencies.

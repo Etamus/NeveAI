@@ -12,6 +12,24 @@ from fastapi.testclient import TestClient
 from neveai.utils.hf_model_catalog import HuggingFaceCatalog, group_files, local_filename, validate_file, validate_repo
 from neveai.routers import hf_models as api
 
+def test_catalog_sort_is_forwarded_and_cached_independently():
+    calls = []
+    def serve(request):
+        calls.append(request.url.params)
+        return httpx.Response(200, json=[{'id':'NeveAI/Example', 'gguf':{'totalFileSize':42},
+                                          'downloads':7, 'createdAt':'2026-10-01'}])
+    async def run():
+        client = HuggingFaceCatalog(transport=httpx.MockTransport(serve))
+        for sort in ('name', 'recent', 'downloads', 'name'):
+            await client.search('demo', sort=sort)
+        assert [p['sort'] for p in calls] == ['id', 'createdAt', 'downloads']
+        assert calls[0]['direction'] == '1'
+        assert (await client.curated_stats())['NeveAI/Example']['downloads'] == 7
+        with pytest.raises(ValueError):
+            await client.search(sort='unknown')
+    asyncio.run(run())
+
+
 DATA = b'GGUF' + (3).to_bytes(4, 'little') + bytes(16) + b'weights' * 20
 def file(path='Model-Q4.gguf', data=DATA):
     return {'type': 'file', 'path': path, 'size': len(data), 'lfs': {'oid': hashlib.sha256(data).hexdigest()}}

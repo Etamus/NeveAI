@@ -23,15 +23,29 @@
     "html": "html",
     "htm": "html"
   },
+  "sourceGrammars": {
+    "py": "python",
+    "go": "go",
+    "java": "java",
+    "rs": "rust",
+    "cpp": "cpp",
+    "cs": "c-sharp",
+    "rb": "ruby",
+    "php": "php",
+    "sh": "bash",
+    "ps1": "powershell"
+  },
   "dependencies": {
     "@babel/parser": "7.28.5",
     "@earendil-works/pi-agent-core": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@sinclair/typebox": "0.34.52",
+    "@vscode/tree-sitter-wasm": "0.3.1",
     "css-tree": "3.1.0",
     "eslint": "8.57.1",
     "parse5": "7.3.0",
     "playwright-core": "1.58.2",
-    "saxes": "6.0.0"
+    "saxes": "6.0.0",
+    "three-r160": "npm:three@0.160.0"
   }
 }

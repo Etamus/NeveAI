@@ -3,9 +3,9 @@ export type ReasoningLevel = 0 | 1 | 2 | 3 | 4;
 export function usesReasoningEffort(model: any): boolean {
 	if (!model) return false;
 	const meta = model.info?.meta ?? {};
-	if (meta.neve_catalog_id === 'neve-sense' || model.llamacpp?.reasoning_control === 'effort') return true;
+	if (meta.neve_catalog_id === 'neve-sense' || ['effort', 'glimmer_effort'].includes(model.llamacpp?.reasoning_control)) return true;
 	const identity = [model.id, model.name, model.llamacpp?.filename, meta.base_model_id].join(' ');
-	return /gpt[\s._-]*oss|\bneve[\s._-]*sense(?:\d+)?\b/i.test(identity);
+	return /gpt[\s._-]*oss|\bneve[\s._-]*sense(?:\d+)?\b|\bmuse[\s._-]*glimmer[\s._-]*1[._-]5\b/i.test(identity);
 }
 const LEVEL_KEY = 'neveai.reasoningLevel';
 

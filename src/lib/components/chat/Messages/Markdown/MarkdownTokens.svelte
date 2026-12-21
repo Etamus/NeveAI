@@ -143,9 +143,9 @@
 				id={`${id}-${tokenIdx}`}
 				collapsed={$settings?.collapseCodeBlocks ?? false}
 				{token}
-				liveFence={streaming && !hasClosedCodeFence(token.raw ?? '')}
+				liveFence={streaming && (token.unfencedHtml ? !token.complete : !hasClosedCodeFence(token.raw ?? ''))}
 				lang={normalizeLang(token?.lang ?? '')}
-				code={normalizeCode(token?.lang ?? '', token?.text ?? '')}
+				code={token.unfencedHtml ? token.text : normalizeCode(token?.lang ?? '', token?.text ?? '')}
 				{attributes}
 				{save}
 				{preview}

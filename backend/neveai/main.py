@@ -22,7 +22,6 @@ from sqlalchemy import text
 import aiohttp
 import anyio.to_thread
 import requests
-from redis import Redis
 
 
 from fastapi import (Depends, FastAPI, HTTPException, Request, status, applications, BackgroundTasks)
@@ -81,12 +80,8 @@ from neveai.routers import (
     model3d_generation,
 )
 
-from neveai.routers.retrieval import (
-    get_embedding_function,
-    get_reranking_function,
-    get_ef,
-    get_rf,
-)
+from neveai.retrieval.utils import get_embedding_function, get_reranking_function
+from neveai.routers.retrieval import get_ef, get_rf
 
 
 from neveai.config import (ENABLE_DIRECT_CONNECTIONS, ENABLE_BASE_MODELS_CACHE, THREAD_POOL_SIZE, TOOL_SERVER_CONNECTIONS, TERMINAL_SERVER_CONNECTIONS, ENABLE_CODE_EXECUTION, CODE_EXECUTION_ENGINE, CODE_EXECUTION_JUPYTER_URL, CODE_EXECUTION_JUPYTER_AUTH, CODE_EXECUTION_JUPYTER_AUTH_TOKEN, CODE_EXECUTION_JUPYTER_AUTH_PASSWORD, CODE_EXECUTION_JUPYTER_TIMEOUT, ENABLE_CODE_INTERPRETER, CODE_INTERPRETER_ENGINE, CODE_INTERPRETER_PROMPT_TEMPLATE, CODE_INTERPRETER_JUPYTER_URL, CODE_INTERPRETER_JUPYTER_AUTH, CODE_INTERPRETER_JUPYTER_AUTH_TOKEN, CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD, CODE_INTERPRETER_JUPYTER_TIMEOUT, ENABLE_MEMORIES, ENABLE_STABLE_DIFFUSION, ENABLE_MUSIC_GENERATION, ENABLE_VIDEO_GENERATION, STABLE_DIFFUSION_MODEL, STABLE_DIFFUSION_HF_TOKEN, STABLE_DIFFUSION_WIDTH, STABLE_DIFFUSION_HEIGHT, STABLE_DIFFUSION_STEPS, STABLE_DIFFUSION_GUIDANCE_SCALE, AUDIO_STT_SUPPORTED_CONTENT_TYPES, AUDIO_TTS_VOICE, AUDIO_TTS_SPLIT_ON, WEB_LOADER_CONCURRENT_REQUESTS, WEB_LOADER_TIMEOUT, WHISPER_MODEL, RAG_TEMPLATE, RAG_FULL_CONTEXT, BYPASS_EMBEDDING_AND_RETRIEVAL, RAG_EMBEDDING_ENGINE, RAG_EMBEDDING_MODEL, RAG_RERANKING_MODEL, RAG_EMBEDDING_BATCH_SIZE, ENABLE_ASYNC_EMBEDDING, RAG_EMBEDDING_CONCURRENT_REQUESTS, RAG_RERANKING_ENGINE, RAG_TOP_K, RAG_TOP_K_RERANKER, RAG_RELEVANCE_THRESHOLD, RAG_HYBRID_BM25_WEIGHT, RAG_ALLOWED_FILE_EXTENSIONS, RAG_FILE_MAX_COUNT, RAG_FILE_MAX_SIZE, FILE_IMAGE_COMPRESSION_WIDTH, FILE_IMAGE_COMPRESSION_HEIGHT, CHUNK_OVERLAP, CHUNK_MIN_SIZE_TARGET, CHUNK_SIZE, RAG_TEXT_SPLITTER, ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER, TIKTOKEN_ENCODING_NAME, PDF_EXTRACT_IMAGES, PDF_LOADER_MODE, YOUTUBE_LOADER_LANGUAGE, YOUTUBE_LOADER_PROXY_URL, ENABLE_WEB_SEARCH, WEB_SEARCH_ENGINE, BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL, BYPASS_WEB_SEARCH_WEB_LOADER, WEB_SEARCH_RESULT_COUNT, WEB_SEARCH_CONCURRENT_REQUESTS, WEB_SEARCH_TRUST_ENV, WEB_SEARCH_DOMAIN_FILTER_LIST, SEARXNG_QUERY_URL, SEARXNG_LANGUAGE, DDGS_BACKEND, ENABLE_RAG_HYBRID_SEARCH, ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS, ENABLE_WEB_LOADER_SSL_VERIFICATION, NEVEAI_NAME, NEVEAI_BANNERS, JWT_EXPIRES_IN, ENABLE_FOLDERS, FOLDER_MAX_FILE_COUNT, BYPASS_ADMIN_ACCESS_CONTROL, USER_PERMISSIONS, DEFAULT_PROMPT_SUGGESTIONS, DEFAULT_MODELS, MODEL_ORDER_LIST, DEFAULT_MODEL_METADATA, DEFAULT_MODEL_PARAMS, ENV, CACHE_DIR, STATIC_DIR, FRONTEND_BUILD_DIR, CORS_ALLOW_ORIGIN, DEFAULT_LOCALE, NEVEAI_URL, RESPONSE_WATERMARK, ENABLE_ADMIN_CHAT_ACCESS, BYPASS_ADMIN_ACCESS_CONTROL, ENABLE_ADMIN_EXPORT, TASK_MODEL, ENABLE_TITLE_GENERATION, ENABLE_FOLLOW_UP_GENERATION, ENABLE_SEARCH_QUERY_GENERATION, ENABLE_RETRIEVAL_QUERY_GENERATION, ENABLE_AUTOCOMPLETE_GENERATION, TITLE_GENERATION_PROMPT_TEMPLATE, FOLLOW_UP_GENERATION_PROMPT_TEMPLATE, IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE, TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE, VOICE_MODE_PROMPT_TEMPLATE, QUERY_GENERATION_PROMPT_TEMPLATE, AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE, AUTOCOMPLETE_GENERATION_INPUT_MAX_LENGTH, AppConfig, reset_config)
@@ -1066,9 +1061,8 @@ async def chat_completion(
         runtime_id = getattr(model_info, "base_model_id", None) or form_data["model"]
         local = model.get("owned_by") == "llamacpp" and not model_item.get("direct")
         features = form_data.get("features") or {}
-        code_reasoning_allowed = (form_data.get("params") or {}).get("reasoning_mode") != "quick"
         coding_hint = form_data.pop("coding_agent", None)
-        if code_reasoning_allowed and local and not integration and runtime_id.startswith("local/") and isinstance(coding_hint, dict):
+        if local and not integration and runtime_id.startswith("local/") and isinstance(coding_hint, dict):
             from neveai.utils.coding_agent import eligible as coding_eligible
             if not coding_eligible(form_data, features):
                 coding_hint = None
@@ -1181,7 +1175,6 @@ async def chat_completion(
 
     async def process_chat(request, form_data, user, metadata, model):
         ticket = None
-        artifact_turn = False
         try:
             background = bool(metadata.get("chat_id") and metadata.get("message_id") and metadata.get("session_id"))
             if background and metadata.get("continue_response") and not metadata["chat_id"].startswith("local:"):
@@ -1209,23 +1202,17 @@ async def chat_completion(
             if plan:
                 await _prepare_chat_runtime(request, user, model, runtime_id, plan, signature)
             if coding_hint is not None:
-                from neveai.utils.coding_agent import configure_coding_route, route_coding, run_routed_edit
-                target = await route_coding(form_data, coding_hint, runtime_id, user.id, metadata.get("chat_id"))
-                if target and configure_coding_route(form_data, metadata, target, coding_hint.get("language"), runtime_id):
-                    # A failed edit can fall back once, under the same hardware lease and reply ID.
-                    response = await run_routed_edit(request, form_data, metadata, target, runtime_id, user.id, background)
-                    artifact_turn = response is not None
-            events = []
-            if not artifact_turn:
-                form_data, metadata, events = await process_chat_payload(
-                    request, form_data, user, metadata, model
-                )
+                from neveai.utils.coding_agent import configure_review
+                await configure_review(form_data, metadata, coding_hint, runtime_id, user.id)
+            form_data, metadata, events = await process_chat_payload(
+                request, form_data, user, metadata, model
+            )
 
-                # A media handler may already have emitted the entire response.
-                if metadata.get("skip_llm"):
-                    return
+            # A media handler may already have emitted the entire response.
+            if metadata.get("skip_llm"):
+                return
 
-                response = await chat_completion_handler(request, form_data, user)
+            response = await chat_completion_handler(request, form_data, user)
             if metadata.get("chat_id") and metadata.get("message_id"):
                 try:
                     if not metadata["chat_id"].startswith("local:"):
@@ -1241,7 +1228,7 @@ async def chat_completion(
                     pass
 
             ctx = build_chat_response_context(
-                request, form_data, user, model, metadata, None if artifact_turn else tasks, events
+                request, form_data, user, model, metadata, tasks, events
             )
 
             result = await process_chat_response(response, ctx)
@@ -1304,8 +1291,6 @@ async def chat_completion(
                     )
                 except Exception as emit_error:
                     log.debug(f"Error emitting chat failure: {emit_error}")
-            if artifact_turn and not background:
-                raise HTTPException(status_code=422, detail=str(e)) from e
         finally:
             if ticket is not None:
                 chat_hardware.release(ticket)
@@ -1599,7 +1584,7 @@ def get_installed_llamacpp_info():
     return {**info, "current": normalize_project_version(info["current_tag"])}
 
 
-async def get_github_latest_release_tag(session, repo: str):
+async def get_github_latest_release_tag(session, repo: str, notes=None):
     api_error = None
     try:
         async with session.get(
@@ -1608,7 +1593,10 @@ async def get_github_latest_release_tag(session, repo: str):
         ) as response:
             response.raise_for_status()
             data = await response.json()
-            return (data.get("tag_name") or "").strip()
+            tag = (data.get("tag_name") or "").strip()
+            if notes is not None:
+                notes[tag] = str(data.get("body") or data.get("name") or "")[:4096]
+            return tag
     except Exception as e:
         api_error = e
 
@@ -1719,6 +1707,7 @@ async def get_app_latest_release_version(user=Depends(get_verified_user)):
     llama_cpp = get_installed_llamacpp_info()
     latest_version = current_version
     latest_llama_tag = llama_cpp["current_tag"]
+    notes = {}
     neve_update_available = False
     llama_update_available = False
 
@@ -1745,7 +1734,7 @@ async def get_app_latest_release_version(user=Depends(get_verified_user)):
     try:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
             try:
-                latest_version = await get_github_latest_release_tag(session, "Etamus/NeveAI")
+                latest_version = await get_github_latest_release_tag(session, "Etamus/NeveAI", notes)
                 neve_update_available = is_project_update_available(
                     current_version, latest_version
                 )
@@ -1756,7 +1745,7 @@ async def get_app_latest_release_version(user=Depends(get_verified_user)):
             try:
                 latest_llama_tag = (
                     await latest_compatible_release_tag(
-                        session, installed_backend(llama_cpp), ssl=AIOHTTP_CLIENT_SESSION_SSL
+                        session, installed_backend(llama_cpp), ssl=AIOHTTP_CLIENT_SESSION_SSL, notes=notes
                     )
                 )
                 llama_update_available = is_project_update_available(
@@ -1774,11 +1763,13 @@ async def get_app_latest_release_version(user=Depends(get_verified_user)):
         "current_tag": current_version,
         "latest_tag": latest_version,
         "neve_update_available": neve_update_available,
+        "release_notes": notes.get(latest_version, ""),
         "update_available": neve_update_available or llama_update_available,
         "llama_cpp": {
             **llama_cpp,
             "latest": normalize_project_version(latest_llama_tag),
             "latest_tag": latest_llama_tag,
+            "release_notes": notes.get(latest_llama_tag, ""),
             "update_available": llama_update_available,
         }
     }

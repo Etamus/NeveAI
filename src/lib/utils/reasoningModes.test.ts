@@ -55,6 +55,8 @@ describe('Reasoning and independent speed', () => {
 describe('reasoning effort models', () => {
 	it.each([
 		{ id: 'gpt-oss:20b' },
+		{ id: 'local/Muse-Glimmer-1.5-30B-UD-IQ2_M' },
+		{ llamacpp: { reasoning_control: 'glimmer_effort' } },
 		{ name: 'Custom', llamacpp: { filename: 'GPT_OSS-120B-Q4.gguf' } },
 		{ name: 'Neve Sense' },
 		{ llamacpp: { filename: 'Neve-Sense2-20B-Q4.gguf' } },

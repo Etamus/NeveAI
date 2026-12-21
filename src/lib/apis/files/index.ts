@@ -176,21 +176,21 @@ export const getFileById = async (token: string, id: string) => {
 	return res;
 };
 
-export const getFileContentById = async (id: string) => {
+export const getFileContentById = async (id: string, signal?: AbortSignal) => {
 	let error = null;
 
-	const res = await fetch(`${NEVEAI_API_BASE_URL}/files/${id}/content`, {
+	const res = await fetch(`${NEVEAI_API_BASE_URL}/files/${encodeURIComponent(id)}/content`, {
 		method: 'GET',
-		headers: {
-			Accept: 'application/json'
-		},
-		credentials: 'include'
+		headers: localStorage.token ? { authorization: `Bearer ${localStorage.token}` } : {},
+		credentials: 'include',
+		signal
 	})
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
 			return await res.arrayBuffer();
 		})
 		.catch((err) => {
+			if (signal?.aborted) throw err;
 			error = err.detail;
 			console.error(err);
 

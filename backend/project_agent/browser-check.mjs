@@ -14,8 +14,9 @@ const safePath = p => typeof p === 'string' && p.length <= 256 &&
 const pointerDelta = value => Number.isInteger(value) && Math.abs(value) <= 320;
 const validSmokeId = id => typeof id==='string' && /^#[A-Za-z_][\w-]{0,79}$/.test(id);
 const validSmokeKey = key => typeof key==='string' && /^(?:[wasd]|Arrow(?:Up|Down|Left|Right))$/.test(key);
+const validSmokeLaunch = key => key==='Enter' || key==='Space';
 
-function request(html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, observe, visual) {
+function request(html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, smokeLaunchKey, observe, visual) {
 	if (typeof html !== 'string' || !html.trim() || !safePath(entryPath) || !/\.html?$/i.test(entryPath))
 		throw Error('Invalid HTML or entryPath');
 	if (!Array.isArray(assets) || assets.length > 64) throw Error('At most 64 local JS/CSS assets');
@@ -29,32 +30,34 @@ function request(html, checks, assets, entryPath, smokeStart, smokeCandidates, s
 		size += Buffer.byteLength(a.content);
 	}
 	if (size > MAX_BYTES) throw Error('HTML and assets exceed 4 MiB');
-	if (!Array.isArray(checks) || checks.length > 16) throw Error('At most 16 browser checks');
+	if (!Array.isArray(checks) || checks.length > 64) throw Error('At most 64 browser checks including probes');
 	for (const [i, c] of checks.entries()) {
 		const op = c?.action ?? c?.assert;
 		if (!c || typeof c !== 'object' || Object.keys(c).some(k => !['selector', 'action', 'assert', 'value', 'property', 'timeoutMs', 'durationMs', 'dx', 'dy'].includes(k)) ||
 			('timeoutMs' in c && (!Number.isInteger(c.timeoutMs) || c.timeoutMs<100 || c.timeoutMs>4000)) ||
 			typeof c.selector !== 'string' || !c.selector.trim() || c.selector.length > 256 ||
 			c.selector.includes('>>') || ('action' in c) === ('assert' in c) ||
-			!('action' in c ? ['click', 'fill', 'select', 'press', 'escape', 'hold', 'move_pointer'] : ['visible', 'hidden', 'text', 'value', 'style']).includes(op) ||
+			!('action' in c ? ['click', 'fill', 'select', 'press', 'escape', 'hold', 'move_pointer'] : ['visible', 'hidden', 'text', 'contains', 'value', 'style']).includes(op) ||
 			(op === 'escape' && c.selector !== 'body') ||
 			(op === 'move_pointer' ? c.selector !== 'body' || !pointerDelta(c.dx) || !pointerDelta(c.dy) || (!c.dx && !c.dy)
 				: 'dx' in c || 'dy' in c) ||
 			(op === 'hold' ? !Number.isInteger(c.durationMs) || c.durationMs<50 || c.durationMs>1200 : 'durationMs' in c) ||
 			(op === 'style' ? !styles.has(c.property) : 'property' in c) ||
-			(['press', 'hold', 'fill', 'select', 'text', 'value', 'style'].includes(op)
+			(['press', 'hold', 'fill', 'select', 'text', 'contains', 'value', 'style'].includes(op)
 				? typeof c.value !== 'string' || c.value.length > 1024 : 'value' in c) ||
+			(op === 'contains' && !c.value.trim()) ||
 			(['press','hold'].includes(op) && !keys.has(c.value) && !/^[a-zA-Z0-9]$/.test(c.value)))
 			throw Error('Invalid declarative check #' + (i + 1));
 	}
 	if (!Array.isArray(smokeCandidates) || smokeCandidates.length>24 || smokeCandidates.some(id=>!validSmokeId(id)) ||
-		(smokeKey!==undefined && !validSmokeKey(smokeKey))) throw Error('Invalid smoke check inputs');
+		(smokeKey!==undefined && !validSmokeKey(smokeKey)) ||
+		(smokeLaunchKey!==undefined && !validSmokeLaunch(smokeLaunchKey))) throw Error('Invalid smoke check inputs');
 	return { html, entryPath, assets: assets.map(({ path, content }) => ({ path, content })), checks,
-		smokeStart:smokeStart===true,smokeCandidates,smokeKey,observe:observe===true,visual:visual===true };
+		smokeStart:smokeStart===true,smokeCandidates,smokeKey,smokeLaunchKey,observe:observe===true,visual:visual===true };
 }
 
 function evidence(data) {
-	for (const [key, limit] of [['errors', 32], ['errorLocations', 8], ['failedChecks', 16], ['interactions', 16]]) {
+	for (const [key, limit] of [['errors', 32], ['errorLocations', 8], ['failedChecks', 64], ['interactions', 64]]) {
 		if (!Array.isArray(data[key]) || data[key].length > limit ||
 			data[key].some(s => typeof s !== 'string' || s.length > 512)) throw Error('Invalid diagnostics');
 	}
@@ -72,14 +75,15 @@ function evidence(data) {
 		...(data.observations ? {observations:data.observations} : {}),
 		...(validSmokeId(data.smokeSelector) ? {smokeSelector:data.smokeSelector} : {}),
 		...(validSmokeKey(data.smokeKey) ? {smokeKey:data.smokeKey} : {}),
+		...(validSmokeLaunch(data.smokeLaunchKey) ? {smokeLaunchKey:data.smokeLaunchKey} : {}),
 		screenshot: { mimeType: 'image/png', base64: b64 },
 		screenshotHash: createHash('sha256').update(png).digest('hex') };
 }
 
 export async function runBrowserCheck(html, { signal, checks = [], assets = [], entryPath = 'index.html', smokeStart = false,
-	smokeCandidates = [], smokeKey, observe = false, visual = false } = {}) {
+	smokeCandidates = [], smokeKey, smokeLaunchKey, observe = false, visual = false } = {}) {
 	let packet;
-	try { packet = request(html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, observe, visual); } catch (e) {
+	try { packet = request(html, checks, assets, entryPath, smokeStart, smokeCandidates, smokeKey, smokeLaunchKey, observe, visual); } catch (e) {
 		const r = empty('failed', e.message);
 		(/check/i.test(e.message) ? r.failedChecks : r.errors).push(e.message);
 		return r;

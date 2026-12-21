@@ -88,7 +88,7 @@ try {
 			watch: { ignored: ['**/.desktop/**', '**/backend/**', '**/logs/**', '**/models/**', '**/build/**', '**/static/**', '**/llamacpp-server/**'] } } });
 	await server.listen();
 	const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
-	browser = await chromium.launch();
+	browser = await chromium.launch({executablePath:process.env.TEST_BROWSER});
 	const page = await browser.newPage({ serviceWorkers: 'block' });
 	const errors = [];
 	page.on('pageerror', err => errors.push(err.message));
@@ -108,6 +108,16 @@ try {
 	await page.goto(origin + '/error', { waitUntil: 'domcontentloaded' });
 	const trigger = page.locator('#model-selector-0-button'), list = page.locator('[data-model-selector-content]');
 	const row = page.locator('[data-model-selector-row]');
+	const verifyNameTooltip = async name => {
+		const tip = page.locator('.tippy-box[data-state="visible"]').getByText(label, {exact:true});
+		await name.hover();
+		assert.deepEqual(await name.evaluate(node=>node._tippy.props.delay), [600,0]);
+		await sleep(350);
+		assert.equal(await tip.count(), 0);
+		await tip.waitFor({timeout:2000});
+		await page.mouse.move(1,1);
+		await tip.waitFor({state:'hidden',timeout:2000});
+	};
 	const close = async () => { await page.keyboard.press('Escape'); await list.waitFor({ state: 'hidden' }); };
 	await trigger.waitFor({ timeout: 120000 });
 	assert.equal((await trigger.innerText()).trim(), label);
@@ -117,6 +127,7 @@ try {
 	await until(() => waits.size === 1, 'selector did not long poll');
 	assert.equal(await row.getAttribute('data-value'), id);
 	assert.ok((await row.innerText()).includes(label));
+	await verifyNameTooltip(row.getByText(label,{exact:true}));
 	assert.equal(await list.getAttribute('aria-busy'), 'false');
 	for (let n = 0; n < 2; n++) {
 		const before = probes;
@@ -167,6 +178,7 @@ try {
 	await page.locator('#fixture-view').click();
 	const edit = page.locator('[data-edit-model]'), field = page.locator('[data-model-editable-name]');
 	const back = page.locator('[data-model-editor-header] [data-mobile-modal-close]');
+	await verifyNameTooltip(page.locator('.unified-model-name').first());
 	await edit.click();
 	await field.focus();
 	assert.equal(await field.inputValue(), label);

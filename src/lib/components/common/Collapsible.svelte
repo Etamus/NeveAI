@@ -54,6 +54,28 @@
 	$: isDone = isReasoning && reasoningDoneValue === 'true';
 	let completedDuration: number | null = null;
 	let durationOwner: string | undefined;
+	function reasoningClock(node: HTMLElement, startedAt: string | undefined) {
+		const start = Number(startedAt) * 1000;
+		const offset = start > 0 && start <= Date.now() ? Date.now() - start : 0;
+		const origin = performance.now() - offset;
+		const prefix = document.createElement('span');
+		prefix.className = 'me-0.5 empty:hidden';
+		const secondsText = document.createTextNode('');
+		node.replaceChildren(prefix, secondsText);
+		let timer: ReturnType<typeof setTimeout>;
+		function tick() {
+			const elapsed = performance.now() - origin;
+			const seconds = Math.floor(elapsed / 1000);
+			const hours = Math.floor(seconds / 3600);
+			const minutes = Math.floor(seconds / 60) % 60;
+			const label = (hours ? hours + ' h ' : '') + (hours || minutes ? minutes + ' min ' : '');
+			if (prefix.textContent !== label) prefix.textContent = label;
+			secondsText.data = (seconds % 60) + ' s';
+			timer = setTimeout(tick, 1000 - (elapsed % 1000));
+		}
+		tick();
+		return { destroy: () => clearTimeout(timer) };
+	}
 	function rememberCompletedDuration(blockId: string, done: boolean, duration: unknown) {
 		if (durationOwner !== blockId) {
 			durationOwner = blockId;
@@ -207,7 +229,13 @@
 						{#if interruptedLabel}
 							{$i18n.t(interruptedLabel)}
 						{:else if isStreaming}
-							<span class="shimmer text-sm leading-5">{$i18n.t($lesson ? 'Preparing explanation...' : 'Thinking...')}</span>
+							<span class="shimmer text-sm leading-5">
+								{#if $lesson}
+									{$i18n.t('Preparing explanation...')}
+								{:else}
+									{$i18n.t('Thinking')}{' '}<span class="ms-0.5 tabular-nums" use:reasoningClock={attributes?.started_at}></span>
+								{/if}
+							</span>
 						{:else if $lesson && (isDone || completedDuration !== null)}
 							{$i18n.t('Explanation complete')}
 						{:else if completedDuration !== null}
@@ -223,7 +251,7 @@
 								})}
 							{/if}
 						{:else}
-							{$i18n.t('Thinking...')}
+							{$i18n.t('Thinking')}
 						{/if}
 					{:else}
 						<span class="{isCodeInterpreterRunning ? 'shimmer' : ''} text-sm leading-5">

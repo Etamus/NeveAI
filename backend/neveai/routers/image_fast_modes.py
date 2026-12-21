@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, Optional
 from uuid import uuid4
 
-from PIL import Image, ImageChops, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from neveai.routers import image_fast_generation as fast

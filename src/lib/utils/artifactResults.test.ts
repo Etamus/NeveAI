@@ -1,8 +1,75 @@
 import { describe, it, expect } from 'vitest';
-import { editPreviewContext, extractArtifactResults, getConversationArtifacts, latestCodingRevision, revisionDisplayName, generatedPreviewPlan, projectRevisionDownloadName, savedArtifactChoices } from './artifactResults';
+import { editPreviewContext, extractArtifactResults, getConversationArtifacts, revisionDisplayName, generatedPreviewPlan, projectRevisionDownloadName, savedArtifactChoices } from './artifactResults';
 import { previewEditTarget } from './artifactEditRequest';
 
 describe('completed artifact results', () => {
+	it('keeps the most recent complete raw document while the next one is being written', () => {
+		const first = '<!doctype html><html><body><script>const literal="</html>";</script>First</body></html>';
+		const draft = '<!doctype html><html><body>Second';
+		const complete = draft + '</body></html>';
+		for (const live of [false, true]) {
+			expect(extractArtifactResults(first + draft, 'm', live)[0]?.content).toBe(first);
+			expect(extractArtifactResults(first + complete, 'm', live)[0]?.content).toBe(complete);
+		}
+	});
+	it('keeps the complete raw document while a second fenced version is incomplete', () => {
+		const first = '<!doctype html><html><body>Complete</body></html>';
+		const draft = '<!doctype html><html><body>Draft';
+		const prefix = first + '\n\nSecond version:\n\n```html\n';
+		for (const live of [true, false]) {
+			expect(extractArtifactResults(prefix + draft, 'm', live)[0]?.rawHtml).toBe(first);
+			expect(extractArtifactResults(prefix + draft + '\n```', 'm', live)[0]?.rawHtml).toBe(first);
+			const full = draft + '</body></html>';
+			expect(extractArtifactResults(prefix + full + '\n```', 'm', live)[0]?.rawHtml).toBe(full);
+		}
+	});
+	it('does not pull standalone examples into a complete raw page', () => {
+		const first = '<!doctype html><html><head></head><body><h1>Original</h1></body></html>';
+		const examples = '\n\nExample:\n\n~~~html\n<p>Snippet</p>\n~~~\n'
+			+ '~~~css\nh1 { display: none; }\n~~~\n'
+			+ '~~~js\ndocument.body.textContent = "Unexpected";\n~~~';
+		for (const live of [true, false]) {
+			const result = extractArtifactResults(first + examples, 'm', live)[0];
+			expect(result).toMatchObject({ content: first, rawHtml: first, rawCss: '', rawJs: '' });
+			expect(result.files?.map(file => file.path)).toEqual(['index.html']);
+		}
+	});
+	it('keeps explicitly named files available without injecting them into the source', () => {
+		const first = '<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head>'
+			+ '<body><script type="module" src="main.js"></script></body></html>';
+		const source = first + '\n\n~~~css styles.css\nbody { color: blue }\n~~~\n'
+			+ '~~~js main.js\nimport "./helpers.js";\n~~~\n~~~js helpers.js\nexport const count = 1;\n~~~';
+		const result = extractArtifactResults(source, 'm')[0];
+		expect(result).toMatchObject({ content: first, rawHtml: first, rawCss: '', rawJs: '' });
+		expect(result.files?.map(file => file.path)).toEqual(['index.html', 'styles.css', 'main.js', 'helpers.js']);
+		const old = extractArtifactResults('~~~html index.html\n' + first + '\n~~~\n'
+			+ '~~~css styles.css\nbody { color: blue }\n~~~', 'm')[0];
+		expect(old.rawCss).toContain('color: blue');
+		expect(old.files?.[0].explicitDependencies).toBeUndefined();
+	});
+	it('resolves an unnamed dependency only when linked and unambiguous', () => {
+		const page = '<!doctype html><html><head><link rel="stylesheet" href="./styles.css?v=1"></head>'
+			+ '<body><script src=main.js></script></body></html>';
+		const css = '\n\n~~~css\nbody { color: blue }\n~~~\n';
+		const js = '~~~js\nwindow.start = 1;\n~~~\n';
+		const other = '~~~js\nwindow.start = 2;\n~~~\n';
+		const named = '~~~js main.js\nwindow.start = 3;\n~~~';
+		const paths = (input: string) => extractArtifactResults(input, 'm')[0].files?.map(file => file.path);
+		expect(paths(page + css + js)).toEqual(['index.html', 'styles.css', 'main.js']);
+		expect(paths(page + css + js + other)).toEqual(['index.html', 'styles.css']);
+		expect(extractArtifactResults(page + css + js + named, 'm')[0].files)
+			.toContainEqual({ path: 'main.js', language: 'js', content: 'window.start = 3;' });
+		const noLinks = page.replace('<link', '<!--<link').replace('v=1">', 'v=1">-->')
+			.replace('<script src=main.js>', '<script type="application/json" src=main.js>');
+		expect(paths(noLinks + css + js)).toEqual(['index.html']);
+	});
+	it('previews raw HTML while its document is streaming', () => {
+		const source = 'Here is the file:\n<!doctype html><html><body><h1>Visible before completion</h1>';
+		expect(extractArtifactResults(source, 'm', true)[0]).toMatchObject({
+			id: 'm:html', live: true, rawHtml: expect.stringContaining('Visible before completion')
+		});
+		expect(extractArtifactResults(source, 'm', false)).toEqual([]);
+	});
 	it('offers unopened, previewable saved files only from the current branch', () => {
 		const file = { id:'board', name:'Board.html', generated:true, source:'artifact-edit' };
 		const history = {currentId:'open', messages:{
@@ -14,35 +81,6 @@ describe('completed artifact results', () => {
 		expect(choice).toMatchObject({id:'open:file:board',name:'Board.html'});
 		expect(choice.read('<h1>Board</h1>')).toMatchObject({id:choice.id,content:'<h1>Board</h1>'});
 		expect(savedArtifactChoices(history, new Set([choice.id]))).toEqual([]);
-	});
-	it('uses the latest usable code revision on the active branch only', () => {
-		const saved = {id:'f',name:'New.html',source:'artifact-edit',generated:true};
-		const row = (id:string,parentId:string|null,content:string,extra:any={}) =>
-			({id,parentId,content,role:'assistant',done:true,...extra});
-		const history = {messages:{
-			base:row('base',null,'```html\n<h1>First</h1>\n```'),
-			other:row('other','base','```html\n<h1>Other branch</h1>\n```'),
-			saved:row('saved','base','Revised.',{files:[saved]}),
-			fail:row('fail','saved','broken',{error:{content:'error'}}),
-			after:row('after','fail','ordinary answer')
-		}};
-		expect(latestCodingRevision(history,'after')).toEqual({file_id:'f',name:'New.html',message_id:'saved'});
-		expect(latestCodingRevision(history,'other')).toMatchObject({message_id:'other',source:'<h1>Other branch</h1>'});
-	});
-	it.each([
-		{coding_phase:'incomplete_recovery'},
-		{description:'A resposta não trouxe uma versão completa do arquivo para verificar.'}
-	])('does not turn recovery snippets into the latest file: %j', status => {
-		const game = '<html><title>Game</title><canvas></canvas></html>';
-		const history = {messages:{
-			game:{id:'game',parentId:null,role:'assistant',done:true,content:'```html\n'+game+'\n```'},
-			fragments:{id:'fragments',parentId:'game',role:'assistant',done:true,
-				content:'```js\ndocument.addEventListener("click", resume);\n```',
-				statusHistory:[{action:'artifact_edit',...status}]}
-		}};
-		expect(latestCodingRevision(history,'fragments')).toMatchObject({message_id:'game',source:game});
-		history.messages.fragments.statusHistory = [];
-		expect(latestCodingRevision(history,'fragments')).toMatchObject({message_id:'fragments'});
 	});
 	it('rebuilds only the literal target project, not other turns or synthesized previews', () => {
 		const source = '<link href="theme.css"><script src="ui.js"></script>';

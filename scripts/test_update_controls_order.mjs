@@ -65,6 +65,28 @@ try {
 	} }));
 	await page.goto('http://127.0.0.1:' + server.address().port + '/c/move-fixture');
 	await page.locator('#chat-context-menu-button').click();
+	const download = page.getByRole('menuitem', {name:'Baixar', exact:true});
+	const plainText = page.getByRole('menuitem', {name:/\.txt/});
+	await download.hover();
+	await plainText.waitFor();
+	const downloadTrigger = await download.boundingBox();
+	const downloadPanel = await plainText.locator('..').boundingBox();
+	const entryY = downloadTrigger.y + downloadTrigger.height / 2;
+	await page.mouse.move(downloadPanel.x + downloadPanel.width / 2, entryY, {steps:16});
+	assert(await plainText.isVisible(), 'Download stays open across the gap');
+	await page.mouse.move(30, 790);
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	assert.equal(await plainText.isVisible(), false, 'Download closes without an exit delay');
+	await download.focus();
+	await page.keyboard.press('ArrowRight');
+	await plainText.waitFor();
+	await page.keyboard.press('ArrowRight');
+	await page.waitForFunction(id => document.getElementById(id)?.contains(document.activeElement),
+		await download.getAttribute('aria-controls'));
+	await page.keyboard.press('ArrowLeft');
+	await plainText.waitFor({state:'hidden'});
+	console.log('Download submenu closes immediately and supports mouse and keyboard navigation');
+
 	const move = page.getByRole('menuitem', {name:'Mover', exact:true});
 	const project = page.getByRole('menuitem', {name:'Projeto de teste', exact:true});
 	await move.hover();

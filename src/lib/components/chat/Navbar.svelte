@@ -45,6 +45,7 @@
 
 	let closedBannerIds = [];
 	let chatMenuOpen = false;
+	const actionTooltip = { appendTo: () => document.body, zIndex: 1000000000 };
 
 </script>
 
@@ -102,11 +103,11 @@
 					{/if}
 				</div>
 
-				<div class="chat-navbar-actions self-start flex flex-none items-center text-gray-600 dark:text-gray-400">
+				<div class="chat-navbar-actions self-start flex flex-none items-center gap-1 text-gray-600 dark:text-gray-400">
 					<!-- <div class="md:hidden flex self-center w-[1px] h-5 mx-2 bg-gray-300 dark:bg-stone-700" /> -->
 
 					{#if $mobile && !$temporaryChatEnabled && chat && chat.id}
-						<Tooltip content={$i18n.t('New Chat')}>
+						<Tooltip content={$i18n.t('New Chat')} tippyOptions={actionTooltip}>
 							<button
 								class=" flex {$showSidebar
 									? 'md:hidden'
@@ -124,6 +125,7 @@
 					{/if}
 
 					{#if menuEnabled && chat && (chat.id || $temporaryChatEnabled)}
+						<Tooltip content={$i18n.t('More')} tippyOptions={actionTooltip}>
 						<Menu
 							bind:show={chatMenuOpen}
 							{chat}
@@ -132,18 +134,19 @@
 							<button
 								class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition {chatMenuOpen ? 'bg-gray-50 dark:bg-gray-850' : ''}"
 								id="chat-context-menu-button"
-								aria-label={$i18n.t('More')} title={$i18n.t('More')}
+								aria-label={$i18n.t('More')}
 							>
 								<div class=" m-auto self-center">
 									<EllipsisHorizontal className=" size-5" strokeWidth="1.5" />
 								</div>
 							</button>
 						</Menu>
+						</Tooltip>
 					{/if}
 
 					{#if $user?.role === 'user' ? ($user?.permissions?.chat?.temporary ?? true) && !($user?.permissions?.chat?.temporary_enforced ?? false) : true}
 						{#if !chat?.id}
-							<Tooltip content={$i18n.t(`Temporary Chat`)}>
+							<Tooltip content={$i18n.t(`Temporary Chat`)} tippyOptions={actionTooltip}>
 								<button
 									class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition"
 									id="temporary-chat-button"
@@ -176,7 +179,7 @@
 								</button>
 							</Tooltip>
 						{:else if $temporaryChatEnabled}
-							<Tooltip content={$i18n.t(`Save Chat`)}>
+							<Tooltip content={$i18n.t(`Save Chat`)} tippyOptions={actionTooltip}>
 								<button
 									class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition"
 									id="save-temporary-chat-button"
@@ -193,7 +196,7 @@
 					{/if}
 
 					{#if selectedModels?.some((id) => $globalModels.some((model) => model.id === id)) && ($user?.role === 'admin' || ($user?.permissions?.chat?.controls ?? true))}
-						<Tooltip content={$i18n.t('Parâmetros')}>
+						<Tooltip content={$i18n.t('Parâmetros')} tippyOptions={actionTooltip}>
 							<button id="chat-parameters-button" type="button" aria-label={$i18n.t('Parâmetros')} aria-expanded={$showModelSettings} class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition" on:click={() => showModelSettings.set(!$showModelSettings)}>
 								<Sidebar className="size-5 -scale-x-100" />
 							</button>
@@ -253,7 +256,7 @@
 		}
 		.chat-navbar > :global(div) { min-height: 3rem; }
 		.chat-navbar-model { min-width: 0; margin: 0; padding: 0; }
-		.chat-navbar-actions { align-self: center; gap: 0; min-width: 0; }
+		.chat-navbar-actions { align-self: center; min-width: 0; }
 		.chat-navbar-sidebar { align-self: center; margin: 0; transform: none; }
 		.chat-navbar-sidebar :global(button) { width: 38px; height: 38px; justify-content: center; align-items: center; padding: 0; }
 		.chat-navbar :global(button) { min-height: 38px; }

@@ -526,6 +526,11 @@ class VideoVDNHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e["type"] == "status" and e["data"].get("error") for e in self.events))
 
     async def test_unscoped_cancel_cannot_stop_another_video_or_its_installer(self):
+        from neveai.utils.chat_hardware import Admission, Work
+        queue = Admission(None)
+        queue.active[object()] = Work(standalone_media=True)
+        queue.waiters.append(object())
+        self.ns["chat_hardware"] = queue
         self.ns["HTTPException"] = HTTPException
         cancel = extracted_function(VIDEO, "cancel_video_generation", self.ns)
         with self.assertRaises(HTTPException) as error:

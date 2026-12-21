@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import ContextFileText from '$lib/components/icons/ContextFileText.svelte';
+	import ContextProgress from './ResponseMessage/ContextProgress.svelte';
 	import dayjs from 'dayjs';
 
 	import { createEventDispatcher, onDestroy } from 'svelte';
@@ -21,7 +21,7 @@
 	import { messageSnapshotEqual } from '$lib/utils/messageSnapshot';
 	import { interruptedIntegrationStatus, interruptedPlaceholderLabel } from '$lib/utils/chatInterruption';
 	import { pendingVideoGenerationStatus } from '$lib/utils/videoGeneration';
-	import { isWaitingForHardware } from '$lib/utils/chatUsage';
+	import { isCheckingChatContext, isWaitingForHardware } from '$lib/utils/chatUsage';
 	import { legacyLearningId } from '$lib/utils/guidedLearning';
 
 	import Name from './Name.svelte';
@@ -155,7 +155,7 @@
 		message.statusHistory?.at(-1)?.action === 'context_compaction' && message.statusHistory.at(-1)?.done === false;
 	$: awaitingCodingFallback = !message.done && isCodingFallback(message.statusHistory?.at(-1));
 	$: hasCodingFallback = message.statusHistory?.some(isCodingFallback) ?? false;
-	$: otherStatuses = message.statusHistory?.filter(item => item.action !== 'context_compaction' &&
+	$: otherStatuses = message.statusHistory?.filter(item => item.action !== 'context_compaction' && item.action !== 'context_check' &&
 		(!lessonStatus || item.action !== 'guided_learning' || item.error || !item.done));
 	$: codingStopped = interruptedStatus && isFileEditStep(interruptedStatus.action) ? interruptedStatus : null;
 	$: responseStatuses = interruptedStatus && !stoppedLabel && !codingStopped ? [...(otherStatuses ?? []), interruptedStatus] : otherStatuses ?? [];
@@ -307,6 +307,10 @@
 			: visualResolutionAspectRatios[latestVisualGenerationStatus?.resolution ?? ''] ?? 16 / 9
 	);
 	$: generatedImageDisplayWidth = Math.min(26, 26 * generatedVisualAspectRatio);
+	$: hasStatus = message.statusHistory ? message.statusHistory.length > 0 : !!message.status;
+	$: awaitingResponse = !contextLimited && !cancelled && !showVisualGenerationProgress &&
+		!message.content?.trim() && !message.error && (awaitingCodingFallback || !hasStatus ||
+			message.statusHistory?.at(-1)?.hidden || (!projectTurn && model?.info?.meta?.capabilities?.status_updates === false));
 	$: isVisualGenerationInProgress = Boolean(
 		message?.done !== true && latestVisualGenerationStatus &&
 			latestVisualGenerationStatus.done !== true &&
@@ -544,13 +548,6 @@
 							<div role="status" data-hardware-wait class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
 								<Skeleton size="sm" /><span>{$i18n.t('Waiting for resources...')}</span>
 							</div>
-						{:else if compactingContext}
-							<div role="status" data-context-compacting class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
-								<div class="grid size-[0.9375rem] shrink-0 place-items-center">
-									<ContextFileText className="relative -top-px size-[0.9125rem]" />
-								</div>
-								<span class="shimmer">{$i18n.t('Compacting context')}</span>
-							</div>
 						{:else if stoppedLabel}
 							<div role="status" data-interrupted-placeholder class="text-sm text-gray-500 dark:text-gray-400">
 								{$i18n.t(stoppedLabel)}
@@ -677,8 +674,12 @@
 							class:pt-2={hasCodingFallback && !cancelled && (awaitingCodingFallback || !!message.content?.trim())}
 							id="response-content-container"
 						>
-							{#if !waitingForHardware && !compactingContext && !contextLimited && !cancelled && !showVisualGenerationProgress && (message.content ?? '').trim() === '' && !message.error && (awaitingCodingFallback || ((projectTurn || (model?.info?.meta?.capabilities?.status_updates ?? true)) ? (message?.statusHistory ?? [...(message?.status ? [message?.status] : [])]).length === 0 || (message?.statusHistory?.at(-1)?.hidden ?? false) : true))}
-								<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
+							{#if !waitingForHardware && (compactingContext || awaitingResponse)}
+								{#if compactingContext || (!projectTurn && isCheckingChatContext(message, history))}
+									<ContextProgress {model} {message} compacting={compactingContext} />
+								{:else}
+									<Skeleton size={message?.done !== true ? 'sm' : 'md'} />
+								{/if}
 							{:else if projectTurn && message.content && message.error !== true}
 								<ProjectAgentOutput parts={projectOutput.parts} />
 							{:else if (message.content ?? '').trim() !== '' && message.error !== true}

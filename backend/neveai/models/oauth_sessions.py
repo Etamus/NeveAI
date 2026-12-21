@@ -13,7 +13,7 @@ from neveai.internal.db import (Base, get_db_context)
 from neveai.env import OAUTH_SESSION_TOKEN_ENCRYPTION_KEY
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, Column, String, Text, Index
+from sqlalchemy import BigInteger, Column, Text, Index
 
 log = logging.getLogger(__name__)
 

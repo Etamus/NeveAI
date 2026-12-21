@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from neveai.utils.project_agent_usage import project_call_usage
 from neveai.utils.project_agent_stream import AgentContextLimit, TaskClock, completion_stream
+from neveai.utils.local_inference import inference
 from neveai.utils.response import carry_usage_speed
 from neveai.utils.shared_context import SharedContextReading
 
@@ -94,12 +95,17 @@ def edit_target(target):
     return name, source
 
 
+SOURCE_EXTENSIONS = frozenset({
+    "html", "htm", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs", "svg", "json",
+    "py", "go", "java", "rs", "cpp", "cs", "rb", "php", "sh", "ps1",
+})
+
+
 def edit_instruction(target):
     instruction = target.get("instruction")
     if target.get("mode") != "edit" or not isinstance(instruction, str) or not instruction.strip() or len(instruction.encode()) > 16384:
         raise EditError("Descreva a alteração em até 16 KiB.")
-    if Path(target["name"]).suffix.lower() not in {
-            ".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".svg", ".json"}:
+    if Path(target["name"]).suffix.lower()[1:] not in SOURCE_EXTENSIONS:
         raise EditError("Selecione um arquivo de código compatível para editar.")
     return {"mode": "edit", "instruction": instruction}
 
@@ -363,7 +369,7 @@ def saved_browser_checks(value):
         return []
     result = []
     for entry in value[-3:]:
-        if not isinstance(entry, dict) or not isinstance(entry.get("checks"), list) or not 1 <= len(entry["checks"]) <= 16:
+        if not isinstance(entry, dict) or not isinstance(entry.get("checks"), list) or not 1 <= len(entry["checks"]) <= 63:
             continue
         if all(isinstance(check, dict) for check in entry["checks"]) and len(json.dumps(entry, ensure_ascii=True)) <= 8192:
             result.append(entry)
@@ -382,8 +388,7 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
     pt = lang == "pt-BR"
     name, source = edit_target(form.get("artifact_edit"))
     target = form["artifact_edit"]
-    applying_guidance = reviewing and bool(target.get("apply_guidance"))
-    evidence = ({"mode":"edit" if applying_guidance else "review", "instruction":target["instruction"]}
+    evidence = ({"mode":"review", "instruction":target["instruction"]}
                 if reviewing else edit_instruction(target))
     chat_id = metadata.get("chat_id")
     emitter = get_event_emitter(metadata) if chat_id and metadata.get("message_id") else None
@@ -421,6 +426,12 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
     result = None
     # Aggregate usage across turns, not the capacity of one prompt or a generation target.
     task_budget = coding_task_budget(info.n_ctx)
+    if reviewing:
+        task_budget = min(task_budget, metadata.get("coding_review_remaining", task_budget))
+        if task_budget < 128:
+            limit_kind = "budget"
+            await report_failure()
+            return source, None
     remaining = task_budget
     last_usage = None
     inference_call = metadata.get("coding_inference_call", 0)
@@ -438,7 +449,7 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             if any(not isinstance(m.get("content"), (str,type(None))) for m in payload["messages"]):
                 raise EditError("Esta tarefa requer entrada de texto." if pt else "This task requires text input.")
             effort = max(0,min(2048,int(body.get("thinking_budget_tokens",256))))
-            opts = ({"reasoning_effort": "high" if effort >= 1024 else "low"} if control in {"effort","glm_effort","qwen4_effort","inkling_effort"}
+            opts = ({"reasoning_effort": "high" if effort >= 1024 else "low"} if control in {"effort","glm_effort","qwen4_effort","inkling_effort","glimmer_effort"}
                     else {"reasoning_effort":"medium" if effort >= 1024 else "low"} if control == "bonsai_effort"
                     else {"reasoning_effort":"high" if effort >= 1024 else "none"} if control == "mistral_effort"
                     else {"enable_thinking":effort > 0} if control == "toggle" else {})
@@ -483,7 +494,10 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
                         await emitter({"type":"chat:completion", "data":{"model":model_id, "usage":snapshot}})
 
             try:
-                data = await completion_stream(client, payload, clock.progress, pt, emit_usage)
+                payload["stream"] = True
+                async with inference(info, payload, "coding", chat_id) as call:
+                    data = await completion_stream(client, call.payload, clock.progress, pt, emit_usage)
+                    call.observe(data)
                 await emit_usage(data, final=True)
                 if data["choices"][0].get("finish_reason") == "length":
                     limit_kind = coding_limit_kind(cap, context_room, budget_room)
@@ -495,12 +509,18 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             finally:
                 meter.close()
             remaining -= (charge := coding_budget_charge(data, count, cap))
+            if reviewing:
+                metadata["coding_review_remaining"] = remaining
             data["neve_budget_charge"] = charge
             return data
         start = {"type":"start", **evidence, **preview_context(form["artifact_edit"]), "model":model_id, "source":source, "filename":name,
                  "workbench":True,
                  "language":str(form["artifact_edit"].get("language", ""))[:64], "lang":lang,
                  "contextWindow":info.n_ctx, "maxTokens":task_budget}
+        if reviewing:
+            start["verify_request"] = True
+        if reviewing and target.get("consolidated"):
+            start["consolidated_review"] = True
         if isinstance(form["artifact_edit"].get("project_context"), list):
             start["project_context"] = [
                 {"role":m["role"], "text":m["text"][:350]}
@@ -511,12 +531,6 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             start["revision_guidance"] = target["revision_guidance"][:12000]
         if not reviewing and (checks := saved_browser_checks(target.get("regression_checks"))):
             start["regression_checks"] = checks
-        if applying_guidance:
-            start["apply_guidance"] = True
-        if reviewing and form["artifact_edit"].get("recovery_review"):
-            start["recovery_review"] = True
-            if verification := form["artifact_edit"].get("verification"):
-                start["verification"] = verification
         try:
             if reviewing:
                 await step("Revisando o código gerado." if pt else "Reviewing the generated code.")
@@ -546,9 +560,12 @@ async def edit_completion(request, form, metadata, model_id, user_id, background
             raise EditError(str(exc)[:320] or ("A tarefa excedeu o tempo disponível." if pt else "Edit timed out.")) from exc
     revised = result.get("source")
     if reviewing:
-        if result.get("ok") is not True or not isinstance(revised, str):
+        if (result.get("ok") is not True or not isinstance(revised, str)
+                or (target.get("consolidated") and result.get("browser") != "passed")):
             await report_failure()
             return source, last_usage
+        if target.get("consolidated"):
+            target["review_browser_passed"] = True
         await step(("O código passou pelas verificações executadas." if revised == source else "Correção aplicada à resposta original.")
                    if pt else ("The code passed the checks that ran." if revised == source else "Applied the correction to the original answer."), True)
         return revised, last_usage

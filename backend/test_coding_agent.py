@@ -4,197 +4,114 @@ import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import httpx
 import pytest
 
 from neveai.utils import coding_agent as agent
 
 
-def test_dispatch_never_competes_with_attachments_or_tools():
-    assert agent.eligible({}, {})
-    assert agent.eligible({"parent_message": {}}, {"stable_diffusion_quality": "a"})
-    for form in ({"files": [{}]}, {"parent_message": {"files": [{}]}}, {"tool_servers": [{}]},
-                 {"tool_ids": ["web"]}, {"continue_response": True}):
-        assert not agent.eligible(form, {})
-    for integration in ("web_search", "file_generation", "video_generation", "artifact_edit", "guided_learning"):
+def test_review_does_not_intercept_dedicated_tools():
+    assert agent.eligible({"files":[{}],"continue_response":True}, {})
+    for key in ("tool_servers","tool_ids","skill_ids","terminal_id"):
+        assert not agent.eligible({key:["web"]}, {})
+    for integration in agent.INTEGRATIONS:
         assert not agent.eligible({}, {integration: True})
 
 
-def test_creation_leaves_normal_model_prompt_parameters_and_stream_untouched():
-    form = {"stream":True, "model":"local/q", "messages":[{"role":"user","content":"Make a game"}],
-            "params":{"temperature":0.7, "reasoning_extended":True}, "features":{"web_search":False}}
-    original = json.dumps(form)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_review_always_keeps_normal_generation_and_ignores_old_target(enabled):
+    form = {"messages":[{"role":"assistant","content":'<details type="reasoning">hidden</details>text\n```js\nold()\n```'},
+                        {"role":"user","content":[{"type":"text","text":"Faça também isso"}]}],
+            "params":{"reasoning":enabled},"stream":True}
+    before = json.dumps(form)
     metadata = {}
-    assert not agent.configure_coding_route(form, metadata, {"mode":"create", "instruction":"Make a game"}, "pt-BR", "local/q")
-    assert json.dumps(form) == original
-    assert metadata == {"coding_language":"pt-BR", "coding_review":{
-        "runtime_id":"local/q", "instruction":"Make a game", "project_context":[]}}
+    asyncio.run(agent.configure_review(form, metadata, {"language":"pt-BR","target":{"source":"old()"}}, "local/q","user"))
+    assert json.dumps(form) == before
+    assert metadata == {"coding_language":"pt-BR","coding_review":{"runtime_id":"local/q",
+        "instruction":"Faça também isso","project_context":[{"role":"assistant","text":"text\n[code]"}]}}
 
 
-@pytest.mark.parametrize("source_in_recent_history", [True, False])
-def test_failed_edit_routes_once_to_normal_generation_then_reviews_its_answer(monkeypatch, source_in_recent_history):
-    from neveai.utils import generated_code_review as review
-
-    target = {"mode":"edit", "name":"game.js", "source":"let n = 1;", "instruction":"Make it 2",
-              "preview_target":"js/game.js", "preview_entry":"index.html", "preview_files":[
-                  {"path":"js/game.js", "content":"let n = 1;"}, {"path":"index.html", "content":"<script src=js/game.js></script>"}
-              ]}
-    original = {"role":"user", "content":target["instruction"]}
-    previous = {"role":"assistant", "content":target["source"] if source_in_recent_history else "Arquivo editado."}
-    form = {"messages":[previous, original], "params":{"temperature":0.75}, "features":{}}
-    meta = {"coding_language":"pt-BR", "features":{}}
-    verification = {"checks":[{"selector":"#output", "assert":"text", "value":"2"}]}
-    async def failed(_request, _form, metadata, *_args):
-        metadata["coding_retry_test"] = verification
-        raise agent.EditError("edit rejected")
-    attempted = AsyncMock(side_effect=failed)
-    status = AsyncMock()
-    monkeypatch.setattr(agent, "edit_completion", attempted)
-    monkeypatch.setattr(agent, "emit_coding_step", status)
-    req = SimpleNamespace(headers={})
-    assert asyncio.run(agent.run_routed_edit(req, form, meta, target, "local/q", "owner", True)) is None
-    attempted.assert_awaited_once()
-    assert attempted.await_args.args[1]["artifact_edit"] == target
-    assert "artifact_edit" not in form and not form["features"] and not meta["features"]
-    assert form["params"] == {"temperature":0.75}
-    assert original["content"] == "Make it 2"
-    prompt = form["messages"][-1]["content"]
-    assert prompt.startswith("Make it 2") and "game.js" in prompt
-    assert (target["source"] in prompt) is not source_in_recent_history
-    status.assert_awaited_once()
-    assert status.await_args.kwargs["coding_phase"] == "fallback"
-    assert "A edição não foi concluída." in status.await_args.args[1]
-
-    checked = AsyncMock(return_value=("let n = 2;\n", None))
-    monkeypatch.setattr(review, "edit_completion", checked)
-    draft = {"type":"output_text", "text":"Pronto.\n```js game.js\nlet n = 3;\n```"}
-    output = [{"type":"message", "role":"assistant", "content":[draft]}]
-    assert asyncio.run(review.review_generated_code(req, meta, "owner", output, "stop")) == (None, True)
-    checked.assert_awaited_once()
-    assert checked.await_args.kwargs["reviewing"] is True
-    revised = checked.await_args.args[1]["artifact_edit"]
-    assert revised["preview_entry"] == "index.html" and revised["preview_target"] == "js/game.js"
-    assert revised["recovery_review"] and revised["verification"] == verification
-    assert revised["preview_files"][0]["content"] == "let n = 3;\n"
-    assert draft["text"] == "Pronto.\n```js game.js\nlet n = 2;\n```"
-
-
-def test_successful_or_cancelled_edits_do_not_start_normal_generation(monkeypatch):
-    target = {"mode":"edit", "name":"game.js", "source":"let n=1;", "instruction":"Make it 2"}
-    form = {"messages":[{"role":"user", "content":"Make it 2"}], "features":{}}
-    meta = {}
-    completed = AsyncMock(return_value={"choices":[]})
-    monkeypatch.setattr(agent, "edit_completion", completed)
-    assert asyncio.run(agent.run_routed_edit(None, form, meta, target, "local/q", "owner", True)) == {"choices":[]}
-    assert form["features"] == {"artifact_edit":True} and "coding_review" not in meta
-
-    stopped = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(agent, "edit_completion", stopped)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(agent.run_routed_edit(None, {}, {}, target, "local/q", "owner", True))
-
-
-def test_loads_regression_checks_only_from_owned_saved_revision(monkeypatch, tmp_path):
-    checks = [{"checks": [{"selector": "#result", "assert": "text", "value": "ready"}]}]
-    source = "<output id=result>ready</output>"
-    path = tmp_path / "revision.html"
-    path.write_text(source, encoding="utf-8")
-    file = SimpleNamespace(filename=path.name, path=str(path), meta={"chat_id": "chat", "source": "artifact-edit",
-                                                                        "coding_regressions": checks})
-    monkeypatch.setitem(sys.modules, "neveai.config", SimpleNamespace(UPLOAD_DIR=tmp_path))
-    monkeypatch.setitem(sys.modules, "neveai.models.files", SimpleNamespace(Files=SimpleNamespace(
-        get_file_by_id_and_user_id=lambda file_id, user: file if (file_id, user) == ("id", "owner") else None)))
-    assert agent.load_revision({"name": path.name, "source": source, "regression_checks": checks}, "owner", "chat") == {
-        "name": path.name, "source": source}
-    assert agent.load_revision({"file_id": "id"}, "owner", "chat")["regression_checks"] == checks
-    for user, chat in [("other", "chat"), ("owner", "another")]:
-        with pytest.raises(agent.EditError):
-            agent.load_revision({"file_id": "id"}, user, chat)
-
-
-def test_a_failed_revision_with_saved_checks_does_not_fall_back_to_an_untested_draft(monkeypatch):
-    checked = AsyncMock(side_effect=agent.EditError("saved test failed"))
-    monkeypatch.setattr(agent, "edit_completion", checked)
-    form = {"messages": [{"role": "user", "content": "Edit the file"}]}
-    metadata = {}
-    with pytest.raises(agent.EditError, match="saved test failed"):
-        asyncio.run(agent.run_routed_edit(None, form, metadata, {"regression_checks": [{}]}, "local", "owner", True))
-    assert "coding_review" not in metadata and form["messages"][0]["content"] == "Edit the file"
-
-
-def test_dispatch_distinguishes_create_edit_and_chat_with_the_same_existing_code(monkeypatch):
-    manager = SimpleNamespace(_ports={"local/q": 8281}, is_model_loaded=lambda _: True,
-                              get_reasoning_control=AsyncMock(return_value="qwen4_effort"))
-    monkeypatch.setitem(sys.modules, "neveai.routers.llamacpp", SimpleNamespace(model_manager=manager))
-    responses = iter(["chat", "edit", "create", "edit"])
-    requests = []
-
-    class HTTP:
-        def __init__(self, **_opts):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return False
-
-        async def post(self, _url, *, json):
-            requests.append(json)
-            status = next(responses)
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"choices": [
-                {"finish_reason": "stop", "message": {"content": '{"route":"' + status + '"}'}}]})
-
-    monkeypatch.setattr(agent.httpx, "AsyncClient", HTTP)
-    target = {"name": "index.html", "source": "<p>Existing secret source</p>"}
-    history = [{"role": "user", "content": "Make a stopwatch"},
-               {"role": "assistant", "content": "```html\nprivate source\n```"}]
-
-    def submit(text, hint):
-        return asyncio.run(agent.route_coding({"messages": [*history, {"role": "user", "content": text}]},
-                                              {"target": hint}, "local/q", "u", "c"))
-
-    assert submit("Explain how it counts", target) is None
-    revision = submit("Make it blue", target)
-    assert revision["mode"] == "edit" and revision["source"] == target["source"]
-    assert revision["project_context"][0]["text"] == "Make a stopwatch"
-    new = submit("Create a completely new Tetris game", target)
-    assert new["mode"] == "create" and not new["source"]
-    assert submit("Change it", None) is None
-    classifier = json.dumps(requests)
-    assert "Existing secret" not in classifier and "private source" not in classifier
-
-
-def test_revision_guidance_keeps_the_proposed_code_but_not_hidden_reasoning():
-    suggestions = "Use this callback:\n```js\nbutton.onclick = resume;\n```"
-    thoughts = '<details type="reasoning">\n```js\nprivate();\n```\n</details>\n'
-    assert agent.revision_guidance(thoughts + suggestions, "<html></html>") == suggestions
-    assert not agent.revision_guidance("```html\n<html>Complete draft</html>\n```", "<html></html>")
-    assert not agent.revision_guidance("```js\nbutton.onclick = resume;\n```", "button.onclick = resume;")
-
-
-@pytest.mark.skipif(not os.getenv("NEVE_TEST_CODING_PORT"), reason="Requires an idle local llama.cpp on the given port")
-def test_live_local_route_does_not_confuse_existing_artifact_with_intent(monkeypatch):
+@pytest.mark.skipif(not os.getenv("NEVE_TEST_CODING_PORT"), reason="Requires idle Qwen4")
+def test_live_python_program_edit_without_executing_user_code(monkeypatch):
+    import ast
     import httpx
+    from neveai.utils import artifact_edit
     port = int(os.environ["NEVE_TEST_CODING_PORT"])
     base = f"http://127.0.0.1:{port}"
-    assert all(not slot["is_processing"] for slot in httpx.get(base + "/slots").json())
+    slots = httpx.get(base + "/slots").json()
+    assert slots and not any(slot["is_processing"] for slot in slots)
     model = httpx.get(base + "/v1/models").json()["data"][0]["id"]
-    assert "Qwen4" in model
-    manager = SimpleNamespace(_ports={model: port}, is_model_loaded=lambda _: True,
-                              get_reasoning_control=AsyncMock(return_value="qwen4_effort"))
+    manager = SimpleNamespace(_ports={model:port}, _loaded={model:SimpleNamespace(n_ctx=slots[0]["n_ctx"])},
+                              is_model_loaded=lambda _:True, get_reasoning_control=AsyncMock(return_value="qwen4_effort"))
     monkeypatch.setitem(sys.modules, "neveai.routers.llamacpp", SimpleNamespace(model_manager=manager))
-    target = {"name": "Faroeste 3D.html", "source": "<p>Existing game</p>"}
-    history = [{"role": "user", "content": "Faça um jogo de faroeste em Three.js"}]
-    async def run_cases():
-        for prompt, expected in (
-            ("Bom dia! Tudo bem?", None),
-            ("Por que o cavalo se afasta do personagem? Só me explique.", None),
-            ("Reescreva meu currículo para uma vaga de programador.", None),
-            ("Crie um programa Python para copiar arquivos.", None),
-            ("Quando eu subo no cavalo, eu passo a controlar meu cavalo enquanto meu personagem fica parado, corrija, eu devo subir no cavalo", "edit"),
-            ("Crie um jogo novo de labirinto em HTML e Three.js, independente do faroeste.", "create"),
-        ):
-            result = await agent.route_coding({"messages": [*history, {"role": "user", "content": prompt}]},
-                                              {"target": target}, model, "u", "c")
-            assert (result and result["mode"]) == expected, prompt
-    asyncio.run(run_cases())
+    monkeypatch.setitem(sys.modules, "neveai.socket.main", SimpleNamespace(get_event_emitter=lambda _:AsyncMock()))
+    saved = []
+    def save(data, *args, **kwargs):
+        saved.append(data)
+        return {"id":"test","url":"/test"}
+    monkeypatch.setattr(artifact_edit, "save_output", save)
+    target = {"name":"maths.py","source":"def soma(a,b):\n    return a - b\n","project_context":[],
+              "instruction":"Crie uma função soma(a,b) que devolva a soma dos argumentos."}
+    revised, usage = asyncio.run(asyncio.wait_for(artifact_edit.edit_completion(
+        SimpleNamespace(headers={}), {"artifact_edit":target},
+        {"chat_id":"local:math","message_id":"test","coding_language":"pt-BR"}, model,"test",True,reviewing=True),180))
+    assert not saved and usage["coding_inference_call"] >= 3
+    function = ast.parse(revised).body[0]
+    assert function.name == "soma"
+    assert ast.unparse(function.body[-1]) == "return a + b"
+
+
+@pytest.mark.skipif(not os.getenv("NEVE_TEST_CODING_PORT"), reason="Requires idle Qwen4")
+def test_live_counter_revision_is_exercised_in_chromium(monkeypatch):
+    import httpx
+    import subprocess
+    from pathlib import Path
+    from neveai.utils import artifact_edit
+    port = int(os.environ["NEVE_TEST_CODING_PORT"])
+    base = f"http://127.0.0.1:{port}"
+    slots = httpx.get(base + "/slots").json()
+    assert slots and not any(slot["is_processing"] for slot in slots)
+    model = httpx.get(base + "/v1/models").json()["data"][0]["id"]
+    manager = SimpleNamespace(_ports={model:port}, _loaded={model:SimpleNamespace(n_ctx=slots[0]["n_ctx"])},
+                              is_model_loaded=lambda _:True, get_reasoning_control=AsyncMock(return_value="qwen4_effort"))
+    monkeypatch.setitem(sys.modules, "neveai.routers.llamacpp", SimpleNamespace(model_manager=manager))
+    monkeypatch.setitem(sys.modules, "neveai.socket.main", SimpleNamespace(get_event_emitter=lambda _:AsyncMock()))
+    monkeypatch.setattr(artifact_edit, "screenshot_reference", lambda *_: None)
+    saved = []
+    def save(data, *args, **kwargs):
+        saved.append(data)
+        return {"id":"test","url":"/test"}
+    monkeypatch.setattr(artifact_edit, "save_output", save)
+    source = """<!doctype html><html><body><button id="add">Adicionar</button>
+<output id="count">0</output><script>
+let total=0;
+function adicionar(){total -= 1; document.getElementById('count').textContent=total;}
+document.getElementById('add').onclick=adicionar;
+</script></body></html>"""
+    target = {"name":"counter.html","source":source,"mode":"edit","project_context":[],
+              "instruction":"Corrija o botão Adicionar: ele diminui o contador em vez de somar 1 por clique. Após dois cliques deve mostrar 2."}
+    from neveai.utils.generated_code_review import review_generated_code
+    part = {"type":"output_text","text":"```html counter.html\n" + source + "\n```"}
+    metadata = {"chat_id":"local:counter","message_id":"test","coding_language":"pt-BR"}
+    asyncio.run(agent.configure_review({"messages":[{"role":"user","content":target["instruction"]}]},metadata,{},model,"test"))
+    usage, changed = asyncio.run(asyncio.wait_for(review_generated_code(
+        SimpleNamespace(headers={}), metadata,"test",[{"type":"message","role":"assistant","content":[part]}],"stop"),180))
+    assert changed and not saved and usage["coding_inference_call"] >= 3
+    corrected = part["text"].split("\n",1)[1].rsplit("\n",1)[0].encode()
+    subprocess.run([str(artifact_edit.node_executable()), "--input-type=module", "-e", """
+        import {runBrowserCheck} from './browser-check.mjs';
+        let source=''; for await(const chunk of process.stdin) source+=chunk;
+        const result=await runBrowserCheck(source,{checks:[
+            {selector:'#count',assert:'text',value:'0'},
+            {selector:'#add',action:'click'},{selector:'#count',assert:'text',value:'1'},
+            {selector:'#add',action:'click'},{selector:'#count',assert:'text',value:'2'}
+        ]});
+        if(result.status!=='passed') throw Error(JSON.stringify(result.failedChecks));
+    """], cwd=Path(__file__).parent/"project_agent",input=corrected,check=True,timeout=40)
+    # Re-run the same request on a correct answer. No draft or patch should be generated.
+    previous = part["text"]
+    fresh = {"chat_id":"local:counter","message_id":"next","coding_language":"pt-BR",
+             "coding_review":metadata["coding_review"]}
+    usage, changed = asyncio.run(asyncio.wait_for(review_generated_code(
+        SimpleNamespace(headers={}), fresh,"test",[{"type":"message","role":"assistant","content":[part]}],"stop"),180))
+    assert not changed and part["text"] == previous and usage["coding_inference_call"] == 1

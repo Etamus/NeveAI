@@ -43,13 +43,14 @@ it('shares Engram placement across models and ignores invalid saved modes', () =
 });
 
 describe('Context compaction preference', () => {
-	it('is opt-in and independent of the load profile', () => {
-		expect(getContextCompactionPreference()).toBe(false);
+	it('defaults on, persists opt-out and stays independent of the load profile', () => {
+		expect(getContextCompactionPreference()).toBe(true);
 		const before = getLocalModelLoadPreferences();
 		setContextCompactionPreference(true);
 		expect(getContextCompactionPreference()).toBe(true);
 		expect(getLocalModelLoadPreferences()).toEqual(before);
 		setContextCompactionPreference(false);
+		expect(localStorage.getItem('llamacpp_context_compaction')).toBe('false');
 		expect(getContextCompactionPreference()).toBe(false);
 		expect(getLocalModelLoadPreferences()).toEqual(before);
 	});

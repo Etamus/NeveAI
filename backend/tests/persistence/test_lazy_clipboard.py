@@ -143,6 +143,20 @@ def test_mp4_normal_chat_prepares_without_stt_mime_configuration(routes, app, mi
     assert "mpeg4 32x32" in record.data["content"]
 
 
+def test_coding_dispatch_reads_clipboard_before_normal_payload_without_mutation(app):
+    from neveai.utils import coding_agent
+
+    instruction = "Crie um jogo de plataforma 2D em um HTML.\n" + "Regras da fase.\n" * 2000
+    record = app.upload(instruction.encode())
+    ref = {"id": record.id, "type": "file", "pastedText": True}
+    parent = {"files": [ref]}
+    messages = [{"role": "user", "content": "", "files": [ref]}]
+    assert coding_agent.request_scope(messages, None, parent, app.owner.id)[0] == instruction
+    assert coding_agent.request_scope(messages, None, parent, "other") is None
+    assert coding_agent.request_scope([{"role": "user", "content": "Bom dia!"}], None, None, app.owner.id)[0] == "Bom dia!"
+    assert messages[0]["content"] == ""
+
+
 def test_upload_status_exact_inline_history_and_regeneration(routes, app):
     text = "  <section>\r\n\tOl\u00e1\u0301<br/>\r\n" * 2200 + "</section>  \n"
     record = app.upload(text.encode(), metadata={"pastedText": True, "clipboard_index": "indexed",

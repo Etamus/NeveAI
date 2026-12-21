@@ -54,6 +54,8 @@
 	let isPlainText = false;
 	let videoPreviewReady = false;
 	let textRead: AbortController | undefined;
+	let previewText = '';
+	let textError = false;
 	let revisedText: Promise<string> | undefined;
 	$: revised = item?.generated && item?.source === 'artifact-edit';
 	onDestroy(() => textRead?.abort());
@@ -87,13 +89,10 @@
 		(item?.name && item?.name.toLowerCase().endsWith('.md'));
 
 	$: isPlainText =
-		(item?.meta?.content_type ?? '').startsWith('text/plain') ||
-		(item?.meta?.content_type ?? '').startsWith('application/x-subrip') ||
-		item?.meta?.content_type === 'application/rtf' ||
-		(item?.name &&
-			(item.name.toLowerCase().endsWith('.txt') ||
-				item.name.toLowerCase().endsWith('.srt') ||
-				item.name.toLowerCase().endsWith('.rtf')));
+		item?.pastedText === true || mediaContentType.startsWith('text/') ||
+		mediaContentType.startsWith('application/x-subrip') ||
+		mediaContentType === 'application/rtf' ||
+		/\.(?:txt|srt|vtt|rtf|log)$/.test(mediaFileName);
 
 	$: isCode =
 		item?.name &&
@@ -260,34 +259,14 @@
 		}
 	};
 
-	const loadTextFileContent = async () => {
-		if (item?.file?.data?.content || (!isMarkdown && !isCode && !isPlainText)) return;
-
-		try {
-			const arrayBuffer = await getFileContentById(item.id);
-			if (!arrayBuffer) return;
-
-			item = {
-				...item,
-				file: {
-					...(item?.file ?? {}),
-					data: {
-						...(item?.file?.data ?? {}),
-						content: new TextDecoder('utf-8').decode(arrayBuffer)
-					}
-				}
-			};
-		} catch (error) {
-			console.error('Error loading text file:', error);
-		}
-	};
-
 	const loadContent = async () => {
+		textRead?.abort();
+		const read = textRead = new AbortController();
+		previewText = '';
+		textError = false;
 		if (revised) {
-			textRead?.abort();
-			textRead = new AbortController();
 			revisedText = readableEditFile(item.name, item.content_type, item.size)
-				? fetchEditFile(item.id, item.name, textRead.signal) : undefined;
+				? fetchEditFile(item.id, item.name, read.signal) : undefined;
 			return;
 		}
 		if (isMesh) { loading = false; return; }
@@ -305,17 +284,30 @@
 			loading = false;
 		} else if (item?.type === 'file') {
 			loading = true;
-
+			const attachment = item;
+			const inlineText = attachment.file?.data?.content;
 			const file = await getFileById(localStorage.token, item.id).catch((e) => {
 				console.error('Error fetching file:', e);
 				return null;
 			});
-
+			if (read.signal.aborted) return;
 			if (file) {
 				item.file = file || {};
 			}
-
-			await loadTextFileContent();
+			await tick();
+			if (read.signal.aborted) return;
+			previewText = [file?.data?.content, inlineText, attachment?.content]
+				.find((value) => typeof value === 'string' && value.trim()) ?? '';
+			if (!previewText && (isMarkdown || isCode || isPlainText) && !isExcel && !isImage) {
+				try {
+					const buffer = await getFileContentById(attachment.id, read.signal);
+					if (!buffer) throw new Error('Missing file content');
+					if (!read.signal.aborted) previewText = new TextDecoder('utf-8').decode(buffer);
+				} catch {
+					if (!read.signal.aborted) textError = true;
+				}
+			}
+			if (read.signal.aborted) return;
 
 			// Load Excel content if it's an Excel file
 			if (isExcel && !binarySheet) {
@@ -328,7 +320,7 @@
 				await loadPptxContent();
 			}
 
-			loading = false;
+			if (!read.signal.aborted) loading = false;
 		}
 
 		await tick();
@@ -351,7 +343,6 @@ $: if (show) {
 }
 
 	onMount(() => {
-		console.log(item);
 		if (item?.context === 'full') {
 			enableFullContent = true;
 		}
@@ -478,6 +469,8 @@ $: if (show) {
 							<GeneratedVideoPlayer src={`${NEVEAI_API_BASE_URL}/files/${item.id}/content`} fileId={item.id} name={item.name} fitContainer revealAfterMetadata on:ready={()=>videoPreviewReady=true} />
 							{#if !videoPreviewReady}<div class="pointer-events-none absolute inset-0 grid place-items-center"><svelte:component this={chatAttachment || edit || item?.generated ? OrbitingSpheres : Spinner} className="size-5" /></div>{/if}
 						</div>
+					{:else if textError}
+						<p role="alert" class="p-3 text-sm text-gray-500">{$i18n.t('Could not read file.')}</p>
 					{:else}
 						{#if isPDF}
 							<div class="h-full w-full overflow-hidden rounded-lg">
@@ -511,7 +504,7 @@ $: if (show) {
 						{:else if isCode}
 							<div class="text-sm relative">
 								<CodeBlock
-									code={item.file.data.content}
+									code={previewText}
 									lang={item.name.split('.').pop()}
 									token={null}
 									edit={false}
@@ -521,7 +514,7 @@ $: if (show) {
 							</div>
 						{:else if isMarkdown}
 							<div class="text-sm prose dark:prose-invert max-w-full p-3">
-								<Markdown content={item.file.data.content} id="markdown-viewer" />
+								<Markdown content={previewText} id="markdown-viewer" />
 							</div>
 						{:else if isDocx}
 							{#if docxError}
@@ -594,7 +587,7 @@ $: if (show) {
 							{/if}
 						{:else}
 							<div class="text-xs whitespace-pre-wrap p-3">
-								{(item?.file?.data?.content ?? '').trim() || 'Sem conteúdo'}
+								{previewText || item?.file?.data?.content || 'Sem conteúdo'}
 							</div>
 						{/if}
 					{/if}

@@ -27,7 +27,7 @@ try{
   let payload;
   await page.route('**/api/chat/completions',route=>{payload=route.request().postDataJSON();assert(payload.chat_id.startsWith('local:'));return route.fulfill({json:{task_id:'fixture-only'}})});
   await page.goto('http://localhost:5197',{waitUntil:'networkidle',timeout:90000});await page.waitForFunction(()=>window.__contextSavings);
-  await page.evaluate(()=>window.__contextSavings.request());
+  await page.evaluate(()=>{localStorage.setItem('llamacpp_context_compaction','false');return window.__contextSavings.request()});
   assert.equal(payload.params.context_compaction,false);
   await page.evaluate(async()=>{localStorage.setItem('llamacpp_context_compaction','true');await window.__contextSavings.request()});
   assert.equal(payload.params.context_compaction,true);

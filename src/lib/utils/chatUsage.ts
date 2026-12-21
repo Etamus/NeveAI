@@ -83,6 +83,23 @@ export const getUsageTotalTokens = (usage: any): number => {
 	return total !== null && total > 0 ? total : input + output;
 };
 
+// Prefill telemetry starts after routing and may be absent on cached turns,
+// after reopening a chat or when the history contains a pasted file.
+export function isCheckingChatContext(message: any, history: any): boolean {
+	if (message.done || message.error || message.generationInterrupted || message.content?.trim() ||
+		isWaitingForHardware(message) || isVisualMediaResponse(message, history)) return false;
+	const last = message.statusHistory?.at(-1);
+	if (last?.action === 'context_check' && last.done === false) return true;
+	const parent = history?.messages?.[message.parentId];
+	if (!parent?.parentId || parent.composerIntegration?.native || parent.composerIntegration?.tools?.length ||
+		parent.standalone_media_features || message.artifact_edit || message.model?.startsWith('neve-media/')) return false;
+	// Only use the previous answer on this branch, never a sibling or another chat.
+	const previous = history.messages[parent.parentId];
+	if (previous?.role !== 'assistant' || isVisualMediaResponse(previous, history)) return false;
+	const tokens = getUsageTotalTokens(previous.usage);
+	return tokens >= 2048 || (!tokens && previous.content?.length >= 8192);
+}
+
 const speedNumber = (value: unknown): number | null => {
 	if (typeof value !== 'number' && typeof value !== 'string') return null;
 	if (typeof value === 'string' && !value.trim()) return null;

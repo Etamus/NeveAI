@@ -125,8 +125,6 @@
 	let runningCell: number | null = null;
 	let runAllActive = false;
 
-	const canExecute = baseUrl && apiKey && filePath;
-
 	const startSession = async (): Promise<boolean> => {
 		if (!baseUrl || !apiKey || !filePath) return false;
 		kernelStarting = true;

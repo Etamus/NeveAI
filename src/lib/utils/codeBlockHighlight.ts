@@ -1,4 +1,4 @@
-import hljs from 'highlight.js';
+import hljs from './chatSyntaxHighlighter';
 
 // One-entry cache per block; never retain code from other chats globally.
 export function createCodeBlockHighlighter() {

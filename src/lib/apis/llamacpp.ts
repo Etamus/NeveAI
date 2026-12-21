@@ -4,6 +4,9 @@
 import { NEVEAI_BASE_URL } from '$lib/constants';
 
 export interface HFModel { id: string; downloads: number; likes: number; gated?: boolean; }
+export type CatalogOrder = 'name' | 'recent' | 'downloads';
+export type CatalogStats = Record<string, {downloads:number; created:string | null}>;
+export const getNeveModelStats = (token:string, signal?:AbortSignal):Promise<CatalogStats> => hfRequest('curated-stats', token, signal);
 export interface HFModelFile { path: string; size: number; parts?: number; local_filename: string; installed: boolean; component?: 'dspark'; }
 async function hfRequest(path: string, token: string, signal?: AbortSignal, body?: object) {
 	const response = await fetch(`${NEVEAI_BASE_URL}/llamacpp/huggingface/${path}`, {
@@ -15,8 +18,8 @@ async function hfRequest(path: string, token: string, signal?: AbortSignal, body
 	if (!response.ok) throw new Error(data.detail || 'Hugging Face unavailable');
 	return data;
 }
-export const searchHFModels = (token: string, query = '', cursor = '', signal?: AbortSignal): Promise<{ models: HFModel[]; next_cursor: string | null }> =>
-	hfRequest(`search?${new URLSearchParams({ query, ...(cursor && { cursor }) })}`, token, signal);
+export const searchHFModels = (token: string, query = '', cursor = '', signal?: AbortSignal, sort:CatalogOrder = 'downloads'): Promise<{ models: HFModel[]; next_cursor: string | null }> =>
+	hfRequest(`search?${new URLSearchParams({ query, sort, ...(cursor && { cursor }) })}`, token, signal);
 export const getHFModelFiles = (token: string, repo: string, signal?: AbortSignal): Promise<{ models: HFModelFile[]; encoders: HFModelFile[]; truncated?: boolean }> =>
 	hfRequest(`files?${new URLSearchParams({ repo })}`, token, signal);
 export const downloadHFModel = (token: string, repo: string, filename: string, encoder?: string) =>

@@ -49,7 +49,7 @@ class CompactionRoutingTests(unittest.TestCase):
         self.assertTrue(unsafe(response_format={'type': 'json_object'}))
         self.assertTrue(unsafe(metadata={'files': [{'id': 'attachment'}]}))
         self.assertTrue(unsafe(metadata={'tool_ids': ['tool']}))
-        self.assertTrue(unsafe(metadata={'coding_review': {'recovery_target': {'name':'index.html'}}}))
+        self.assertFalse(unsafe(metadata={'coding_review': {'instruction': 'Check this file'}}))
         for feature in ['web_search', 'deep_search', 'file_generation', 'code_execution',
                         'stable_diffusion', 'video_generation', 'music_generation']:
             self.assertTrue(unsafe(metadata={'features': {feature: True}}))

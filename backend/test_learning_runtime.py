@@ -45,7 +45,8 @@ def test_learning_uses_selected_model_and_normal_parameters(monkeypatch):
     main = importlib.import_module("neveai.main")
     model = {"id": "local/test", "owned_by": "llamacpp"}
     request = Request({"type": "http", "headers": [], "app": SimpleNamespace(state=SimpleNamespace(
-        config=CONFIG, MODELS={model["id"]: model}))})
+        config=CONFIG, MODELS={model["id"]: model}))}, receive=AsyncMock(return_value={
+            "type": "http.request", "body": b"", "more_body": False}))
     async def payload(req, form, user, metadata, target):
         assert target is model and form["model"] == model["id"] and metadata["features"]["guided_learning"]
         assert form["params"] == {"reasoning_mode": "quick", "temperature": 0.3}

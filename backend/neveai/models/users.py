@@ -15,7 +15,7 @@ from neveai.utils.validate import validate_profile_image_url
 
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-from sqlalchemy import (BigInteger, JSON, Column, String, Boolean, Text, Date, exists, select)
+from sqlalchemy import BigInteger, JSON, Column, String, Text, Date, exists, select
 from sqlalchemy import or_, case, func
 
 import datetime

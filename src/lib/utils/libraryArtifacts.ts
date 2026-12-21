@@ -1,10 +1,12 @@
 import { openDB } from 'idb';
 import { NEVEAI_API_BASE_URL } from '$lib/constants';
-import { artifactDisplayName, extractArtifactResults, type ArtifactResult } from './artifactResults';
+import { artifactDisplayName, extractArtifactResults, generatedPreviewPlan, type ArtifactResult } from './artifactResults';
+import { getFileById, getFileContentById } from '$lib/apis/files';
 import { getRenderedPoster, renderedPosterKey } from './artifacts/poster';
 import { rememberPoster, warmPoster } from './libraryPosterImages';
 
-type Source = { id:string; chat_id:string; updated_at:number; created_at:number };
+type Source = { id:string; chat_id:string; updated_at:number; created_at:number;
+	edit_file_id?:string; filename?:string; display_name?:string; content_type?:string; has_project?:boolean };
 export type LibraryFile = {
 	id: string;
 	filename: string;
@@ -40,11 +42,27 @@ export async function readLibraryArtifact(row:Source, signal?:AbortSignal, user 
 	const sourceKey = JSON.stringify([key(user, row), row.updated_at ?? row.created_at]);
 	const hit = user && recentSources.get(sourceKey);
 	if (hit && !refresh) return hit.items;
-	const detail = await request('/'+encodeURIComponent(row.id),signal);
+	let content: string;
+	let items: ArtifactResult[];
+	if (row.edit_file_id) {
+		const [data, file] = await Promise.all([
+			getFileContentById(row.edit_file_id, signal),
+			row.has_project ? getFileById(localStorage.token, row.edit_file_id) : undefined
+		]);
+		if (!data) return [];
+		content = new TextDecoder().decode(data);
+		const preview = generatedPreviewPlan(undefined, {id:row.id}, {
+			generated:true, source:'artifact-edit', id:row.edit_file_id, name:row.filename,
+			display_name:row.display_name, content_type:row.content_type, coding_project:file?.meta?.coding_project
+		});
+		items = preview ? [preview(content)] : [];
+	} else {
+		const detail = await request('/'+encodeURIComponent(row.id),signal);
+		content = typeof detail?.content === 'string' ? detail.content : '';
+		const prefix = row.chat_id + '-';
+		items = extractArtifactResults(content, row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id);
+	}
 	signal?.throwIfAborted();
-	const content = typeof detail?.content === 'string' ? detail.content : '';
-	const prefix = row.chat_id + '-';
-	const items = extractArtifactResults(content, row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id);
 	const previous = recentSources.get(sourceKey);
 	if (previous) { recentSize -= previous.size; recentSources.delete(sourceKey); }
 	if (user && items.length && content.length < 500_000) {
@@ -129,6 +147,12 @@ export async function libraryArtifacts(user:string,signal:AbortSignal) {
 		const files=[];
 		for (const row of rows) {
 			signal.throwIfAborted();
+			if (row.edit_file_id && row.filename) {
+				files.push({id:'artifact:'+row.id, filename:row.display_name || row.filename,
+					created_at:row.created_at, updated_at:row.updated_at, artifactSource:row,
+					artifactId:row.id+':file:'+row.edit_file_id, meta:{content_type:row.content_type}});
+				continue;
+			}
 			const id=key(user,row);
 			let saved=await cache?.get('index',id).catch(() => undefined);
 			if (!saved || saved.revision!==row.updated_at) {

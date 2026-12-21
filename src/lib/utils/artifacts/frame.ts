@@ -243,7 +243,7 @@ async function loadReact() {
 	return reactReady;
 }
 
-async function apply(packet: PreviewPacket) {
+function applyMarkup(packet: PreviewPacket) {
 	setLive(packet.live && requestedLive !== false);
 	if (CSS.supports('color', packet.accent))
 		cursor.shadowRoot!.querySelector('svg')!.setAttribute('fill', packet.accent);
@@ -351,6 +351,14 @@ async function apply(packet: PreviewPacket) {
 		}
 	}
 	styleRules = nextRules;
+	if (live && (document.body.childElementCount || document.body.textContent?.trim()))
+		port.postMessage({ type: 'painted' });
+	return external;
+}
+
+let streamedMarkup: { packet: PreviewPacket; external: HTMLScriptElement[] } | undefined;
+async function apply(packet: PreviewPacket) {
+	const external = streamedMarkup?.packet === packet ? streamedMarkup.external : applyMarkup(packet);
 	// Modules can import bare names while loading, before the compiled entry runs.
 	if (packet.react) await loadReact();
 	const imports = Object.fromEntries(
@@ -386,6 +394,8 @@ async function apply(packet: PreviewPacket) {
 		});
 		await tailwindReady;
 	}
+	// The newest live DOM may already be visible while an earlier script was loading.
+	if (packet.live && pendingUpdate) return;
 	if (failedEntry) {
 		const previous = failedEntry.packet;
 		if (previous.js === packet.js && previous.html === packet.html && previous.css === packet.css)
@@ -524,6 +534,17 @@ window.addEventListener('message', (event) => {
 		}
 		if (data.type !== 'update') return;
 		pendingUpdate = data.packet;
+		if (pendingUpdate?.live && requestedLive !== false && !pendingUpdate.react) {
+			const packet = pendingUpdate;
+			try {
+				streamedMarkup = { packet, external: applyMarkup(packet) };
+			} catch {
+				// Let the regular application path report persistent errors.
+				streamedMarkup = undefined;
+			}
+		} else {
+			streamedMarkup = undefined;
+		}
 		void drainUpdates();
 	};
 	port.start();

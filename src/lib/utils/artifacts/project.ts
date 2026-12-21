@@ -1,10 +1,14 @@
 import { Marked } from 'marked';
+import { htmlLanguage } from '@codemirror/lang-html';
+import { decode } from 'html-entities';
 import { removeDetails } from '$lib/utils';
 import { isWithinCodeBlock } from 'remend';
 import { normalizeArtifactPath } from './path';
+import { htmlDocumentEnd, leadingUnfencedHtmlDocuments } from '../marked/unfenced-html';
+import { isExecutableArtifactScript } from './scriptTypes';
 export { normalizeArtifactPath } from './path';
 
-export type ArtifactFile = { path: string; language: string; content: string };
+export type ArtifactFile = { path: string; language: string; content: string; explicitDependencies?: true };
 const lexer = new Marked();
 const aliases: Record<string, string> = {
 	javascript: 'js',
@@ -23,6 +27,34 @@ function startsDocument(text: string) {
 	return /^(?:<!doctype\s+html\b|<html(?:\s|>))/i.test(head);
 }
 
+function linkedArtifactPaths(page: ArtifactFile): Set<string> {
+	const source = page.content;
+	const directory = page.path.slice(0, page.path.lastIndexOf('/') + 1);
+	const paths = new Set<string>();
+	htmlLanguage.parser.parse(source).iterate({
+		enter({ name, node }) {
+			if (name !== 'OpenTag' && name !== 'SelfClosingTag') return;
+			const tag = node.getChild('TagName');
+			const kind = tag && source.slice(tag.from, tag.to).toLowerCase();
+			if (kind !== 'link' && kind !== 'script') return;
+			const attrs = new Map<string, string>();
+			for (const attr of node.getChildren('Attribute')) {
+				const key = attr.getChild('AttributeName');
+				const value = attr.getChild('AttributeValue') ?? attr.getChild('UnquotedAttributeValue');
+				if (key && value) attrs.set(source.slice(key.from, key.to).toLowerCase(),
+					decode(source.slice(value.from, value.to).replace(/^(['"])([\s\S]*)\1$/, '$2'), { scope: 'attribute' }));
+			}
+			const url = (kind === 'link' && attrs.get('rel')?.toLowerCase() === 'stylesheet' ? attrs.get('href')
+				: kind === 'script' && isExecutableArtifactScript(attrs.get('type')) ? attrs.get('src') : '')?.trim();
+			if (!url || /^(?:[a-z][\w+.-]*:|\/\/|[?#])/i.test(url)) return;
+			try {
+				paths.add(normalizeArtifactPath((url.startsWith('/') ? url : directory + url).replace(/[?#].*$/, '')));
+			} catch { /* Not a path within the artifact. */ }
+		}
+	});
+	return paths;
+}
+
 export function visibleArtifactSource(content: string): string {
 	const visible = removeDetails(content, ['reasoning', 'code_interpreter', 'tool_calls']);
 	for (const match of visible.matchAll(
@@ -35,16 +67,26 @@ export function visibleArtifactSource(content: string): string {
 
 export function artifactFiles(content: string, unfinished = false): ArtifactFile[] {
 	const files: ArtifactFile[] = [];
+	const visible = visibleArtifactSource(content);
+	const hasFence = /^ {0,3}(?:`{3,}|~{3,})/m.test(visible);
+	const hasAdjacentDocuments = /<\/html\s*>\s*(?:<!doctype\s+html\s*>\s*)?<html[\s>]/i.test(visible);
+	const raw = hasFence || hasAdjacentDocuments ? leadingUnfencedHtmlDocuments(visible) : null;
+	const complete = raw?.documents.findLast(document => document.complete);
+	const standalone = raw && complete && (raw.documents.length > 1 || /^ {0,3}(?:`{3,}|~{3,})/m.test(raw.suffix));
+	const unnamed = new Map<string, ArtifactFile | null>();
+	if (standalone) {
+		files.push({ path: 'index.html', language: 'html', content: complete.code, explicitDependencies: true });
+	}
 	let preceding = '';
-	for (const token of lexer.lexer(visibleArtifactSource(content))) {
+	for (const token of lexer.lexer(standalone ? raw.suffix : visible)) {
 		if (token.type !== 'code') {
 			if (token.type !== 'space') preceding = token.raw;
 			continue;
 		}
 		const fence = token.raw.match(/^ {0,3}(`{3,}|~{3,})/);
 		if (!fence) continue;
-		const closing = new RegExp(`\\n {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*(?:\\r?\\n)?$`);
-		if (!unfinished && !closing.test(token.raw)) continue;
+		const closed = new RegExp(`\\n {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*(?:\\r?\\n)?$`).test(token.raw);
+		if (!closed && (!unfinished || standalone)) continue;
 		const info = token.lang ?? '';
 		const first = info.split(/\s+/)[0].toLowerCase();
 		let language = aliases[first] ?? first;
@@ -69,13 +111,32 @@ export function artifactFiles(content: string, unfinished = false): ArtifactFile
 			continue;
 		}
 		const existing = files.find((file) => file.path === path);
+		if (standalone) {
+			// Fences following a whole document are not fragments of that document.
+			// Keep named files available to explicit links/imports, not auto-injected.
+			if (language === 'html') {
+				if (startsDocument(token.text) && htmlDocumentEnd(token.text) > 0) {
+					if (existing) existing.content = token.text;
+					else files.push({ path, language, content: token.text, explicitDependencies: true });
+				}
+			} else if (named && !existing) files.push({ path, language, content: token.text });
+			else if (!named && !existing) unnamed.set(path, unnamed.has(path) ? null : { path, language, content: token.text });
+			preceding = '';
+			continue;
+		}
 		// Two standalone documents at the same path are revisions, not fragments.
 		// Keep the previous preview while a replacement fence is still streaming.
 		if (existing && language === 'html' && startsDocument(existing.content) && startsDocument(token.text)) {
-			if (closing.test(token.raw)) existing.content = token.text;
+			if (closed) existing.content = token.text;
 		} else if (existing) existing.content += '\n' + token.text;
 		else files.push({ path, language, content: token.text });
 		preceding = '';
+	}
+	if ([...unnamed.values()].some(Boolean)) {
+		const linked = new Set(files.filter(file => file.language === 'html').flatMap(file => [...linkedArtifactPaths(file)]));
+		for (const [path, file] of unnamed) {
+			if (file && linked.has(path) && !files.some(entry => entry.path === path)) files.push(file);
+		}
 	}
 	return files;
 }

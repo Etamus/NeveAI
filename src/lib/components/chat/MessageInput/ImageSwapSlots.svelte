@@ -25,7 +25,8 @@
 	$: limit=imageModeAttachmentLimit(mode);
 	let pendingThumbnails=new Set<string>();
 	$: uploading=busy||files.some(file=>file.status==='uploading')||files.some(file=>pendingThumbnails.has(key(file)));
-	$: slots=single?[{role:'base' as const,file:attachedImages[0],label:'Referência'}]:[{role:'base' as const,file:assigned.base,label:'Referência'},...assigned.references.map((file,index)=>({role:'reference' as const,file,label:mode==='outfit'?`${$i18n.t('Roupa')} ${index+1}`:`${$i18n.t('Pessoa')} ${index+1}`})),...(!uploading&&attachedImages.length>0&&assigned.references.length<limit-1?[{role:'reference' as const,file:undefined,label:mode==='outfit'?'Roupa':'Pessoa'}]:[])];
+	$: reserveReference = busy && target.role === 'reference' && !attachedImages.some(file => file.status === 'uploading');
+	$: slots=single?[{role:'base' as const,file:attachedImages[0],label:'Referência'}]:[{role:'base' as const,file:assigned.base,label:'Referência'},...assigned.references.map((file,index)=>({role:'reference' as const,file,label:mode==='outfit'?`${$i18n.t('Roupa')} ${index+1}`:`${$i18n.t('Pessoa')} ${index+1}`})),...((!uploading||reserveReference)&&attachedImages.length>0&&assigned.references.length<limit-1?[{role:'reference' as const,file:undefined,label:mode==='outfit'?'Roupa':'Pessoa'}]:[])];
 	const localKeys=new WeakMap<object,string>();let nextKey=0;
 	const key=(file:any)=>{
 		if(!file)return '';
@@ -90,7 +91,8 @@
 		{@const pending=(busy && target.role === slot.role && (!slot.file || key(target.file) === key(slot.file))) || slot.file?.status === 'uploading' || pendingThumbnails.has(key(slot.file))}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div use:attachmentProgressTip={progressLabel(slot.file, $i18n.t)} class="group group/attachment relative h-[62px] {compactReference?'w-[84px]':'w-[146px]'} shrink-0 rounded-md border border-dashed border-gray-300 dark:border-gray-700" on:pointermove={releaseRemoveSuppression} on:pointerleave={()=>suppressRemoveAt=null} on:dragover|preventDefault on:drop|preventDefault={event=>{target=slot;const source=event.dataTransfer?.getData('application/neve-image-slot');if(source)move(source,slot);else upload(Array.from(event.dataTransfer?.files??[]));}}>
-			<button type="button" data-image-slot={index===0?'base':`reference-${index}`} class="flex size-full items-center {compactReference?'justify-start gap-1.5 pl-3 pr-5':'gap-2 px-2 text-left'} rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" disabled={disabled||busy} aria-label={`${$i18n.t('Selecionar')} ${$i18n.t(slot.label)}`} on:click={event=>choose(slot,event)}>
+			<button type="button" data-image-slot={index===0?'base':`reference-${index}`} class="flex size-full items-center {compactReference?'justify-start gap-1.5 pl-3 pr-5':'gap-2 px-2 text-left'} rounded-md hover:bg-gray-100 dark:hover:bg-gray-800" disabled={disabled||busy} aria-busy={pending} aria-label={`${$i18n.t('Selecionar')} ${$i18n.t(slot.label)}`} on:click={event=>choose(slot,event)}>
+				{#if pending}<span class="absolute inset-0 grid place-items-center text-center text-xs text-gray-600 dark:text-gray-300">{$i18n.t('Uploading...')}</span>{/if}
 				<span class:invisible={pending} class="slot-content grid {compactReference?'size-5 -translate-x-[3px]':'size-10'} shrink-0 place-items-center overflow-hidden rounded text-gray-400">
 					{#if slot.file&&(slot.file.status==='uploading'||imageModeSource(slot.file))}
 						{#if slot.file.status!=='uploading'&&imageModeHasPreview(options)}<ImageModeThumbnail file={slot.file} {options} />

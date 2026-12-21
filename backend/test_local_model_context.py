@@ -33,6 +33,7 @@ def manager_fixture(root):
             hub_storage=hub_storage,installed_backend=installed_backend,read_installed_runtime=read_installed_runtime,
             _normalize_token_prediction=lambda x:x,_normalize_speculative_decoding=lambda x:x,
             preferred_vulkan_device=lambda x:None,plan_auto_context=Mock(return_value=(8192,-1)),
+            _shared_slot_args=AsyncMock(return_value=()),
             AUTO_CONTEXT_CAP=context.AUTO_CONTEXT_CAP,bounded_context=context.bounded_context,is_memory_failure=context.is_memory_failure,
             runtime_context=context.runtime_context,context_memory_margin=context.context_memory_margin,
             _get_http_client=lambda port:SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'default_generation_settings':{'n_ctx':8192}}))),
@@ -95,6 +96,15 @@ class LocalModelLoadTests(unittest.IsolatedAsyncioTestCase):
         result = await self.manager.load_model('test.gguf', n_gpu_layers=0, n_ctx=8192,
                                                cache_type='q8_0')
         self.assertEqual((result['n_gpu_layers'], result['n_ctx'], result['cache_type']), (0, 8192, 'q8_0'))
+
+    async def test_expanded_slots_fall_back_before_reducing_context(self):
+        self.ns['_shared_slot_args'].return_value=('--parallel','8','--kv-unified')
+        self.manager._start_server.side_effect=[RuntimeError('out of memory'),None]
+        result=await self.manager.load_model('test.gguf',n_ctx=0,token_prediction='off')
+        first,second=self.manager._start_server.await_args_list
+        self.assertEqual(first.kwargs['batching'],('--parallel','8','--kv-unified'))
+        self.assertEqual(second.kwargs['batching'],())
+        self.assertEqual((first.args[2],second.args[2],result['n_ctx']),(8192,8192,8192))
 
     async def test_non_memory_errors_do_not_trigger_context_retries(self):
         self.manager._start_server.side_effect=RuntimeError('invalid model tensor')

@@ -24,6 +24,35 @@ class MetricsResponse:
 
 
 class LiveUsageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_long_uncached_prefill_signals_context_check(self):
+        manager = load_manager()
+        for total, cached, expected in [(64, 0, []), (8192, 8179, []), (8192, 200, [True, False])]:
+            with self.subTest(total=total, cached=cached):
+                states = []
+
+                async def notify(active):
+                    states.append(active)
+
+                class Prefill:
+                    status_code = 200
+
+                    async def aiter_lines(self):
+                        for processed in (cached, cached + 1, total):
+                            yield 'data: ' + json.dumps({
+                                'choices': [{'delta': {'role': 'assistant', 'content': None}}],
+                                'timings': {'predicted_n': 0},
+                                'prompt_progress': {'total': total, 'cache': cached, 'processed': processed},
+                            })
+                        yield 'data: ' + json.dumps({'choices': [{'delta': {'reasoning_content': 'start'}}]})
+                        yield 'data: [DONE]'
+
+                chunks = [x async for x in manager._stream_proxy(
+                    Client(Prefill()), {}, 'local/test', on_context_check=notify)]
+                self.assertEqual(states, expected)
+                self.assertEqual(len(chunks), 2)
+                self.assertIn('reasoning_content', chunks[0])
+                self.assertEqual(chunks[1], 'data: [DONE]\n\n')
+
     async def test_samples_metrics_without_dropping_or_changing_text(self):
         manager = load_manager()
         with patch('time.monotonic', side_effect=[i * .01 for i in range(102)]):
